@@ -16,6 +16,7 @@ from relay_core.notifier import (
     notify,
 )
 from relay_core.notifier.webhook import WebhookNotifier
+from shared import redact_url
 
 
 class _SamplePayload(BaseModel):
@@ -243,7 +244,8 @@ class TestNotifyAlerter:
     @patch("relay_core.notifier.send_alert")
     def test_failure_triggers_alert(self, mock_alert: MagicMock) -> None:
         n1 = MagicMock()
-        n1._suffix = ""
+        n1.instance_label = ""
+        n1.display_name = ""
         n1.send.side_effect = RuntimeError("boom")
 
         with pytest.raises(NotificationError):
@@ -268,7 +270,8 @@ class TestNotifyAlerter:
         """Only the failing backend triggers an alert; partial-success notify
         does not raise but still alerts on the failed backend."""
         n_fail = MagicMock()
-        n_fail._suffix = ""
+        n_fail.instance_label = ""
+        n_fail.display_name = ""
         n_fail.send.side_effect = RuntimeError("boom")
         n_ok = MagicMock()  # succeeds
 
@@ -283,7 +286,8 @@ class TestNotifyAlerter:
         """If send_alert itself raises, it must NOT mask NotificationError."""
         mock_alert.side_effect = RuntimeError("alerter exploded")
         n1 = MagicMock()
-        n1._suffix = ""
+        n1.instance_label = ""
+        n1.display_name = ""
         n1.send.side_effect = RuntimeError("boom")
 
         # The contract: send_alert is best-effort. If it raises, the caller's
@@ -297,8 +301,9 @@ class TestNotifyAlerter:
         self, mock_alert: MagicMock,
     ) -> None:
         n1 = MagicMock()
-        n1._suffix = "_2"
-        n1._url = "https://my.endpoint/hook?token=SECRET"
+        n1.instance_label = "_2"
+        n1.display_name = ""
+        n1.destination = redact_url("https://my.endpoint/hook?token=SECRET")
         n1.send.side_effect = RuntimeError("boom")
 
         with pytest.raises(NotificationError):
@@ -323,7 +328,8 @@ class TestNotifyAlerter:
         """A non-retryable 4xx exits after 1 attempt even when retries > 0."""
         import httpx
         n1 = MagicMock()
-        n1._suffix = ""
+        n1.instance_label = ""
+        n1.display_name = ""
         resp = MagicMock(status_code=400)
         n1.send.side_effect = httpx.HTTPStatusError(
             "400", request=MagicMock(), response=resp,
@@ -338,13 +344,72 @@ class TestNotifyAlerter:
     @patch("relay_core.notifier.send_alert")
     def test_alert_key_includes_suffix(self, mock_alert: MagicMock) -> None:
         n1 = MagicMock()
-        n1._suffix = "_2"
+        n1.instance_label = "_2"
+        n1.display_name = ""
         n1.send.side_effect = RuntimeError("boom")
 
         with pytest.raises(NotificationError):
             notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
 
         assert mock_alert.call_args.kwargs["key"] == "MagicMock:ibkr:_2"
+
+
+    @patch("relay_core.notifier.send_alert")
+    def test_alert_names_a_console_notifier_and_keys_on_its_id(
+        self, mock_alert: MagicMock,
+    ) -> None:
+        """Console-built notifiers carry an id (cooldown key) and a display name."""
+        n1 = MagicMock()
+        n1.instance_label = "3f2a9c"
+        n1.display_name = "Prod hook"
+        n1.destination = "https://example.com/***"
+        n1.send.side_effect = RuntimeError("boom")
+
+        with pytest.raises(NotificationError):
+            notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+
+        kwargs = mock_alert.call_args.kwargs
+        assert kwargs["key"] == "MagicMock:ibkr:3f2a9c"
+        assert "Name:        Prod hook" in kwargs["body"]
+        assert "Suffix:" not in kwargs["body"]
+        assert "Destination: https://example.com/***" in kwargs["body"]
+
+    @patch("relay_core.notifier.send_alert")
+    def test_alert_for_env_notifier_keeps_the_suffix_line(
+        self, mock_alert: MagicMock,
+    ) -> None:
+        n1 = MagicMock()
+        n1.instance_label = ""
+        n1.display_name = ""
+        n1.destination = "https://example.com/***"
+        n1.send.side_effect = RuntimeError("boom")
+
+        with pytest.raises(NotificationError):
+            notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+
+        body = mock_alert.call_args.kwargs["body"]
+        assert "Suffix:      (none)" in body
+        assert "Name:" not in body
+
+    @patch("relay_core.notifier.send_alert")
+    def test_alert_uses_the_real_notifier_destination(
+        self, mock_alert: MagicMock,
+    ) -> None:
+        """End to end with a real WebhookNotifier: the alert body is redacted."""
+        from relay_core.notifier.webhook import WebhookConfig
+
+        with patch.dict("os.environ", {}, clear=True):
+            notifier = WebhookNotifier(
+                WebhookConfig(url="https://example.com/hook/TOKEN?k=SECRET", secret="s"),
+            )
+        with patch("relay_core.notifier.webhook.httpx.post", side_effect=RuntimeError("boom")), \
+             pytest.raises(NotificationError):
+            notify([notifier], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+
+        body = mock_alert.call_args.kwargs["body"]
+        assert "Destination: https://example.com/hook/***" in body
+        assert "TOKEN" not in body
+        assert "SECRET" not in body
 
 
 class TestLoadRetryConfig:

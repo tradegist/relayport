@@ -3,6 +3,9 @@
 Routes:
     GET  /health                                — unauthenticated status check
     POST /relays/{relay_name}/poll/{poll_idx}   — authenticated on-demand poll
+
+When ``WEB_CONSOLE_ENABLED`` is on, the web console API is also served
+under ``/console/api`` with its own session auth — see ``relay_core.console``.
 """
 
 import asyncio
@@ -12,6 +15,9 @@ import os
 from aiohttp import web
 
 from .. import BrokerRelay
+from ..console.auth import console_auth_middleware
+from ..console.routes import setup_console
+from ..console.settings import is_web_console_enabled
 from ..poller_engine import FetchError, poll_once
 from ..relay_models import HealthResponse, RunPollResponse
 from .middlewares import AUTH_PREFIX, auth_middleware
@@ -141,7 +147,13 @@ def get_api_port() -> int:
 
 def create_app(relays: list[BrokerRelay]) -> web.Application:
     """Build the aiohttp Application with all routes wired."""
-    app = web.Application(middlewares=[auth_middleware])
+    # With the flag off the console's middleware and routes are not installed
+    # at all, so the application is exactly what it was before the console.
+    console_enabled = is_web_console_enabled()
+    middlewares = [auth_middleware]
+    if console_enabled:
+        middlewares.append(console_auth_middleware)
+    app = web.Application(middlewares=middlewares)
 
     # Index relays by name for O(1) lookup in handlers.
     relay_map: dict[str, BrokerRelay] = {r.name: r for r in relays}
@@ -149,6 +161,9 @@ def create_app(relays: list[BrokerRelay]) -> web.Application:
 
     app.router.add_get("/health", handle_health)
     app.router.add_post(f"{AUTH_PREFIX}/{{relay_name}}/poll/{{poll_idx}}", handle_poll)
+
+    if console_enabled:
+        setup_console(app, relay_map)
 
     return app
 

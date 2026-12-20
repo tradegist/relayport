@@ -11,6 +11,7 @@ Mark-after-notify, atomic mark+notify boundaries, and SQLite commit discipline �
 - API endpoints under `/relays/*` require `Authorization: Bearer <API_TOKEN>` (HMAC-safe via `hmac.compare_digest`).
 - **All authenticated routes must use the `AUTH_PREFIX` constant** (from `relay_core.routes.middlewares`) when registering with the router. The auth middleware uses the same constant to decide which requests require a token — hardcoding the path in either place causes them to drift.
 - Webhook payloads are signed with HMAC-SHA256 (`X-Signature-256` header) via the notifier package.
+- The web console API under `/console/api/*` has its own session auth — see "Web Console" below. `API_TOKEN` is never accepted there.
 
 ## Relay Registry Pattern
 
@@ -72,13 +73,15 @@ To add a new broker, see the [`add-relay-adapter`](../../.claude/skills/add-rela
 - **`NOTIFIERS` env var** controls active backends (`NOTIFIERS=webhook`). Empty = no notifications (dry-run).
 - **Prefix support** — adapters pass a prefix (`IBKR_`) to read from `IBKR_TARGET_WEBHOOK_URL`, etc. Enables per-relay destinations.
 - **Suffix support** — `_2` suffixed vars enable separate destinations for multi-account pollers within a single relay.
-- **Validation belongs in each notifier's `__init__`, not the coordinator.** The coordinator (`__init__.py`) is a registry + dispatcher. Each `BaseNotifier` subclass validates its own env vars in its constructor and raises `SystemExit` on misconfiguration.
-- **`validate_notifier_env()`** is called by `cli/__init__.py` during pre-deploy checks. Instantiates each configured backend, converts `SystemExit` to `die()`.
-- **Adding a new backend** — create `services/relay_core/notifier/<name>.py` extending `BaseNotifier`, add to `REGISTRY` in `__init__.py`. Constructor must validate all required env vars.
+- **A notifier's constructor takes a typed config and never reads env.** `WebhookNotifier(WebhookConfig(...), instance_label=..., display_name=...)`. Two builders produce the config: `from_env(prefix, suffix)` for the env-file path, and `relay_core.console.notifiers.build_notifier()` for the web console store. Keeping env out of the constructor is what lets both paths share one class.
+- **Env validation belongs in each backend's `from_env()`, not the coordinator.** The coordinator (`__init__.py`) is a registry + dispatcher. `from_env()` validates the backend's own env vars and raises `SystemExit` on misconfiguration (`WebhookNotifier.env_config()` holds the reads so the console's env import can reuse them).
+- **`validate_notifier_env()`** is called by `cli/__init__.py` during pre-deploy checks. Calls each configured backend's `from_env()`, converts `SystemExit` to `die()`. Skipped when the web console is enabled: the CLI then runs `console.notifiers.records_from_env()` instead and only warns if it fails.
+- **Never read a notifier's private attributes from outside it.** Alerts use the `BaseNotifier` interface: `destination` (already redacted — implement it with `redact_url`), `instance_label` (cooldown key: the env suffix, or the store id) and `display_name` (operator-given name, console-built only).
+- **Adding a new backend** — create `services/relay_core/notifier/<name>.py` extending `BaseNotifier` (`from_env`, `required_env_vars`, `optional_env_vars`, `destination`, `send`), add to `REGISTRY` in `__init__.py`. To make it manageable from the web console, also add its models to `console/models.py` and a record type to `console/notifiers.py`.
 - **`deliveryId` / `X-Delivery-Id`** — `WebhookPayloadTrades` auto-computes a content-derived dedup key via a model validator (hash of relay + each trade's `orderId` + sorted `execIds`; error strings when the payload has no trades) — construction sites never pass it, and retries/re-sends of the same trades keep the same value. `WebhookNotifier` exposes it as the `X-Delivery-Id` header. Derive it from broker-assigned identity fields only — never from price/volume/timestamp, which can legitimately collide across distinct trades and would make a receiver silently drop a real one.
 - **Webhook timeout** — `_TIMEOUT` in `webhook.py` gives reads a 30s budget (10s for connect/write/pool). Receivers that ack only after processing, or that cold-start, can exceed 10s on successful deliveries — and every false-negative timeout becomes a duplicate re-send. Don't tighten it without revisiting the delivery-semantics section in the README.
-- **Engines resolve notifiers from the relay context** — loaded once at startup per relay, stored on `BrokerRelay`, accessed via `get_relay(name).notifiers`.
-- **Debug webhook URL resolution** — `WebhookNotifier.__init__` calls `_resolve_webhook_url()`. If `DEBUG_WEBHOOK_PATH` is set, URL is overridden to `http://debug:9000/debug/webhook/{path}` (container DNS). Otherwise reads `TARGET_WEBHOOK_URL`. No env var mutation — resolved URL stored in `self._url`.
+- **Engines resolve notifiers from the relay context** — loaded at startup per relay, stored on `BrokerRelay`, accessed via `get_relay(name).notifiers`. With the web console enabled that list is **replaced at runtime** (`console.notifiers.apply_notifiers`), so an engine must read `relay.notifiers` once per dispatch and use that reference — never cache it across cycles, never mutate it.
+- **Debug webhook URL resolution** — `WebhookNotifier.__init__` calls `debug_webhook_url()`. If `DEBUG_WEBHOOK_PATH` is set, the URL is overridden to `http://debug:9000/debug/webhook/{path}` (container DNS) whatever the config says — env-built and console-built notifiers alike. Otherwise the config's `url` is used. No env var mutation — resolved URL stored in `self._url`.
 - **Fill audit log** — `audit.py` writes a rotating JSONL file at `/data/logs/fills_audit.jsonl` (daily rotation, 30-day retention, on the `relay-logs` named volume so it survives deploys; override via `FILL_AUDIT_LOG_PATH`). Two functions: `log_fills(relay_name, fills)` called from both engines before the dedup step (captures every fill considered including future duplicates), and `log_payload(relay_name, payload)` called inside `notify()` before dispatch (captures the aggregated `WebhookPayloadTrades`). Uses `@functools.cache` to initialise once; silently disabled when the log directory cannot be created.
 
 ## Dedup Package (`relay_core/dedup/`)
@@ -102,3 +105,27 @@ To add a new broker, see the [`add-relay-adapter`](../../.claude/skills/add-rela
 
 - `GET /health` — unauthenticated, health check.
 - `POST /relays/{relay_name}/poll/{poll_idx}` — authenticated (Bearer `API_TOKEN`), 1-based index.
+- `/console/api/*` — web console API, registered by `create_app()` only when `WEB_CONSOLE_ENABLED` is on (see below).
+
+## Web Console (`relay_core/console/`)
+
+Backend of the web console: a config store, session auth and an API to manage notifiers at runtime. Plan and phases: [docs/console-plan.md](../../docs/console-plan.md).
+
+- **Everything is gated on `WEB_CONSOLE_ENABLED`** (`console.settings.is_web_console_enabled()`). Off = the console's middleware and routes are not installed and notifiers come from env, exactly as before. New console behaviour must keep the flag-off path byte-for-byte unchanged.
+- **Source of truth.** With the flag on, `registry.load_relays()` takes notifiers from the store (`console.notifiers.load_records_at_startup`), never from env. The first boot imports the env-defined notifiers **once** (`records_from_env` + `store.seed_notifiers`, guarded by a marker row); afterwards env notifier vars are ignored and a startup warning names the ones still set. A failed import does not write the marker, so it is retried after the env is fixed.
+- **Layers** — keep them separate:
+  - `store.py` — SQLite, type-agnostic (settings and secrets are opaque JSON strings).
+  - `notifiers.py` — typed records; converts row ⇄ record → API view / `BaseNotifier`; env import; live reload; test delivery.
+  - `models.py` — the API contract, exported to TypeScript (`make types`).
+  - `auth.py` — password check, sessions, login throttle, middleware.
+  - `routes.py` — aiohttp handlers.
+- **Store rules** (`/data/config/console.db` on the `relay-config` volume, override `CONSOLE_DB_PATH`): every caller opens its own connection inside the thread that uses it via `store.connect()` — never pass a connection across `asyncio.to_thread`. Every write commits. Future column migrations follow the PRAGMA-gated, race-safe pattern. The file is created `0600` because secrets are stored in plaintext.
+- **Live reload (MANDATORY pattern).** A handler that changes notifiers holds `ConsoleState.mutation_lock` across "write the store → `apply_notifiers()`". The lock serialises changes so two overlapping requests cannot apply their snapshots out of order. `apply_notifiers()` builds every relay's list first, then assigns a **new** list to `relay.notifiers` — never mutate the list in place: a poll cycle or listener send that already took its reference must finish with the notifiers it started with.
+- **Secrets are write-only.** Request models carry secrets; response models carry only `SecretStatus` (`isSet` + a 4-character `hint`, and the hint only for secrets of 16+ characters). Build responses with `to_view()` — never return a record or a stored row. mypy enforces this: a `str` does not fit a `SecretStatus` field.
+- **Never let Pydantic echo input.** A `ValidationError`'s text includes the rejected input, which can be a secret. Use `exc.errors(include_input=False, include_url=False)`, and re-raise `from None` (see `record_from_row`, `_validation_error`).
+- **Patch semantics.** Omitted = keep, value = replace, explicit `null` = clear (or "all relays" for `relays`). `model_fields_set` tells omitted from `null` — never test a patch field for `None` alone.
+- **Auth.** Every route under `CONSOLE_API_PREFIX` except `POST /session` requires the session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/console`), and every non-GET request must carry `CSRF_HEADER`. Register console routes with the `CONSOLE_API_PREFIX` constant — the middleware uses the same constant. `get_console_password()` raises on an empty or short password, so an unset password can never reach `compare_digest`. Sessions store a SHA-256 of the token plus a fingerprint of the password, so changing `CONSOLE_PASSWORD` invalidates them all.
+- **Login throttle.** `LoginThrottle.register_attempt()` checks and records in one call with no `await` in between (no TOCTOU); a success calls `reset()`. Never log the client key (an address).
+- **Handlers** are wrapped in `@_json_errors`, which is the top-level try/except: `_ApiError` → its JSON, anything else → logged in full, generic 500.
+- **Test delivery** (`send_test`) bypasses `notify()` on purpose — no retries, no audit entry, no alert email — and sends a payload with `data: []` so a receiver cannot book a fake trade. Its `detail` never includes the destination URL (transport errors report the exception type only).
+- **Disabled or out-of-scope notifiers are skipped, not queued.** Zero notifiers for a relay is dry-run: fills are marked processed without being sent.

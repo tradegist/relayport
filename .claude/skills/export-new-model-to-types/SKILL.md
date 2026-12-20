@@ -31,6 +31,11 @@ SCHEMA_MODELS: dict[str, list[str]] = {
         "DividendsUpcomingResponse",
         # "NewMarketDataModel",  # ← add here for market data API
     ],
+    "relay_core.console.models": [
+        "NotifierView",
+        # … web console API (TypeScript only)
+        # "NewConsoleModel",  # ← add here for web console API
+    ],
 }
 ```
 
@@ -55,6 +60,7 @@ This regenerates:
 | `"shared"` | `BrokerRelay` | CommonFill primitives (`Fill`, `Trade`, enums, `OptionContract`). Source: `services/shared/models.py` |
 | `"relay_core.relay_models"` | `RelayApi` | Notifier payload contracts + relay API responses. Source: `services/relay_core/relay_models.py` (which re-exports from `relay_core/notifier/models.py`) |
 | `"market_data.models.dividends"` | `MarketDataApi` | Market data endpoint types. Source: `services/market_data/models/dividends.py` |
+| `"relay_core.console.models"` | `ConsoleApi` | Web console API (UI ↔ backend). TypeScript only — not copied into the Python package. Source: `services/relay_core/console/models.py` |
 
 If your model conceptually belongs to one of these layers but lives in a different file, **move the model to the right file** instead of registering a new key. Adding new top-level keys requires updating `gen_python_types.py` and `gen_ts_barrels.py` and is rarely correct.
 

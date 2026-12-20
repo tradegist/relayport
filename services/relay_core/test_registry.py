@@ -2,10 +2,14 @@
 
 import importlib
 import os
+import tempfile
 import unittest
+from pathlib import Path
+from typing import cast
 from unittest.mock import MagicMock, patch
 
 from relay_core import BrokerRelay
+from relay_core.notifier.webhook import WebhookNotifier
 from relay_core.registry import (
     _VALID_RELAY_NAMES,
     _load_adapter,
@@ -166,3 +170,51 @@ class TestLoadRelays(unittest.TestCase):
         """load_relays passes the relay name as prefix to load_notifiers."""
         load_relays()
         mock_load.assert_called_once_with(prefix="IBKR_")
+
+
+class TestLoadRelaysWithWebConsole(unittest.TestCase):
+    """With WEB_CONSOLE_ENABLED on, notifiers come from the config store."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db_path = str(Path(tmp.name) / "console.db")
+        env = {
+            "WEB_CONSOLE_ENABLED": "true",
+            "CONSOLE_DB_PATH": self.db_path,
+            "NOTIFIERS": "webhook",
+            "TARGET_WEBHOOK_URL": "https://example.com/from-env",
+            "WEBHOOK_SECRET": "env-secret",
+        }
+        patcher = patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("DEBUG_WEBHOOK_PATH", None)
+
+    @patch("relay_core.registry.load_notifiers")
+    def test_first_boot_imports_env_notifiers_into_the_store(
+        self, mock_env_loader: MagicMock,
+    ) -> None:
+        relays = load_relays()
+        # The env loader is bypassed entirely — the store is the source.
+        mock_env_loader.assert_not_called()
+        notifiers = relays[0].notifiers
+        self.assertEqual(len(notifiers), 1)
+        notifier = cast(WebhookNotifier, notifiers[0])
+        self.assertEqual(notifier._url, "https://example.com/from-env")
+        self.assertEqual(notifier.display_name, "Webhook")
+        self.assertTrue(Path(self.db_path).exists())
+
+    def test_store_wins_over_env_on_later_boots(self) -> None:
+        load_relays()
+        with patch.dict(os.environ, {"TARGET_WEBHOOK_URL": "https://example.com/edited-env"}):
+            relays = load_relays()
+        notifier = cast(WebhookNotifier, relays[0].notifiers[0])
+        self.assertEqual(notifier._url, "https://example.com/from-env")
+
+    def test_flag_off_never_touches_the_store(self) -> None:
+        with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "false"}):
+            relays = load_relays()
+        self.assertEqual(len(relays[0].notifiers), 1)
+        self.assertEqual(relays[0].notifiers[0].display_name, "")
+        self.assertFalse(Path(self.db_path).exists())

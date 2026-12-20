@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import BaseModel
 
-from relay_core.notifier.webhook import _TIMEOUT, WebhookNotifier
+from relay_core.notifier.webhook import _TIMEOUT, WebhookConfig, WebhookNotifier
 
 
 class _SamplePayload(BaseModel):
@@ -25,7 +25,7 @@ class TestWebhookNotifier:
         """No URL → logs payload, no HTTP call."""
         env = {"DEBUG_WEBHOOK_PATH": "test", "WEBHOOK_SECRET": "s"}
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
         # Force empty URL to exercise dry-run path
         notifier._url = ""
         notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
@@ -39,7 +39,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET": secret,
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
 
         payload = _SamplePayload(symbol="AAPL", quantity=1)
         notifier.send(payload)
@@ -65,7 +65,7 @@ class TestWebhookNotifier:
             "WEBHOOK_HEADER_VALUE": "my-value",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
 
         notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
@@ -82,7 +82,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET": "s",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
 
         notifier.send(_PayloadWithDeliveryId(symbol="AAPL", deliveryId="abc123"))
 
@@ -97,7 +97,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET": "s",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
 
         notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
@@ -115,7 +115,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET": "s",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
 
         notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
@@ -135,7 +135,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET": "s",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
 
         with pytest.raises(httpx.ConnectError):
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
@@ -156,7 +156,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET": "s",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
 
         with pytest.raises(httpx.HTTPStatusError):
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
@@ -177,7 +177,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET": "s",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
 
         with pytest.raises(httpx.HTTPStatusError):
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
@@ -206,7 +206,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET": "s",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
 
         with pytest.raises(httpx.HTTPStatusError) as exc_info:
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
@@ -221,7 +221,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET_2": "secret2",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier(suffix="_2")
+            notifier = WebhookNotifier.from_env(suffix="_2")
 
         notifier.send(_SamplePayload(symbol="GOOG", quantity=5))
 
@@ -237,7 +237,7 @@ class TestWebhookNotifier:
             "IBKR_WEBHOOK_SECRET": "ibkr-secret",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier(prefix="IBKR_")
+            notifier = WebhookNotifier.from_env(prefix="IBKR_")
 
         assert notifier._url == "https://ibkr.com/hook"
         notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
@@ -252,7 +252,7 @@ class TestWebhookNotifier:
             "WEBHOOK_SECRET": "generic-secret",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier(prefix="IBKR_")
+            notifier = WebhookNotifier.from_env(prefix="IBKR_")
 
         assert notifier._url == "https://generic.com/hook"
 
@@ -267,7 +267,7 @@ class TestWebhookNotifier:
             "IBKR_WEBHOOK_SECRET": "ibkr-s",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier(prefix="IBKR_")
+            notifier = WebhookNotifier.from_env(prefix="IBKR_")
 
         assert notifier._url == "https://ibkr.com"
 
@@ -280,7 +280,7 @@ class TestWebhookNotifier:
             "IBKR_WEBHOOK_SECRET_2": "ibkr-s-2",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier(prefix="IBKR_", suffix="_2")
+            notifier = WebhookNotifier.from_env(prefix="IBKR_", suffix="_2")
 
         assert notifier._url == "https://ibkr-2.com"
 
@@ -295,7 +295,7 @@ class TestWebhookNotifier:
             "IBKR_WEBHOOK_HEADER_VALUE": "ibkr-val",
         }
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier(prefix="IBKR_")
+            notifier = WebhookNotifier.from_env(prefix="IBKR_")
 
         notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
         headers = mock_post.call_args.kwargs["headers"]
@@ -310,19 +310,19 @@ class TestResolveWebhookUrl:
     def test_debug_path_overrides_target_url(self) -> None:
         env = {"DEBUG_WEBHOOK_PATH": "abc123", "TARGET_WEBHOOK_URL": "https://original.com", "WEBHOOK_SECRET": "s"}
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
         assert notifier._url == "http://debug:9000/debug/webhook/abc123"
 
     def test_no_debug_path_uses_target_url(self) -> None:
         env = {"TARGET_WEBHOOK_URL": "https://original.com/hook", "WEBHOOK_SECRET": "s"}
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
         assert notifier._url == "https://original.com/hook"
 
     def test_blank_debug_path_uses_target_url(self) -> None:
         env = {"DEBUG_WEBHOOK_PATH": "  ", "TARGET_WEBHOOK_URL": "https://keep.com", "WEBHOOK_SECRET": "s"}
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
         assert notifier._url == "https://keep.com"
 
 
@@ -331,20 +331,20 @@ class TestValidation:
         """Constructor raises SystemExit when required env vars are missing."""
         with patch.dict("os.environ", {}, clear=True), \
              pytest.raises(SystemExit):
-            WebhookNotifier()
+            WebhookNotifier.from_env()
 
     def test_missing_secret_exits(self) -> None:
         """WEBHOOK_SECRET is required even when DEBUG_WEBHOOK_PATH is set."""
         env = {"DEBUG_WEBHOOK_PATH": "abc123"}
         with patch.dict("os.environ", env, clear=True), \
              pytest.raises(SystemExit):
-            WebhookNotifier()
+            WebhookNotifier.from_env()
 
     def test_debug_path_skips_target_url_validation(self) -> None:
         """TARGET_WEBHOOK_URL is not required when DEBUG_WEBHOOK_PATH is set."""
         env = {"DEBUG_WEBHOOK_PATH": "abc123", "WEBHOOK_SECRET": "s"}
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier()
+            notifier = WebhookNotifier.from_env()
         assert "debug:9000" in notifier._url
 
     def test_missing_target_url_without_debug_exits(self) -> None:
@@ -352,11 +352,102 @@ class TestValidation:
         env = {"WEBHOOK_SECRET": "s"}
         with patch.dict("os.environ", env, clear=True), \
              pytest.raises(SystemExit):
-            WebhookNotifier()
+            WebhookNotifier.from_env()
 
     def test_debug_path_ignores_suffix(self) -> None:
         """DEBUG_WEBHOOK_PATH has no suffix — all instances share the same debug inbox."""
         env = {"DEBUG_WEBHOOK_PATH": "xyz", "TARGET_WEBHOOK_URL_2": "https://other.com", "WEBHOOK_SECRET_2": "s"}
         with patch.dict("os.environ", env, clear=True):
-            notifier = WebhookNotifier(suffix="_2")
+            notifier = WebhookNotifier.from_env(suffix="_2")
         assert notifier._url == "http://debug:9000/debug/webhook/xyz"
+
+
+class TestWebhookConfigConstruction:
+    """The constructor takes a typed config and never reads notifier env vars."""
+
+    def test_constructor_ignores_notifier_env_vars(self) -> None:
+        env = {
+            "TARGET_WEBHOOK_URL": "https://example.com/from-env",
+            "WEBHOOK_SECRET": "env-secret",
+        }
+        config = WebhookConfig(
+            url="https://example.com/from-config", secret="config-secret",
+            header_name="X-Custom", header_value="v",
+        )
+        with patch.dict("os.environ", env, clear=True):
+            notifier = WebhookNotifier(config)
+        assert notifier._url == "https://example.com/from-config"
+        assert notifier._secret == "config-secret"
+        assert notifier._header_name == "X-Custom"
+        assert notifier._header_value == "v"
+
+    def test_debug_inbox_overrides_the_configured_url(self) -> None:
+        config = WebhookConfig(url="https://example.com/hook", secret="s")
+        with patch.dict("os.environ", {"DEBUG_WEBHOOK_PATH": "abc"}, clear=True):
+            notifier = WebhookNotifier(config)
+        assert notifier._url == "http://debug:9000/debug/webhook/abc"
+
+    def test_labels_default_to_empty(self) -> None:
+        with patch.dict("os.environ", {}, clear=True):
+            notifier = WebhookNotifier(WebhookConfig(url="https://example.com/h", secret="s"))
+        assert notifier.instance_label == ""
+        assert notifier.display_name == ""
+
+    def test_labels_are_recorded(self) -> None:
+        with patch.dict("os.environ", {}, clear=True):
+            notifier = WebhookNotifier(
+                WebhookConfig(url="https://example.com/h", secret="s"),
+                instance_label="abc123", display_name="Prod hook",
+            )
+        assert notifier.instance_label == "abc123"
+        assert notifier.display_name == "Prod hook"
+
+    def test_from_env_labels_the_instance_with_its_suffix(self) -> None:
+        env = {"TARGET_WEBHOOK_URL_2": "https://example.com/2", "WEBHOOK_SECRET_2": "s"}
+        with patch.dict("os.environ", env, clear=True):
+            notifier = WebhookNotifier.from_env(suffix="_2")
+        assert notifier.instance_label == "_2"
+        assert notifier.display_name == ""
+
+    def test_env_config_returns_the_configured_values(self) -> None:
+        env = {
+            "IBKR_TARGET_WEBHOOK_URL": "https://example.com/ibkr",
+            "WEBHOOK_SECRET": "generic-secret",
+            "WEBHOOK_HEADER_NAME": "X-Custom",
+            "WEBHOOK_HEADER_VALUE": "v",
+        }
+        with patch.dict("os.environ", env, clear=True):
+            config = WebhookNotifier.env_config(prefix="IBKR_")
+        assert config == WebhookConfig(
+            url="https://example.com/ibkr", secret="generic-secret",
+            header_name="X-Custom", header_value="v",
+        )
+
+    def test_env_config_keeps_the_configured_url_under_debug_override(self) -> None:
+        """The debug inbox changes where a notifier sends, not what is configured."""
+        env = {
+            "TARGET_WEBHOOK_URL": "https://example.com/real",
+            "WEBHOOK_SECRET": "s",
+            "DEBUG_WEBHOOK_PATH": "abc",
+        }
+        with patch.dict("os.environ", env, clear=True):
+            config = WebhookNotifier.env_config()
+        assert config.url == "https://example.com/real"
+
+    def test_optional_env_vars(self) -> None:
+        assert WebhookNotifier.optional_env_vars() == [
+            "WEBHOOK_HEADER_NAME", "WEBHOOK_HEADER_VALUE",
+        ]
+
+
+class TestWebhookDestination:
+    def test_destination_is_redacted(self) -> None:
+        """Alert emails and logs must never carry a capability URL."""
+        config = WebhookConfig(
+            url="https://user:pw@example.com/hooks/SECRET_TOKEN?token=abc", secret="s",
+        )
+        with patch.dict("os.environ", {}, clear=True):
+            destination = WebhookNotifier(config).destination
+        assert destination == "https://example.com/hooks/***"
+        assert "SECRET_TOKEN" not in destination
+        assert "pw" not in destination

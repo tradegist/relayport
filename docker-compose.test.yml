@@ -17,6 +17,10 @@ services:
       DEBUG_WEBHOOK_PATH: test-debug-path
       NOTIFIERS: webhook
       WEBHOOK_SECRET: test-webhook-secret
+      # Web console on: notifiers come from the config store (seeded from
+      # the env vars above on the stack's first boot) and /console/api is served.
+      WEB_CONSOLE_ENABLED: "true"
+      CONSOLE_PASSWORD: test-console-password
     ports:
       - "15011:8000"
     volumes:

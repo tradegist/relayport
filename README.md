@@ -37,6 +37,7 @@ Currently supports **IBKR** (Interactive Brokers) via the Flex Web Service and *
   - [FX Rate Enrichment](#fx-rate-enrichment)
   - [Debug Webhook Inbox](#debug-webhook-inbox)
   - [Operational Alerts](#operational-alerts)
+- [Web Console](#web-console)
 - [IBKR Setup](#ibkr-setup)
 - [Kraken Setup](#kraken-setup)
 - [On-Demand Poll](#on-demand-poll)
@@ -99,7 +100,7 @@ make destroy
 
 ## API Endpoints
 
-All endpoints require `Authorization: Bearer <API_TOKEN>` header (except health).
+All endpoints require `Authorization: Bearer <API_TOKEN>` header (except health). The optional [Web Console](#web-console) API has its own session login.
 
 ### Trigger a poll
 
@@ -379,6 +380,9 @@ Configuration is split across three environment files. Templates are in `env_exa
 | `ALERT_EMAIL_FROM`                  | No       | `onboarding@resend.dev` | Optional sender address (must be verified in Resend for production use)                                                        |
 | `ALERT_COOLDOWN_MINUTES`            | No       | `60`                    | Suppress duplicate alerts with the same key within this window (also the reminder cadence of outage alerts)                    |
 | `OUTAGE_ALERT_MINUTES`              | No       | `15`                    | Email when a poller or listener keeps failing this long (see [Outage alerts](#operational-alerts)). `0` disables. Relay override: `{RELAY}_OUTAGE_ALERT_MINUTES` |
+| `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Manage notifiers through the [Web Console](#web-console) API and its config store instead of env vars                          |
+| `CONSOLE_PASSWORD`                  | No\*     | —                       | Web console login password, at least 12 characters (required when `WEB_CONSOLE_ENABLED=true`)                                  |
+| `CONSOLE_SESSION_HOURS`             | No       | `24`                    | Hours a web console login stays valid (1–720)                                                                                  |
 
 ### `.env.droplet` — CLI-only (never pushed to containers)
 
@@ -789,6 +793,93 @@ Outage state is in-memory. Restarting the relay mid-outage (e.g. `make sync`) re
 
 **Best-effort guarantee.** Alert delivery never raises, never affects the retry/mark-processed contract. A misconfigured `ALERT_COOLDOWN_MINUTES`, a Resend outage, or a network error all log a single line and are otherwise invisible to the relay.
 
+## Web Console
+
+> **Preview — backend only.** The web console is being built in phases ([plan](docs/console-plan.md)). What ships today is its backend: a config store for notifiers and an authenticated API. There is no UI yet, and the API is **not routed through Caddy** — it is reachable on the relay container's port only (`http://localhost:15001` with `make local-up`). Everything is off unless `WEB_CONSOLE_ENABLED=true`.
+
+With the console enabled, notifiers are no longer read from env vars. They live in a config store and are managed through the console API, and **every change applies to the running relays at once — no redeploy, no restart**.
+
+### Enabling it
+
+```bash
+# .env
+WEB_CONSOLE_ENABLED=true
+CONSOLE_PASSWORD=<at least 12 characters — openssl rand -base64 24>
+```
+
+On the **first boot** with the flag on, the notifiers configured in env (`NOTIFIERS`, `TARGET_WEBHOOK_URL`, `WEBHOOK_SECRET`, … including relay-prefixed overrides) are imported into the store **once**:
+
+- A relay with no relay-prefixed notifier var uses the generic config. If every relay does, it becomes one notifier for **all relays**; otherwise it is scoped to the relays that use it.
+- A relay with any relay-prefixed notifier var (e.g. `IBKR_TARGET_WEBHOOK_URL`) gets its own notifier, scoped to that relay.
+
+From then on **the store wins on every boot**. The notifier env vars are ignored — a startup warning names the ones still set — and `make sync` no longer fails on them. It only warns, at the end of its output, when they would fail the first-boot import, because it cannot tell whether the store on the droplet is already seeded. Turning the flag back off returns to env-only behaviour; the store is kept but not read.
+
+The store is a SQLite file on the `relay-config` Docker volume, so it survives deploys. Secrets in it are stored in plaintext, owner-readable only — the same trust boundary as `.env` on the droplet.
+
+### What to know before changing notifiers
+
+- **A disabled notifier is skipped, not queued.** Trades that arrive while it is disabled are never sent to it later.
+- **With no enabled notifier, the relay is in dry-run:** fills are still marked processed and are **not** delivered anywhere, exactly like an empty `NOTIFIERS` today. Deleting or disabling your last notifier silently stops delivery.
+- **A notifier's scope** is either all relays (including relays added later) or a list of relays.
+- **`DEBUG_WEBHOOK_PATH` still overrides every webhook destination.** The API reports this as `debugOverrideActive`.
+
+### Authentication
+
+`POST /console/api/session` with the console password returns a session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, scoped to `/console`). Every other console route requires it. The relay `API_TOKEN` is **not** accepted on console routes.
+
+- Every state-changing request (`POST`, `PATCH`, `DELETE`, including the login) must carry an `X-RelayPort-Console` header, with any value.
+- Sessions last `CONSOLE_SESSION_HOURS` (default 24) and survive relay restarts. Changing `CONSOLE_PASSWORD` signs out every session.
+- Logins are throttled: 5 attempts per client in 15 minutes, then `429` with `Retry-After`.
+
+### Endpoints
+
+All under `/console/api`. Errors are `{"error": "..."}`; validation errors add `"fields": {"settings.url": "..."}` keyed by field path.
+
+| Method   | Path                    | Purpose                                                                 |
+| -------- | ----------------------- | ----------------------------------------------------------------------- |
+| `POST`   | `/session`              | Log in (`{"password": "..."}`)                                          |
+| `GET`    | `/session`              | Current session and its expiry                                          |
+| `DELETE` | `/session`              | Log out                                                                 |
+| `GET`    | `/notifiers`            | List notifiers                                                          |
+| `POST`   | `/notifiers`            | Create a notifier                                                       |
+| `GET`    | `/notifiers/{id}`       | Read one notifier                                                       |
+| `PATCH`  | `/notifiers/{id}`       | Update a notifier (omitted fields are kept)                             |
+| `DELETE` | `/notifiers/{id}`       | Delete a notifier                                                       |
+| `POST`   | `/notifiers/test`       | Test delivery with the submitted, unsaved values                        |
+| `POST`   | `/notifiers/{id}/test`  | Test delivery with the saved values; an optional body is applied as a patch for the test only |
+| `GET`    | `/relays`               | Relays this instance runs                                               |
+
+**Secrets are write-only.** Responses never contain a secret — only `{"isSet": true, "hint": "ab12"}` (the last four characters, and only for secrets of 16+ characters). On `PATCH`, an omitted secret is kept, a string replaces it, and an explicit `null` clears it (the signing secret is required and cannot be cleared).
+
+**A test delivery** is a real, signed request to the destination, sent once with no retries and no alert email. Its payload has the normal shape with `"data": []` and one entry in `errors` saying it is a test, so a receiver that books trades has nothing to book. The response is always `200` with `{"ok": true|false, "detail": "...", "durationMs": 21}`.
+
+### Example
+
+```bash
+BASE=http://localhost:15001/console/api
+
+# Log in. The cookie is Secure, so over plain HTTP pass it explicitly.
+TOKEN=$(curl -si -X POST "$BASE/session" \
+  -H 'X-RelayPort-Console: 1' -H 'Content-Type: application/json' \
+  -d "{\"password\": \"$CONSOLE_PASSWORD\"}" \
+  | sed -n 's/^[Ss]et-[Cc]ookie: relayport_console_session=\([^;]*\).*/\1/p')
+AUTH="relayport_console_session=$TOKEN"
+
+curl -s "$BASE/notifiers" -b "$AUTH"
+
+curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
+  -H 'X-RelayPort-Console: 1' -H 'Content-Type: application/json' -d '{
+    "type": "webhook",
+    "name": "Prod hook",
+    "enabled": true,
+    "relays": null,
+    "settings": {"url": "https://example.com/webhook"},
+    "secrets": {"secret": "your_hmac_secret_key"}
+  }'
+```
+
+`relays` is `null` for all relays or a list such as `["ibkr"]`. Webhook `settings` also accept an optional `headerName`, whose value goes in `secrets.headerValue`.
+
 ## IBKR Setup
 
 Before deploying, create an Activity Flex Query in IBKR Client Portal:
@@ -1075,6 +1166,7 @@ make sanity-check-deployment
 - Firewall restricts SSH (22) to the deployer's IP only
 - HTTP/HTTPS open (Caddy auto-redirects HTTP → HTTPS)
 - Webhook payloads are HMAC-SHA256 signed
+- Web console API (opt-in): password login, server-side sessions, throttled logins, write-only secrets
 - No credentials stored in the repository
 
 ## Current Status
@@ -1099,6 +1191,7 @@ make sanity-check-deployment
 - [x] Real-time listener (ibkr_bridge WebSocket)
 - [x] Env file split (`.env` + `.env.droplet` + `.env.relays`)
 - [ ] Health monitoring / alerting
+- [ ] Web console — backend API and config store shipped behind `WEB_CONSOLE_ENABLED`; web UI pending ([plan](docs/console-plan.md))
 - [x] Kraken crypto exchange adapter (REST poller + WS v2 listener)
 - [ ] Additional broker adapters
 

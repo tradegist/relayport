@@ -12,16 +12,18 @@ For the rule "to export a new model to TypeScript, add it to `schema_gen.py:SCHE
 | `services/relay_core/relay_models.py`      | `types/typescript/relay_api/types.d.ts`       | `types/python/relayport_types/relay_api.py`                                                              |
 | `services/relay_core/notifier/models.py`   | (included in `relay_api/`)                    | `types/python/relayport_types/notifier/models.py`                                                        |
 | `services/market_data/models/dividends.py` | `types/typescript/market_data_api/types.d.ts` | `types/python/relayport_types/market_data_api.py` (plus any auto-detected `market_data.<X>` sub-modules) |
+| `services/relay_core/console/models.py`      | `types/typescript/console_api/types.d.ts`       | — (TypeScript only)                                                                                      |
 
 Run `make types` after any model change.
 
 ## TypeScript namespace convention
 
-Three-tier export pattern:
+Four namespaces:
 
 - **`types/typescript/shared/`** → exported as `BrokerRelay`. CommonFill primitives (`Fill`, `Trade`, `BuySell`).
 - **`types/typescript/relay_api/`** → exported as `RelayApi`. Notifier payload contracts + relay API types (`WebhookPayloadTrades`, `WebhookPayload`, `RunPollResponse`, `HealthResponse`).
 - **`types/typescript/market_data_api/`** → exported as `MarketDataApi`. Market data API types (`DividendsUpcomingItem`, `DividendsUpcomingQuery`, `DividendsUpcomingResponse`).
+- **`types/typescript/console_api/`** → exported as `ConsoleApi`. Web console API types (`NotifierView`, `NotifierCreate`, `NotifierPatch`, `SessionResponse`, …). **TypeScript only** — this is the UI's contract with `relay_core.console`, not part of the public webhook / relay API, so `gen_python_types.py` does not copy it into the Python package.
 
 The barrel `types/typescript/index.d.ts` ties them together (**hand-maintained**):
 
@@ -29,7 +31,8 @@ The barrel `types/typescript/index.d.ts` ties them together (**hand-maintained**
 import * as BrokerRelay from "./shared";
 import * as RelayApi from "./relay_api";
 import * as MarketDataApi from "./market_data_api";
-export { BrokerRelay, RelayApi, MarketDataApi };
+import * as ConsoleApi from "./console_api";
+export { BrokerRelay, RelayApi, MarketDataApi, ConsoleApi };
 ```
 
 The module barrels `types/typescript/*/index.d.ts` are **auto-generated** by `gen_ts_barrels.py` (parses `types.d.ts` and re-exports every top-level public type).
@@ -46,4 +49,4 @@ The module barrels `types/typescript/*/index.d.ts` are **auto-generated** by `ge
 
 - **Do not hand-edit generated files.** They carry an `AUTO-GENERATED` header. Edit the source Pydantic model in `services/` instead, then `make types`.
 - The hand-maintained barrel is `types/typescript/index.d.ts`. The module barrels inside `types/typescript/<ns>/index.d.ts` are auto-generated.
-- `schema_gen.py:SCHEMA_MODELS` is typed `dict[str, list[str]]` and keyed by importable module path (`"shared"`, `"relay_core.relay_models"`, `"market_data.models.dividends"`). To export a new model, add the symbol's **name as a string** (e.g. `"Fill"`, not `Fill`) to the relevant entry — `schema_gen.py` resolves the name via `getattr(module, name)` at generation time. The resolved value may be a `BaseModel` subclass, a discriminated-union `TypeAlias`, or a class alias.
+- `schema_gen.py:SCHEMA_MODELS` is typed `dict[str, list[str]]` and keyed by importable module path (`"shared"`, `"relay_core.relay_models"`, `"market_data.models.dividends"`, `"relay_core.console.models"`). To export a new model, add the symbol's **name as a string** (e.g. `"Fill"`, not `Fill`) to the relevant entry — `schema_gen.py` resolves the name via `getattr(module, name)` at generation time. The resolved value may be a `BaseModel` subclass, a discriminated-union `TypeAlias`, or a class alias.
