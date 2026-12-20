@@ -63,7 +63,8 @@ class FxClient:
     immediately afterwards (SQLite connections are not thread-safe).
     """
 
-    api_key: str | None
+    # Kept out of repr so printing or logging a client never shows the key.
+    api_key: str | None = field(repr=False)
     # None defers to the store's own default (no round-trip through a
     # constant the client doesn't own).
     db_path: str | None = None

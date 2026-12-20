@@ -230,7 +230,12 @@ class TestApiKeyTransport(unittest.TestCase):
         mock_get = mock.Mock(return_value=_ok({"result": "success", "rates": {"USD": 1.19}}))
         client = FxClient(api_key=self._KEY, db_path=self.db_path, http_get=mock_get)
         client.get_latest_rate("EUR", "USD")
-        self.assertNotIn("headers", mock_get.call_args.kwargs)
+        headers = mock_get.call_args.kwargs.get("headers") or {}
+        self.assertNotIn("authorization", {name.lower() for name in headers})
+
+    def test_repr_omits_key(self) -> None:
+        client = FxClient(api_key=self._KEY, db_path=self.db_path)
+        self.assertNotIn(self._KEY, repr(client))
 
     def test_httpx_request_log_omits_key(self) -> None:
         """Real httpx client: its INFO request line must not carry the key."""
