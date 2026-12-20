@@ -81,8 +81,12 @@ class CoreConfig:
     real code path (Resend keys, webhook URLs, API tokens, etc.). Tests
     that legitimately need these values should mock the IO instead."""
 
-    pre_sync_hook: Callable[[], None] | None = None
-    """Optional callback run before sync (e.g. validate poller-2 env)."""
+    pre_sync_hook: Callable[[], list[str]] | None = None
+    """Optional callback run before sync (e.g. validate poller-2 env).
+
+    Calls ``die()`` on a problem that must block the sync. Returns warnings
+    that must not block it; sync prints them after all its other output, so
+    the pre-deploy checks and the image build cannot scroll them away."""
 
     @property
     def remote_dir(self) -> str:

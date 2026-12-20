@@ -2,6 +2,7 @@ import argparse
 import os
 import shutil
 import subprocess
+import sys
 
 from cli.core import (
     CoreConfig,
@@ -111,10 +112,19 @@ def run(args: argparse.Namespace) -> None:
     cfg = config()
 
     droplet_ip = env("DROPLET_IP")
-    profiles = cfg.compose_profiles()
+    warnings = cfg.pre_sync_hook() if cfg.pre_sync_hook else []
+    try:
+        _sync(args, cfg, droplet_ip)
+    finally:
+        # Last, so the pre-deploy checks and the image build cannot scroll the
+        # warnings away — and also printed when a later step fails, since a
+        # warning can explain the failure (e.g. a relay that does not start).
+        for warning in warnings:
+            print(f"WARNING: {warning}", file=sys.stderr)
 
-    if cfg.pre_sync_hook:
-        cfg.pre_sync_hook()
+
+def _sync(args: argparse.Namespace, cfg: CoreConfig, droplet_ip: str) -> None:
+    profiles = cfg.compose_profiles()
 
     if args.local_files:
         _run_checks(args.skip_e2e)

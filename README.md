@@ -812,7 +812,7 @@ On the **first boot** with the flag on, the notifiers configured in env (`NOTIFI
 - A relay with no relay-prefixed notifier var uses the generic config. If every relay does, it becomes one notifier for **all relays**; otherwise it is scoped to the relays that use it.
 - A relay with any relay-prefixed notifier var (e.g. `IBKR_TARGET_WEBHOOK_URL`) gets its own notifier, scoped to that relay.
 
-From then on **the store wins on every boot**. The notifier env vars are ignored — a startup warning names the ones still set — and `make sync` / `make deploy` no longer validate them. Turning the flag back off returns to env-only behaviour; the store is kept but not read.
+From then on **the store wins on every boot**. The notifier env vars are ignored — a startup warning names the ones still set — and `make sync` no longer fails on them. It only warns, at the end of its output, when they would fail the first-boot import, because it cannot tell whether the store on the droplet is already seeded. Turning the flag back off returns to env-only behaviour; the store is kept but not read.
 
 The store is a SQLite file on the `relay-config` Docker volume, so it survives deploys. Secrets in it are stored in plaintext, owner-readable only — the same trust boundary as `.env` on the droplet.
 

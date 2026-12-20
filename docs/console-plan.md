@@ -106,7 +106,7 @@ Caddy ──── /console/api/* ───▶ relays:8000          (aiohttp, ex
 - It resolves notifiers the way the registry does today (relay prefix, then the generic fallback). A relay with no relay-prefixed notifier var uses the generic config: if every relay does, that becomes one notifier for all relays, otherwise it is scoped to the relays that use it. A relay with any relay-prefixed notifier var gets its own notifier.
 - A failed import writes no marker, so it runs again once the env is fixed.
 - After the import, notifier env vars are ignored and a startup warning names them.
-- The CLI's pre-deploy notifier validation (`_pre_sync_hook` in `cli/__init__.py`) is skipped when the flag is on, because env is no longer the source.
+- With the flag on, the CLI's pre-deploy check (`_pre_sync_hook` in `cli/__init__.py`) does not block on the notifier env vars, because env is no longer the source once the store is seeded. It dry-runs the same import (`records_from_env`, which writes nothing) and prints a warning when it would fail, since the relay still imports from env on its first boot and will not start if that fails. The CLI cannot tell whether the remote store is already seeded, so this is a warning, not an error.
 
 ### Live reload
 

@@ -6,15 +6,16 @@ project-specific commands (poll, test_webhook).
 
 import json
 import os
-import sys
 import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
 
 from cli.core import CoreConfig, die, env, set_config
+from relay_core.console.notifiers import now_iso, records_from_env
 from relay_core.console.settings import get_console_password, is_web_console_enabled
 from relay_core.notifier import validate_notifier_env
+from relay_core.registry import get_relay_names
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 PROJECT_NAME = "relayport"
@@ -43,10 +44,39 @@ def _droplet_size():
     return "s-1vcpu-512mb"
 
 
-def _pre_sync_hook():
+def _env_notifier_import_warnings() -> list[str]:
+    """Web console on: warn, never block, when the first-boot import would fail.
+
+    On its first boot with the console on, the relays service imports the
+    env notifier config into the console store (``records_from_env``) and
+    exits if that fails. Once the store is seeded, the env notifier vars are
+    ignored. The CLI cannot see whether the remote store is seeded, so a
+    failure here is a warning, not a pre-deploy error.
+    """
+    try:
+        relay_names = get_relay_names()
+    except SystemExit as exc:
+        # Not about the import: the registry rejects RELAYS on every boot.
+        return [f"{exc} — the relays service will not start"]
+    try:
+        records_from_env(relay_names, now=now_iso())
+    except SystemExit as exc:
+        return [
+            f"{exc}\n"
+            "  On its first boot with WEB_CONSOLE_ENABLED on, the relays service "
+            "imports the env notifier config into the web console store, and it "
+            "will not start while that import fails. If the store was seeded on "
+            "an earlier boot, the env notifier vars are ignored and this can be "
+            "disregarded; otherwise fix .env / .env.relays and sync again."
+        ]
+    return []
+
+
+def _pre_sync_hook() -> list[str]:
     # Web console on: notifiers live in the console's config store, so the
-    # env notifier vars are no longer the source of truth and are not
-    # validated. The console password is — the relay refuses to boot without it.
+    # env notifier vars are only read by the one-time first-boot import —
+    # checked as a warning, which sync prints at the end. The console
+    # password is validated: the relay refuses to boot without it.
     try:
         console_enabled = is_web_console_enabled()
         if console_enabled:
@@ -54,7 +84,7 @@ def _pre_sync_hook():
     except SystemExit as exc:
         die(f"{exc} — check .env")
     if console_enabled:
-        return
+        return _env_notifier_import_warnings()
 
     # Validate notifiers for each configured relay (prefix fallback to generic)
     relays_raw = os.environ.get("RELAYS", "").strip()
@@ -65,6 +95,7 @@ def _pre_sync_hook():
                 validate_notifier_env(prefix=f"{name.upper()}_")
     else:
         validate_notifier_env()
+    return []
 
 
 _RELAY_URLS: dict[str, str] = {
