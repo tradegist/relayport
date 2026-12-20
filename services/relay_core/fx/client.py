@@ -30,9 +30,11 @@ log = logging.getLogger(__name__)
 # Free tier — latest rates only (no date path).
 _OPEN_URL = "https://open.er-api.com/v6/latest/{base}"
 
-# Paid tier — historical rates at daily granularity.
+# Paid tier — historical rates at daily granularity. The key goes in an
+# ``Authorization: Bearer`` header, never the URL: httpx logs every request
+# URL at INFO, and error text can quote it.
 _PAID_HISTORICAL_URL = (
-    "https://v6.exchangerate-api.com/v6/{key}/history/{base}/{year}/{month}/{day}"
+    "https://v6.exchangerate-api.com/v6/history/{base}/{year}/{month}/{day}"
 )
 
 _LATEST_TTL_SECONDS = 3600  # 1h
@@ -166,13 +168,17 @@ class FxClient:
         self, api_key: str, base: str, trade_date: _date,
     ) -> dict[str, float]:
         url = _PAID_HISTORICAL_URL.format(
-            key=api_key, base=base,
+            base=base,
             year=trade_date.year,
             month=trade_date.month,
             day=trade_date.day,
         )
         try:
-            resp = self.http_get(url, timeout=_HTTP_TIMEOUT_SECONDS)
+            resp = self.http_get(
+                url,
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=_HTTP_TIMEOUT_SECONDS,
+            )
         except httpx.HTTPError as exc:
             raise FxLookupError(
                 f"FX historical fetch failed ({base} @ {trade_date.isoformat()}): {exc}"
