@@ -12,13 +12,16 @@ import re
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     StringConstraints,
     field_validator,
     model_validator,
 )
+from pydantic.config import JsonDict
 
 from shared import RelayName
 
@@ -46,6 +49,29 @@ def _validate_relays(relays: list[RelayName] | None) -> list[RelayName] | None:
     if len(set(relays)) != len(relays):
         raise ValueError("A relay is listed more than once")
     return relays
+
+
+def _non_null_json_schema(schema: JsonDict) -> None:
+    """Export a patch field that may be omitted but never be null.
+
+    Such a field is typed ``X | None = None`` only so that ``None`` marks
+    "omitted"; a model validator rejects an explicit null. Pydantic exports
+    it as ``anyOf: [X, {"type": "null"}]`` with ``"default": null``, which
+    would let the generated TypeScript send null. Keep only ``X``.
+
+    ``SkipJsonSchema[None]`` is not used: it turns the field into a
+    two-member union at validation time, whose errors name internal schema
+    members (``settings.WebhookSettings.url``) and add "Input should be None".
+    """
+    variants = schema.get("anyOf")
+    kept = [v for v in variants if v != {"type": "null"}] if isinstance(variants, list) else []
+    only = kept[0] if len(kept) == 1 else None
+    if not isinstance(variants, list) or len(variants) != 2 or not isinstance(only, dict):
+        # Runs only while a JSON Schema is generated (make types), never on a request.
+        raise RuntimeError(f"Expected an 'X | None' JSON schema for a patch field, got {schema}")
+    del schema["anyOf"]
+    schema.pop("default", None)
+    schema.update(only)
 
 
 # ── Shared pieces ────────────────────────────────────────────────────
@@ -87,6 +113,25 @@ class WebhookSettings(BaseModel):
             raise ValueError("URL must start with http:// or https://")
         if not parts.hostname:
             raise ValueError("URL has no host")
+        try:
+            valid_port = parts.port != 0  # None (no port given) is fine
+        except ValueError:  # not plain ASCII digits, or above 65535
+            valid_port = False
+        if not valid_port:
+            raise ValueError("URL port must be a number from 1 to 65535")
+        # Webhooks are sent with httpx. A URL it cannot build a request for
+        # (a host name that is not valid IDNA, e.g. one holding a pasted
+        # zero-width space, or a dotted address that is not IPv4) would fail
+        # every delivery with an error that is not an httpx.HTTPError.
+        # httpx only IDNA-encodes non-ASCII hosts, so also run the step the
+        # socket layer runs at connect time: it encodes the host with the
+        # stdlib "idna" codec, which rejects an empty label ("a..b") or one
+        # over 63 characters with a bare UnicodeError.
+        try:
+            request = httpx.Request("POST", url)
+            request.url.raw_host.decode("ascii").encode("idna")
+        except (httpx.InvalidURL, UnicodeError):
+            raise ValueError("URL host is not a valid host name or IP address") from None
         return url
 
     @field_validator("headerName")
@@ -114,6 +159,9 @@ def _check_header_value(value: str | None) -> str | None:
         )
     if _CONTROL_CHARS_RE.search(stripped):
         raise ValueError("Header value must not contain control characters")
+    # httpx encodes header values as ASCII; anything else fails every send.
+    if not stripped.isascii():
+        raise ValueError("Header value must contain only ASCII characters")
     return stripped
 
 
@@ -139,7 +187,8 @@ class WebhookSecretsPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    secret: _Secret | None = None
+    # Null is rejected below, so the exported type must not offer it.
+    secret: _Secret | None = Field(default=None, json_schema_extra=_non_null_json_schema)
     headerValue: str | None = None
 
     _normalise_header_value = field_validator("headerValue")(_check_header_value)
@@ -181,11 +230,17 @@ class WebhookNotifierPatch(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    name: _Name | None = None
-    enabled: bool | None = None
+    # Only relays accepts null. The other fields reject it (see
+    # _no_null_for_required), so their exported types must not offer it.
+    name: _Name | None = Field(default=None, json_schema_extra=_non_null_json_schema)
+    enabled: bool | None = Field(default=None, json_schema_extra=_non_null_json_schema)
     relays: list[RelayName] | None = None
-    settings: WebhookSettings | None = None
-    secrets: WebhookSecretsPatch | None = None
+    settings: WebhookSettings | None = Field(
+        default=None, json_schema_extra=_non_null_json_schema,
+    )
+    secrets: WebhookSecretsPatch | None = Field(
+        default=None, json_schema_extra=_non_null_json_schema,
+    )
 
     _check_relays = field_validator("relays")(_validate_relays)
 

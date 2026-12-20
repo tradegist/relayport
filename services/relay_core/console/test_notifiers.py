@@ -216,6 +216,21 @@ class TestRecordsFromEnv(unittest.TestCase):
         self.assertNotIn("do-not-print-me", message)
         self.assertIsNone(ctx.exception.__cause__)
 
+    def test_unsendable_env_header_value_fails_fast_without_echoing_it(self) -> None:
+        env = {
+            "NOTIFIERS": "webhook",
+            "TARGET_WEBHOOK_URL": _URL,
+            "WEBHOOK_SECRET": "s",
+            "WEBHOOK_HEADER_NAME": "Authorization",
+            "WEBHOOK_HEADER_VALUE": "Bearer café-token",
+        }
+        with _env(env), self.assertRaises(SystemExit) as ctx:
+            records_from_env(["ibkr"], now=_NOW)
+        message = str(ctx.exception)
+        self.assertIn("headerValue", message)
+        self.assertIn("ASCII", message)
+        self.assertNotIn("café-token", message)
+
     def test_each_record_gets_its_own_id(self) -> None:
         env = {
             "NOTIFIERS": "webhook", "TARGET_WEBHOOK_URL": _URL, "WEBHOOK_SECRET": "s",

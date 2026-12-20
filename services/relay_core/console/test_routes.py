@@ -440,6 +440,84 @@ class TestNotifierValidation(_ConsoleTestCase):
             "secrets.headerValue",
         )
 
+    async def test_header_value_with_non_ascii_is_rejected(self) -> None:
+        """httpx encodes header values as ASCII, so every send would fail."""
+        payload = await self._assert_field_error(
+            _create_body(
+                settings={"url": _URL, "headerName": "Authorization"},
+                secrets={"secret": _SECRET, "headerValue": "Bearer café"},
+            ),
+            "secrets.headerValue",
+        )
+        self.assertEqual(
+            payload["fields"]["secrets.headerValue"],
+            "Header value must contain only ASCII characters",
+        )
+        self.assertNotIn("café", str(payload))
+
+    async def test_patch_header_value_with_non_ascii_is_rejected(self) -> None:
+        auth = await self._login()
+        created = await self._create(auth, settings={"url": _URL, "headerName": "X-Custom"})
+        resp = await self.client.patch(
+            f"{_NOTIFIERS}/{created['id']}",
+            json={"secrets": {"headerValue": "tok\u00a0en"}},
+            headers=auth,
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertIn("secrets.headerValue", (await resp.json())["fields"])
+
+    async def test_url_with_invalid_port_is_rejected(self) -> None:
+        for port in ("abc", "80:80", "99999", "0"):
+            with self.subTest(port=port):
+                payload = await self._assert_field_error(
+                    _create_body(settings={"url": f"http://example.com:{port}/hook"}),
+                    "settings.url",
+                )
+                self.assertEqual(
+                    payload["fields"]["settings.url"],
+                    "URL port must be a number from 1 to 65535",
+                )
+
+    async def test_url_with_unsendable_host_is_rejected(self) -> None:
+        """Hosts httpx cannot build a request for (a pasted zero-width space
+        or soft hyphen, a malformed IDNA label, a dotted address not IPv4),
+        and hosts the socket layer cannot resolve (an empty DNS label, or one
+        over 63 characters)."""
+        for host in (
+            "ex\u200bample.com",
+            "ex\u00adample.com",
+            "xn--",
+            "999.1.1.1",
+            "example..com",
+            ".example.com",
+            f"{'a' * 64}.example.com",
+        ):
+            with self.subTest(host=host):
+                payload = await self._assert_field_error(
+                    _create_body(settings={"url": f"https://{host}/hook"}),
+                    "settings.url",
+                )
+                self.assertEqual(
+                    payload["fields"]["settings.url"],
+                    "URL host is not a valid host name or IP address",
+                )
+
+    async def test_url_with_international_host_ipv6_or_port_is_accepted(self) -> None:
+        auth = await self._login()
+        for url in (
+            "https://café.example/hook",
+            "https://xn--caf-dma.example:8443/hook",
+            "https://hooks.example.com./hook",
+            f"https://{'a' * 63}.example.com/hook",
+            "http://[::1]:8080/hook",
+            "http://[2001:db8:85a3::8a2e:370:7334]/hook",
+            "http://127.0.0.1:8080/hook",
+            "http://debug:9000/debug/webhook/abc",
+        ):
+            with self.subTest(url=url):
+                created = await self._create(auth, settings={"url": url})
+                self.assertEqual(created["settings"]["url"], url)
+
     async def test_unknown_type(self) -> None:
         await self._assert_field_error(_create_body(type="carrier-pigeon"), "type")
 
@@ -475,6 +553,40 @@ class TestNotifierValidation(_ConsoleTestCase):
         )
         self.assertEqual(resp.status, 400)
         self.assertIn("secrets", (await resp.json())["fields"])
+
+    async def test_patch_null_for_a_required_field_is_rejected(self) -> None:
+        auth = await self._login()
+        created = await self._create(auth)
+        for field in ("name", "enabled", "settings", "secrets"):
+            with self.subTest(field=field):
+                resp = await self.client.patch(
+                    f"{_NOTIFIERS}/{created['id']}", json={field: None}, headers=auth,
+                )
+                self.assertEqual(resp.status, 400)
+                self.assertEqual(
+                    await resp.json(),
+                    {"error": f"{field} cannot be null — omit it to keep the stored value"},
+                )
+        resp = await self.client.get(f"{_NOTIFIERS}/{created['id']}", headers=auth)
+        self.assertEqual(await resp.json(), created)
+
+    async def test_patch_field_errors_are_keyed_by_the_field_path(self) -> None:
+        """No union-member names in the keys, and no extra 'should be None'."""
+        auth = await self._login()
+        created = await self._create(auth)
+        cases = [
+            ({"name": ""}, "name"),
+            ({"enabled": "maybe"}, "enabled"),
+            ({"settings": {"url": "ftp://example.com"}}, "settings.url"),
+            ({"secrets": {"secret": ""}}, "secrets.secret"),
+        ]
+        for body, field in cases:
+            with self.subTest(field=field):
+                resp = await self.client.patch(
+                    f"{_NOTIFIERS}/{created['id']}", json=body, headers=auth,
+                )
+                self.assertEqual(resp.status, 400)
+                self.assertEqual(list((await resp.json())["fields"]), [field])
 
     async def test_patch_cannot_change_the_type(self) -> None:
         auth = await self._login()

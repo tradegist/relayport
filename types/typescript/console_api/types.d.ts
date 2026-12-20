@@ -55,11 +55,11 @@ export interface WebhookSecrets {
  * relay). ``settings`` replaces the whole settings object when present.
  */
 export interface WebhookNotifierPatch {
-  name?: string | null;
-  enabled?: boolean | null;
+  name?: string;
+  enabled?: boolean;
   relays?: RelayName[] | null;
-  settings?: WebhookSettings | null;
-  secrets?: WebhookSecretsPatch | null;
+  settings?: WebhookSettings;
+  secrets?: WebhookSecretsPatch;
 }
 /**
  * Secret changes on update.
@@ -69,7 +69,7 @@ export interface WebhookNotifierPatch {
  * cleared.
  */
 export interface WebhookSecretsPatch {
-  secret?: string | null;
+  secret?: string;
   headerValue?: string | null;
 }
 export interface WebhookNotifierView {

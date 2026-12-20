@@ -109,17 +109,9 @@
       "description": "Secret changes on update.\n\nFor each field: omitted = keep the stored value, a string = replace it,\nexplicit ``null`` = clear it. ``secret`` is required, so it cannot be\ncleared.",
       "properties": {
         "secret": {
-          "anyOf": [
-            {
-              "maxLength": 512,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
         },
         "headerValue": {
           "anyOf": [
@@ -141,28 +133,12 @@
       "description": "Partial update. Omitted fields keep their stored value.\n\n``relays`` distinguishes omitted (keep) from explicit ``null`` (every\nrelay). ``settings`` replaces the whole settings object when present.",
       "properties": {
         "name": {
-          "anyOf": [
-            {
-              "maxLength": 80,
-              "minLength": 1,
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
         },
         "enabled": {
-          "anyOf": [
-            {
-              "type": "boolean"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "type": "boolean"
         },
         "relays": {
           "anyOf": [
@@ -179,26 +155,10 @@
           "default": null
         },
         "settings": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WebhookSettings"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "$ref": "#/$defs/WebhookSettings"
         },
         "secrets": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/WebhookSecretsPatch"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
+          "$ref": "#/$defs/WebhookSecretsPatch"
         }
       },
       "title": "WebhookNotifierPatch",
