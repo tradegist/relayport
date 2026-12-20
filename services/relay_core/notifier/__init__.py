@@ -52,7 +52,8 @@ def configured_notifier_names(prefix: str = "", suffix: str = "") -> list[str]:
                 f"Unknown notifier {name!r} in {label}. "
                 f"Available: {', '.join(REGISTRY)}"
             )
-            log.error("%s", msg)
+            # Not logged as well: callers print or log the message, and Python prints
+            # it if nothing catches the exit. Logging it too printed it twice in the CLI.
             raise SystemExit(msg)
     return names
 

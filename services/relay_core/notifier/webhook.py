@@ -130,7 +130,8 @@ class WebhookNotifier(BaseNotifier):
                            else f"WEBHOOK_SECRET{suffix}")
         if missing:
             msg = f"Notifier {cls.name!r} requires env vars: {', '.join(missing)}"
-            log.error("%s", msg)
+            # Not logged as well: callers print or log the message, and Python prints
+            # it if nothing catches the exit. Logging it too printed it twice in the CLI.
             raise SystemExit(msg)
         return config
 

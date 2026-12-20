@@ -50,6 +50,16 @@ class TestLoadNotifiers:
              pytest.raises(SystemExit):
             load_notifiers()
 
+    def test_unknown_name_message_is_in_the_exit_not_the_log(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Logging the message as well printed it twice in the CLI."""
+        with patch.dict("os.environ", {"NOTIFIERS": "bogus"}, clear=True), \
+             caplog.at_level("ERROR", logger="notifier"), \
+             pytest.raises(SystemExit, match="Unknown notifier 'bogus' in NOTIFIERS"):
+            load_notifiers()
+        assert caplog.records == []
+
     def test_missing_required_vars_exits(self) -> None:
         with patch.dict("os.environ", {"NOTIFIERS": "webhook"}, clear=True), \
              pytest.raises(SystemExit):
