@@ -30,9 +30,21 @@ REGISTRY: dict[str, type[BaseNotifier]] = {
 }
 
 
-def _get_notifiers_config(prefix: str, suffix: str) -> str:
-    """Read ``{prefix}NOTIFIERS{suffix}``, falling back to ``NOTIFIERS{suffix}``."""
-    return get_env("NOTIFIERS", prefix, suffix)
+def _get_notifiers_config(prefix: str, suffix: str) -> tuple[str, str]:
+    """Read ``{prefix}NOTIFIERS{suffix}``, falling back to ``NOTIFIERS{suffix}``.
+
+    Returns ``(resolved_var_name, value)`` so errors can name the var that
+    supplied the value: the prefixed var when it holds a value, else the
+    generic var (whose value may be empty). As in ``get_env``, a blank
+    prefixed var counts as unset.
+    """
+    generic = f"NOTIFIERS{suffix}"
+    if prefix:
+        prefixed = f"{prefix}{generic}"
+        value = get_env(prefixed)
+        if value:
+            return prefixed, value
+    return generic, get_env(generic)
 
 
 def configured_notifier_names(prefix: str = "", suffix: str = "") -> list[str]:
@@ -41,10 +53,11 @@ def configured_notifier_names(prefix: str = "", suffix: str = "") -> list[str]:
     Returns an empty list when no backend is configured (dry-run).
 
     Raises:
-        SystemExit: If a name is not in ``REGISTRY``.
+        SystemExit: If a name is not in ``REGISTRY``. The message names the
+            var the value came from: ``{prefix}NOTIFIERS{suffix}`` when it
+            holds a value, else the generic ``NOTIFIERS{suffix}``.
     """
-    label = f"{prefix}NOTIFIERS{suffix}" if prefix else f"NOTIFIERS{suffix}"
-    raw = _get_notifiers_config(prefix, suffix)
+    label, raw = _get_notifiers_config(prefix, suffix)
     names = [n.strip() for n in raw.split(",") if n.strip()]
     for name in names:
         if name not in REGISTRY:
@@ -116,7 +129,7 @@ def validate_notifier_env(prefix: str = "", suffix: str = "") -> bool:
 
     Designed for CLI pre-deploy validation (cli/_pre_sync_hook).
     """
-    raw = _get_notifiers_config(prefix, suffix)
+    _, raw = _get_notifiers_config(prefix, suffix)
     if not raw:
         # Warn if notifier env vars are set but NOTIFIERS is empty —
         # likely a misconfiguration after the notifier migration.
