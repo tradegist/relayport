@@ -333,6 +333,23 @@ class TestValidation:
              pytest.raises(SystemExit):
             WebhookNotifier.from_env()
 
+    def test_missing_vars_message_is_in_the_exit_not_the_log(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Logging the message as well printed it twice in the CLI.
+
+        Captures from WARNING: the CLI configures no logging, so Python's
+        last-resort handler prints warnings too.
+        """
+        with patch.dict("os.environ", {}, clear=True), \
+             caplog.at_level("WARNING", logger="notifier"), \
+             pytest.raises(
+                 SystemExit,
+                 match="Notifier 'webhook' requires env vars: TARGET_WEBHOOK_URL, WEBHOOK_SECRET",
+             ):
+            WebhookNotifier.env_config()
+        assert caplog.records == []
+
     def test_missing_secret_exits(self) -> None:
         """WEBHOOK_SECRET is required even when DEBUG_WEBHOOK_PATH is set."""
         env = {"DEBUG_WEBHOOK_PATH": "abc123"}

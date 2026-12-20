@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from relay_core.notifier import (
     REGISTRY,
     NotificationError,
+    configured_notifier_names,
     load_notifiers,
     load_retry_config,
     notify,
@@ -49,6 +50,20 @@ class TestLoadNotifiers:
         with patch.dict("os.environ", {"NOTIFIERS": "bogus"}, clear=True), \
              pytest.raises(SystemExit):
             load_notifiers()
+
+    def test_unknown_name_message_is_in_the_exit_not_the_log(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Logging the message as well printed it twice in the CLI.
+
+        Captures from WARNING: the CLI configures no logging, so Python's
+        last-resort handler prints warnings too.
+        """
+        with patch.dict("os.environ", {"NOTIFIERS": "bogus"}, clear=True), \
+             caplog.at_level("WARNING", logger="notifier"), \
+             pytest.raises(SystemExit, match="Unknown notifier 'bogus' in NOTIFIERS"):
+            load_notifiers()
+        assert caplog.records == []
 
     def test_missing_required_vars_exits(self) -> None:
         with patch.dict("os.environ", {"NOTIFIERS": "webhook"}, clear=True), \
@@ -130,6 +145,54 @@ class TestLoadNotifiers:
         with patch.dict("os.environ", {}, clear=True):
             result = load_notifiers(prefix="IBKR_")
         assert result == []
+
+
+class TestConfiguredNotifierNames:
+    """The unknown-name error names the var the value came from.
+
+    Each var holds a different bogus name, so a message that quotes the
+    right value but names the wrong var (or the reverse) fails.
+    """
+
+    @pytest.mark.parametrize(
+        ("env", "suffix", "bad_name", "var"),
+        [
+            pytest.param(
+                {"IBKR_NOTIFIERS": "from-prefixed", "NOTIFIERS": "from-generic"},
+                "", "from-prefixed", "IBKR_NOTIFIERS",
+                id="prefixed-set",
+            ),
+            pytest.param(
+                {"NOTIFIERS": "from-generic"},
+                "", "from-generic", "NOTIFIERS",
+                id="prefixed-unset",
+            ),
+            pytest.param(
+                {"IBKR_NOTIFIERS": "  ", "NOTIFIERS": "from-generic"},
+                "", "from-generic", "NOTIFIERS",
+                id="prefixed-blank",
+            ),
+            pytest.param(
+                {"IBKR_NOTIFIERS_2": "from-prefixed", "NOTIFIERS_2": "from-generic"},
+                "_2", "from-prefixed", "IBKR_NOTIFIERS_2",
+                id="prefixed-set-suffix",
+            ),
+            pytest.param(
+                {"NOTIFIERS_2": "from-generic"},
+                "_2", "from-generic", "NOTIFIERS_2",
+                id="prefixed-unset-suffix",
+            ),
+        ],
+    )
+    def test_unknown_name_names_the_var_that_supplied_it(
+        self, env: dict[str, str], suffix: str, bad_name: str, var: str,
+    ) -> None:
+        with patch.dict("os.environ", env, clear=True), \
+             pytest.raises(SystemExit) as exc_info:
+            configured_notifier_names(prefix="IBKR_", suffix=suffix)
+        assert str(exc_info.value) == (
+            f"Unknown notifier {bad_name!r} in {var}. Available: {', '.join(REGISTRY)}"
+        )
 
 
 class TestNotify:
