@@ -8,6 +8,7 @@ Stack must be up: make e2e-up
 
 import os
 from collections.abc import Iterator
+from http.cookies import SimpleCookie
 from pathlib import Path
 
 import httpx
@@ -39,6 +40,12 @@ LISTENER_ENABLED = os.environ.get("LISTENER_ENABLED", "").strip().lower() not in
 )
 DEBUG_INBOX_BASE = "http://localhost:15012"
 DEBUG_INBOX_PATH = "/debug/webhook/test-debug-path"
+
+# Web console — hardcoded in docker-compose.test.yml, like API_TOKEN.
+CONSOLE_PASSWORD = "test-console-password"
+CONSOLE_API = "/console/api"
+CONSOLE_SESSION_COOKIE = "relayport_console_session"
+CONSOLE_CSRF_HEADER = "X-RelayPort-Console"
 
 
 # ---------------------------------------------------------------------------
@@ -85,6 +92,47 @@ def api() -> Iterator[httpx.Client]:
 def anon_api() -> Iterator[httpx.Client]:
     """Httpx client without auth — for testing 401 responses."""
     with httpx.Client(base_url=BASE_URL, timeout=15.0) as client:
+        yield client
+
+
+# ---------------------------------------------------------------------------
+# Web console fixtures (always available — the test stack enables the console)
+# ---------------------------------------------------------------------------
+
+@pytest.fixture(scope="session")
+def console_api() -> Iterator[httpx.Client]:
+    """httpx client logged in to the web console API.
+
+    The session cookie is ``Secure``, so a cookie jar would not send it over
+    the test stack's plain HTTP. It is read from ``Set-Cookie`` and attached
+    as a header instead, together with the CSRF header every state-changing
+    console request needs.
+    """
+    login = httpx.post(
+        f"{BASE_URL}{CONSOLE_API}/session",
+        json={"password": CONSOLE_PASSWORD},
+        headers={CONSOLE_CSRF_HEADER: "1"},
+        timeout=15.0,
+    )
+    assert login.status_code == 200, f"Console login failed: {login.status_code} {login.text}"
+    cookie = SimpleCookie(login.headers["set-cookie"])
+    token = cookie[CONSOLE_SESSION_COOKIE].value
+    with httpx.Client(
+        base_url=BASE_URL,
+        headers={
+            "Cookie": f"{CONSOLE_SESSION_COOKIE}={token}",
+            CONSOLE_CSRF_HEADER: "1",
+        },
+        # A test delivery can wait out the webhook read timeout.
+        timeout=45.0,
+    ) as client:
+        yield client
+
+
+@pytest.fixture(scope="session")
+def inbox_api() -> Iterator[httpx.Client]:
+    """httpx client pointed at the debug webhook inbox (no bridge needed)."""
+    with httpx.Client(base_url=DEBUG_INBOX_BASE, timeout=10.0) as client:
         yield client
 
 

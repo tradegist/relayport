@@ -1,53 +1,73 @@
 """Base class for all notifier backends."""
 
-import logging
 from abc import ABC, abstractmethod
+from typing import Self
 
 from pydantic import BaseModel
-
-from relay_core.env import get_env
-
-log = logging.getLogger("notifier.base")
 
 
 class BaseNotifier(ABC):
     """Interface all notifier backends must implement.
 
-    Subclasses MUST validate their own configuration in ``__init__``.
-    The default implementation checks that every var from ``required_env_vars()``
-    is present as ``{var}{suffix}`` in the environment, logs an actionable
-    error, and raises ``SystemExit`` with that descriptive message on any
-    missing var.  Callers may surface the message directly (for example, from
-    ``validate_notifier_env()``).  Subclasses that need custom validation
-    logic (e.g. skipping a var when a fallback is available) should override
-    ``__init__`` entirely.
+    A notifier is constructed from an already-validated, typed config —
+    its constructor never reads the environment. Two builders produce
+    that config:
+
+    * ``from_env()`` — the env-file path (``NOTIFIERS=…`` plus the
+      backend's own vars). It MUST validate every var it needs and raise
+      ``SystemExit`` with a descriptive message on misconfiguration;
+      callers may surface that message directly (for example from
+      ``validate_notifier_env()``).
+    * the web console's config store (``relay_core.console.notifiers``),
+      which validates through Pydantic models at the API boundary.
     """
 
     name: str
 
-    def __init__(self, prefix: str = "", suffix: str = "") -> None:
-        """Validate required env vars and initialize.
+    def __init__(self, *, instance_label: str = "", display_name: str = "") -> None:
+        """Record how this instance is identified in alerts.
+
+        Args:
+            instance_label: Distinguishes instances of one backend in the
+                alert cooldown key — the env suffix (``"_2"``) for
+                env-built notifiers, the store id for console-built ones.
+            display_name: Operator-given name (console-built notifiers
+                only). Empty for env-built notifiers.
+        """
+        self.instance_label = instance_label
+        self.display_name = display_name
+
+    @classmethod
+    @abstractmethod
+    def from_env(cls, prefix: str = "", suffix: str = "") -> Self:
+        """Build an instance from env vars.
 
         Args:
             prefix: Relay-specific prefix (e.g. ``"IBKR_"``).  Each var is
                     tried as ``{prefix}{var}{suffix}`` first, falling back
                     to ``{var}{suffix}`` when the prefixed version is unset.
             suffix: Multi-instance suffix (e.g. ``"_2"``).
+
+        Raises:
+            SystemExit: When a required var is missing or invalid.
         """
-        missing: list[str] = []
-        for var in self.required_env_vars():
-            if not get_env(var, prefix, suffix):
-                # Show the prefixed name when a prefix is active
-                missing.append(f"{prefix}{var}{suffix}" if prefix else f"{var}{suffix}")
-        if missing:
-            msg = f"Notifier {self.name!r} requires env vars: {', '.join(missing)}"
-            log.error("%s", msg)
-            raise SystemExit(msg)
+        ...
 
     @staticmethod
     @abstractmethod
     def required_env_vars() -> list[str]:
-        """Env vars that must be set for this notifier to function."""
+        """Env vars that must be set for ``from_env()`` to succeed."""
+        ...
+
+    @staticmethod
+    def optional_env_vars() -> list[str]:
+        """Env vars ``from_env()`` reads but does not require."""
+        return []
+
+    @property
+    @abstractmethod
+    def destination(self) -> str:
+        """Where this instance delivers, redacted for logs and alert emails."""
         ...
 
     @abstractmethod

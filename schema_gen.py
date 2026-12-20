@@ -200,6 +200,22 @@ SCHEMA_MODELS: dict[str, list[str]] = {
         "DividendsUpcomingItem",
         "DividendsUpcomingResponse",
     ],
+    # Web console API — the UI's contract with relay_core.console.
+    # TypeScript only: the Python types package does not ship it.
+    "relay_core.console.models": [
+        "NotifierCreate",
+        "NotifierPatch",
+        "NotifierView",
+        "WebhookNotifierCreate",
+        "WebhookNotifierPatch",
+        "WebhookNotifierView",
+        "NotifierListResponse",
+        "NotifierTestResult",
+        "LoginRequest",
+        "SessionResponse",
+        "RelayListResponse",
+        "ConsoleErrorResponse",
+    ],
 }
 
 

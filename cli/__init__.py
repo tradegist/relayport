@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from cli.core import CoreConfig, die, env, set_config
+from relay_core.console.settings import get_console_password, is_web_console_enabled
 from relay_core.notifier import validate_notifier_env
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -43,6 +44,18 @@ def _droplet_size():
 
 
 def _pre_sync_hook():
+    # Web console on: notifiers live in the console's config store, so the
+    # env notifier vars are no longer the source of truth and are not
+    # validated. The console password is — the relay refuses to boot without it.
+    try:
+        console_enabled = is_web_console_enabled()
+        if console_enabled:
+            get_console_password()
+    except SystemExit as exc:
+        die(f"{exc} — check .env")
+    if console_enabled:
+        return
+
     # Validate notifiers for each configured relay (prefix fallback to generic)
     relays_raw = os.environ.get("RELAYS", "").strip()
     if relays_raw:

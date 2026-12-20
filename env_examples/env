@@ -98,6 +98,25 @@ POLL_INTERVAL=600
 # Days to retain cached historical rates in the meta DB (default: 730 = 2y).
 #FX_CACHE_RETENTION_DAYS=730
 
+# ── Web console (optional) ─────────────────────────────────────────
+
+# Turns on the web console backend: notifiers are then managed through
+# the console API and stored in a config store, not read from env vars.
+# On the first boot with this on, the notifiers configured above (and any
+# relay-prefixed ones in .env.relays) are imported into the store ONCE.
+# After that the store wins: NOTIFIERS / TARGET_WEBHOOK_URL / WEBHOOK_*
+# are ignored, and a startup warning names the ones still set.
+# Default: off — notifiers come from env vars exactly as documented above.
+#WEB_CONSOLE_ENABLED=false
+
+# Login password for the console. Required when WEB_CONSOLE_ENABLED is on;
+# at least 12 characters (generate with: openssl rand -base64 24).
+# Changing it signs out every existing session.
+#CONSOLE_PASSWORD=your_console_password
+
+# Hours a console login stays valid (default: 24, max: 720).
+#CONSOLE_SESSION_HOURS=24
+
 # ── Notification retry ───────────────────────────────────────────────
 
 # Retry attempts per notifier backend on failure (0 = no retries, max 5)

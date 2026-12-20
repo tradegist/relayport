@@ -61,6 +61,7 @@ services/                  # Business-logic services
     relay_models.py        # Re-export shim (shared + RunPollResponse, HealthResponse)
     dedup/                 # SQLite dedup library
     notifier/              # Pluggable notification backends (BaseNotifier, webhook.py)
+    console/                 # Web console backend (opt-in): config store, session auth, /console/api
     routes/                # HTTP API (handle_health, handle_poll, auth middleware)
     tests/e2e/             # E2E tests (smoke + listener) + conftest with two-tier preflight
   relays/                  # Broker adapters (one package per broker)
@@ -100,7 +101,7 @@ infra/
     debug.caddy            # /debug/webhook/* → debug:9000
     market_data.caddy      # /v1/market-data/* → market_data:8001
 types/
-  typescript/              # @tradegist/relayport-types (BrokerRelay + RelayApi + MarketDataApi)
+  typescript/              # @tradegist/relayport-types (BrokerRelay + RelayApi + MarketDataApi + ConsoleApi)
   python/                  # relayport-types PyPI package
 schema_gen.py              # JSON Schema generator (Pydantic → JSON Schema)
 gen_ts_barrels.py          # TS barrel generator
@@ -134,8 +135,20 @@ Each adapter is a small package that wires broker-specific logic into the generi
 - **`NOTIFIERS` env var** controls active backends (`NOTIFIERS=webhook`). Empty = no notifications (dry-run).
 - **Prefix support** — adapters pass `IBKR_` to read from `IBKR_TARGET_WEBHOOK_URL`, etc. Enables per-relay destinations.
 - **Suffix support** — `_2` suffixed env vars enable separate destinations for multi-account pollers.
-- Adding a new backend: create `services/relay_core/notifier/<name>.py` with a class extending `BaseNotifier`, add to `REGISTRY`. The constructor must validate all required env vars and raise `SystemExit` on misconfiguration.
+- A notifier's constructor takes a typed config and never reads env. `from_env()` builds one from env vars; the web console builds one from its config store.
+- Adding a new backend: create `services/relay_core/notifier/<name>.py` with a class extending `BaseNotifier`, add to `REGISTRY`. Its `from_env()` must validate all required env vars and raise `SystemExit` on misconfiguration.
 - Webhook requests carry `X-Signature-256` (HMAC-SHA256 of the body) and `X-Delivery-Id` (content-derived dedup key, auto-computed on `WebhookPayloadTrades`). Delivery is at-least-once — see "Delivery semantics" in the README.
+
+## Web console backend
+
+Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and phases: [console-plan.md](console-plan.md).
+
+- **Config store** — SQLite at `/data/config/console.db` on the `relay-config` volume. Holds the notifiers, the login sessions, and a marker recording that the one-time env import ran.
+- **Source of truth** — with the flag on, the registry loads notifiers from the store. The first boot imports the env-defined notifiers once; after that the store wins and notifier env vars are ignored.
+- **Live reload** — a change made through the API is written to the store, then each relay's `notifiers` list is replaced with a newly built one. The engines read that list per dispatch, so the next delivery uses it. No restart.
+- **API** — `/console/api/*` in the `relays` process (it is the only process that can swap notifier instances and run a real test delivery). Session-cookie auth with a `CONSOLE_PASSWORD` login, a required custom header on state-changing requests, and a per-client login throttle.
+- **Contract** — `services/relay_core/console/models.py`, exported to TypeScript as the `ConsoleApi` namespace. Secrets are write-only: responses carry only a set/unset status and a short hint.
+- **Not yet routed** — there is no Caddy snippet for `/console` until the UI ships, so the API is reachable on the container port only.
 
 ## Dedup package
 
@@ -151,6 +164,7 @@ Each adapter is a small package that wires broker-specific logic into the generi
 | `services/shared/models.py` | CommonFill primitives | `Fill`, `Trade`, `OptionContract`, `BuySell`, `AssetClass`, `OrderType`, `Source`, `RelayName` |
 | `services/relay_core/notifier/models.py` | Notifier payload (outbound) | `WebhookPayloadTrades`, `WebhookPayload` |
 | `services/relay_core/relay_models.py` | Relay API (outbound) | Re-exports notifier payload + `RunPollResponse`, `HealthResponse` |
+| `services/relay_core/console/models.py` | Web console API (UI contract) | `NotifierView`, `NotifierCreate`, `NotifierPatch`, session and error models — TypeScript only |
 
 `shared/models.py` (key `"shared"`) and `relay_core/relay_models.py` (key `"relay_core.relay_models"`) are both listed in `schema_gen.py:SCHEMA_MODELS` so they regenerate via `make types`.
 
@@ -181,6 +195,7 @@ See [cli/CLAUDE.md](../cli/CLAUDE.md) for the full deploy/sync rules and rsync i
 - `/v1/market-data/*` endpoints require `Authorization: Bearer <MD_API_TOKEN>` (separate token).
 - HMAC-safe comparison via `hmac.compare_digest`.
 - Webhook payloads are signed with HMAC-SHA256 (`X-Signature-256` header).
+- `/console/api/*` (web console, opt-in) uses a password login and a server-side session cookie; `API_TOKEN` is not accepted there.
 
 ## Local development
 

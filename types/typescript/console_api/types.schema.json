@@ -1,0 +1,504 @@
+{
+  "$defs": {
+    "WebhookSecrets": {
+      "additionalProperties": false,
+      "description": "Webhook secrets as submitted on create. Never returned by the API.",
+      "properties": {
+        "secret": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "headerValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "secret"
+      ],
+      "title": "WebhookSecrets",
+      "type": "object"
+    },
+    "WebhookSettings": {
+      "additionalProperties": false,
+      "description": "Non-secret webhook settings. Returned by the API as stored.",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "headerName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "title": "WebhookSettings",
+      "type": "object"
+    },
+    "WebhookNotifierCreate": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/NotifierType"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "relays": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/RelayName"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settings": {
+          "$ref": "#/$defs/WebhookSettings"
+        },
+        "secrets": {
+          "$ref": "#/$defs/WebhookSecrets"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "enabled",
+        "relays",
+        "settings",
+        "secrets"
+      ],
+      "title": "WebhookNotifierCreate",
+      "type": "object"
+    },
+    "NotifierCreate": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/WebhookNotifierCreate"
+        }
+      ]
+    },
+    "WebhookSecretsPatch": {
+      "additionalProperties": false,
+      "description": "Secret changes on update.\n\nFor each field: omitted = keep the stored value, a string = replace it,\nexplicit ``null`` = clear it. ``secret`` is required, so it cannot be\ncleared.",
+      "properties": {
+        "secret": {
+          "anyOf": [
+            {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "headerValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "WebhookSecretsPatch",
+      "type": "object"
+    },
+    "WebhookNotifierPatch": {
+      "additionalProperties": false,
+      "description": "Partial update. Omitted fields keep their stored value.\n\n``relays`` distinguishes omitted (keep) from explicit ``null`` (every\nrelay). ``settings`` replaces the whole settings object when present.",
+      "properties": {
+        "name": {
+          "anyOf": [
+            {
+              "maxLength": 80,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "relays": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/RelayName"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "settings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebhookSettings"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "secrets": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WebhookSecretsPatch"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "WebhookNotifierPatch",
+      "type": "object"
+    },
+    "NotifierPatch": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/WebhookNotifierPatch"
+        }
+      ]
+    },
+    "SecretStatus": {
+      "additionalProperties": false,
+      "description": "What the API reveals about a stored secret \u2014 never its value.",
+      "properties": {
+        "isSet": {
+          "type": "boolean"
+        },
+        "hint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "isSet",
+        "hint"
+      ],
+      "title": "SecretStatus",
+      "type": "object"
+    },
+    "WebhookSecretsView": {
+      "additionalProperties": false,
+      "properties": {
+        "secret": {
+          "$ref": "#/$defs/SecretStatus"
+        },
+        "headerValue": {
+          "$ref": "#/$defs/SecretStatus"
+        }
+      },
+      "required": [
+        "secret",
+        "headerValue"
+      ],
+      "title": "WebhookSecretsView",
+      "type": "object"
+    },
+    "WebhookNotifierView": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/NotifierType"
+        },
+        "name": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "relays": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/RelayName"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settings": {
+          "$ref": "#/$defs/WebhookSettings"
+        },
+        "secrets": {
+          "$ref": "#/$defs/WebhookSecretsView"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "name",
+        "enabled",
+        "relays",
+        "settings",
+        "secrets",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "WebhookNotifierView",
+      "type": "object"
+    },
+    "NotifierView": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/WebhookNotifierView"
+        }
+      ]
+    },
+    "NotifierListResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "notifiers": {
+          "items": {
+            "$ref": "#/$defs/WebhookNotifierView"
+          },
+          "type": "array"
+        },
+        "debugOverrideActive": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "notifiers",
+        "debugOverrideActive"
+      ],
+      "title": "NotifierListResponse",
+      "type": "object"
+    },
+    "NotifierTestResult": {
+      "additionalProperties": false,
+      "properties": {
+        "ok": {
+          "type": "boolean"
+        },
+        "detail": {
+          "type": "string"
+        },
+        "durationMs": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ok",
+        "detail",
+        "durationMs"
+      ],
+      "title": "NotifierTestResult",
+      "type": "object"
+    },
+    "LoginRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "password": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "password"
+      ],
+      "title": "LoginRequest",
+      "type": "object"
+    },
+    "SessionResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "authenticated": {
+          "type": "boolean"
+        },
+        "expiresAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "authenticated",
+        "expiresAt"
+      ],
+      "title": "SessionResponse",
+      "type": "object"
+    },
+    "RelaySummary": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/RelayName"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "RelaySummary",
+      "type": "object"
+    },
+    "RelayListResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "relays": {
+          "items": {
+            "$ref": "#/$defs/RelaySummary"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "relays"
+      ],
+      "title": "RelayListResponse",
+      "type": "object"
+    },
+    "ConsoleErrorResponse": {
+      "additionalProperties": false,
+      "description": "Body of every non-2xx console API response.",
+      "properties": {
+        "error": {
+          "type": "string"
+        },
+        "fields": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "title": "ConsoleErrorResponse",
+      "type": "object"
+    },
+    "RelayName": {
+      "enum": [
+        "ibkr",
+        "kraken"
+      ],
+      "type": "string"
+    },
+    "NotifierType": {
+      "enum": [
+        "webhook"
+      ],
+      "type": "string"
+    }
+  },
+  "anyOf": [
+    {
+      "$ref": "#/$defs/NotifierCreate"
+    },
+    {
+      "$ref": "#/$defs/NotifierPatch"
+    },
+    {
+      "$ref": "#/$defs/NotifierView"
+    },
+    {
+      "$ref": "#/$defs/WebhookNotifierCreate"
+    },
+    {
+      "$ref": "#/$defs/WebhookNotifierPatch"
+    },
+    {
+      "$ref": "#/$defs/WebhookNotifierView"
+    },
+    {
+      "$ref": "#/$defs/NotifierListResponse"
+    },
+    {
+      "$ref": "#/$defs/NotifierTestResult"
+    },
+    {
+      "$ref": "#/$defs/LoginRequest"
+    },
+    {
+      "$ref": "#/$defs/SessionResponse"
+    },
+    {
+      "$ref": "#/$defs/RelayListResponse"
+    },
+    {
+      "$ref": "#/$defs/ConsoleErrorResponse"
+    },
+    {
+      "$ref": "#/$defs/NotifierType"
+    },
+    {
+      "$ref": "#/$defs/RelayName"
+    }
+  ]
+}

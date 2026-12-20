@@ -4,12 +4,14 @@ import hashlib
 import hmac
 import logging
 import os
+from dataclasses import dataclass
+from typing import Self
 
 import httpx
 from pydantic import BaseModel
 
 from relay_core.env import get_env
-from shared import safe_http_error_context
+from shared import redact_url, safe_http_error_context
 
 from .base import BaseNotifier
 
@@ -49,21 +51,34 @@ def _get_webhook_header_value(prefix: str, suffix: str) -> str:
     return get_env("WEBHOOK_HEADER_VALUE", prefix, suffix)
 
 
-def _resolve_webhook_url(prefix: str, suffix: str) -> str:
-    """Return the webhook target URL, preferring debug inbox when configured.
+def debug_webhook_url() -> str:
+    """Return the debug inbox URL, or ``""`` when no override is active.
 
-    Checks DEBUG_WEBHOOK_PATH first. If set, constructs the container-to-container
-    URL for the debug service. Otherwise falls back to TARGET_WEBHOOK_URL{suffix}.
-    Result is computed once per WebhookNotifier instance (cached in self._url).
+    When ``DEBUG_WEBHOOK_PATH`` is set, every webhook is routed to the debug
+    service (container-to-container) instead of its configured target.
     """
     debug_path = get_debug_webhook_path()
-    if debug_path:
-        log.info("DEBUG_WEBHOOK_PATH set — using debug inbox")
-        return (
-            f"http://{_DEBUG_SERVICE_NAME}:{_DEBUG_SERVICE_PORT}/debug/webhook/"
-            f"{debug_path}"
-        )
-    return _get_target_webhook_url(prefix, suffix)
+    if not debug_path:
+        return ""
+    return (
+        f"http://{_DEBUG_SERVICE_NAME}:{_DEBUG_SERVICE_PORT}/debug/webhook/"
+        f"{debug_path}"
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookConfig:
+    """Everything a ``WebhookNotifier`` needs, already validated.
+
+    ``url`` is the *configured* target. It may be empty only when
+    ``DEBUG_WEBHOOK_PATH`` is set, in which case the notifier delivers to
+    the debug inbox instead.
+    """
+
+    url: str
+    secret: str
+    header_name: str = ""
+    header_value: str = ""
 
 
 class WebhookNotifier(BaseNotifier):
@@ -71,33 +86,69 @@ class WebhookNotifier(BaseNotifier):
 
     name = "webhook"
 
-    def __init__(self, prefix: str = "", suffix: str = "") -> None:
-        self._prefix = prefix
-        self._suffix = suffix
-        self._url = _resolve_webhook_url(prefix, suffix)
-        self._secret = _get_webhook_secret(prefix, suffix)
-        self._header_name = _get_webhook_header_name(prefix, suffix)
-        self._header_value = _get_webhook_header_value(prefix, suffix)
+    def __init__(
+        self,
+        config: WebhookConfig,
+        *,
+        instance_label: str = "",
+        display_name: str = "",
+    ) -> None:
+        super().__init__(instance_label=instance_label, display_name=display_name)
+        # The debug inbox overrides the configured target. No env var
+        # mutation — the effective URL is resolved once per instance.
+        debug_url = debug_webhook_url()
+        if debug_url:
+            log.info("DEBUG_WEBHOOK_PATH set — using debug inbox")
+        self._url = debug_url or config.url
+        self._secret = config.secret
+        self._header_name = config.header_name
+        self._header_value = config.header_value
 
-        # Validate using already-resolved values — no env re-reads.
-        # URL is not required when DEBUG_WEBHOOK_PATH is set because
-        # _resolve_webhook_url already resolved to the debug inbox.
-        # Show the prefixed var name when a prefix is active.
+    @classmethod
+    def env_config(cls, prefix: str = "", suffix: str = "") -> WebhookConfig:
+        """Read and validate this backend's env vars.
+
+        The target URL is not required when ``DEBUG_WEBHOOK_PATH`` is set,
+        because delivery goes to the debug inbox. Error messages show the
+        prefixed var name when a prefix is active.
+
+        Raises:
+            SystemExit: When a required var is missing.
+        """
+        config = WebhookConfig(
+            url=_get_target_webhook_url(prefix, suffix),
+            secret=_get_webhook_secret(prefix, suffix),
+            header_name=_get_webhook_header_name(prefix, suffix),
+            header_value=_get_webhook_header_value(prefix, suffix),
+        )
         missing: list[str] = []
-        if not self._url:
+        if not config.url and not debug_webhook_url():
             missing.append(f"{prefix}TARGET_WEBHOOK_URL{suffix}" if prefix
                            else f"TARGET_WEBHOOK_URL{suffix}")
-        if not self._secret:
+        if not config.secret:
             missing.append(f"{prefix}WEBHOOK_SECRET{suffix}" if prefix
                            else f"WEBHOOK_SECRET{suffix}")
         if missing:
-            msg = f"Notifier {self.name!r} requires env vars: {', '.join(missing)}"
+            msg = f"Notifier {cls.name!r} requires env vars: {', '.join(missing)}"
             log.error("%s", msg)
             raise SystemExit(msg)
+        return config
+
+    @classmethod
+    def from_env(cls, prefix: str = "", suffix: str = "") -> Self:
+        return cls(cls.env_config(prefix, suffix), instance_label=suffix)
 
     @staticmethod
     def required_env_vars() -> list[str]:
         return ["TARGET_WEBHOOK_URL", "WEBHOOK_SECRET"]
+
+    @staticmethod
+    def optional_env_vars() -> list[str]:
+        return ["WEBHOOK_HEADER_NAME", "WEBHOOK_HEADER_VALUE"]
+
+    @property
+    def destination(self) -> str:
+        return redact_url(self._url)
 
     @staticmethod
     def _dry_run_summary(payload: BaseModel) -> str:

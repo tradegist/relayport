@@ -9,7 +9,6 @@ from pydantic import BaseModel
 
 from relay_core.alerter import send_alert
 from relay_core.env import get_env, get_env_int
-from shared import redact_url
 
 from .audit import log_payload
 from .base import BaseNotifier
@@ -36,6 +35,28 @@ def _get_notifiers_config(prefix: str, suffix: str) -> str:
     return get_env("NOTIFIERS", prefix, suffix)
 
 
+def configured_notifier_names(prefix: str = "", suffix: str = "") -> list[str]:
+    """Parse ``{prefix}NOTIFIERS{suffix}`` into validated backend names.
+
+    Returns an empty list when no backend is configured (dry-run).
+
+    Raises:
+        SystemExit: If a name is not in ``REGISTRY``.
+    """
+    label = f"{prefix}NOTIFIERS{suffix}" if prefix else f"NOTIFIERS{suffix}"
+    raw = _get_notifiers_config(prefix, suffix)
+    names = [n.strip() for n in raw.split(",") if n.strip()]
+    for name in names:
+        if name not in REGISTRY:
+            msg = (
+                f"Unknown notifier {name!r} in {label}. "
+                f"Available: {', '.join(REGISTRY)}"
+            )
+            log.error("%s", msg)
+            raise SystemExit(msg)
+    return names
+
+
 def load_notifiers(prefix: str = "", suffix: str = "") -> list[BaseNotifier]:
     """Read NOTIFIERS env var, instantiate backends, return ready list.
 
@@ -53,27 +74,16 @@ def load_notifiers(prefix: str = "", suffix: str = "") -> list[BaseNotifier]:
     Raises:
         SystemExit: If a notifier name is unknown or a backend rejects its config.
     """
-    label = f"{prefix}NOTIFIERS{suffix}" if prefix else f"NOTIFIERS{suffix}"
-    raw = _get_notifiers_config(prefix, suffix)
-    if not raw:
+    names = configured_notifier_names(prefix, suffix)
+    if not names:
+        label = f"{prefix}NOTIFIERS{suffix}" if prefix else f"NOTIFIERS{suffix}"
         log.info("No notifiers configured (%s is empty) — dry-run mode", label)
         _warn_orphaned_notifier_vars(prefix, suffix)
         return []
 
-    names = [n.strip() for n in raw.split(",") if n.strip()]
     notifiers: list[BaseNotifier] = []
-
     for name in names:
-        cls = REGISTRY.get(name)
-        if cls is None:
-            msg = (
-                f"Unknown notifier {name!r} in {label}. "
-                f"Available: {', '.join(REGISTRY)}"
-            )
-            log.error("%s", msg)
-            raise SystemExit(msg)
-
-        notifiers.append(cls(prefix=prefix, suffix=suffix))
+        notifiers.append(REGISTRY[name].from_env(prefix=prefix, suffix=suffix))
         log.info("Loaded notifier: %s (prefix=%s, suffix=%s)", name, prefix or "-", suffix or "-")
 
     return notifiers
@@ -120,7 +130,7 @@ def validate_notifier_env(prefix: str = "", suffix: str = "") -> bool:
             return False  # unknown notifier — let runtime error handle it
 
         try:
-            cls(prefix=prefix, suffix=suffix)
+            cls.from_env(prefix=prefix, suffix=suffix)
         except SystemExit as exc:
             from cli.core import die  # lazy: cli/ not available in Docker containers
             detail = str(exc) if str(exc) else f"Notifier {name!r} partially configured"
@@ -203,14 +213,18 @@ def _format_alert_body(
     change to a notifier cannot accidentally leak the trade payload into the
     alert email.
     """
-    suffix = getattr(notifier, "_suffix", "") or "(none)"
-    destination = redact_url(getattr(notifier, "_url", "<unknown>"))
+    # Console-built notifiers carry an operator-given name; env-built ones
+    # are told apart by their env suffix.
+    if notifier.display_name:
+        instance_line = f"Name:        {notifier.display_name}\n"
+    else:
+        instance_line = f"Suffix:      {notifier.instance_label or '(none)'}\n"
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return (
         f"Notifier:    {type(notifier).__name__}\n"
         f"Relay:       {relay_name or '(unknown)'}\n"
-        f"Suffix:      {suffix}\n"
-        f"Destination: {destination}\n"
+        f"{instance_line}"
+        f"Destination: {notifier.destination}\n"
         f"Attempts:    {attempts}\n"
         f"Failure:     {exc}\n"
         f"Time (UTC):  {timestamp}\n"
@@ -284,7 +298,7 @@ def notify(
                 notifier_name, attempts_made, last_exc,
             )
             failures.append((notifier_name, last_exc))
-            suffix = getattr(notifier, "_suffix", "") or "-"
+            instance = notifier.instance_label or "-"
             try:
                 send_alert(
                     subject=_format_alert_subject(notifier_name, last_exc, relay_name),
@@ -293,7 +307,7 @@ def notify(
                         relay_name=relay_name,
                         attempts=attempts_made,
                     ),
-                    key=f"{notifier_name}:{relay_name or '-'}:{suffix}",
+                    key=f"{notifier_name}:{relay_name or '-'}:{instance}",
                 )
             except Exception:
                 log.exception(
