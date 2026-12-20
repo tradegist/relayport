@@ -199,3 +199,59 @@ class TestLatest(unittest.TestCase):
         client.get_latest_rate("EUR", "USD")
         client.get_latest_rate("EUR", "CHF")
         assert mock_get.call_count == 1
+
+
+class TestApiKeyTransport(unittest.TestCase):
+    """The key travels in the Authorization header — never in a URL that gets logged."""
+
+    _KEY = "0123456789abcdef01234567"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db_path = str(Path(self._tmp.name) / "meta.db")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_key_sent_as_bearer_header_not_in_url(self) -> None:
+        mock_get = mock.Mock(return_value=_ok({
+            "result": "success", "conversion_rates": {"USD": 1.19},
+        }))
+        client = FxClient(api_key=self._KEY, db_path=self.db_path, http_get=mock_get)
+        client.get_historical_rate("EUR", "USD", date(2026, 12, 3))
+
+        url = mock_get.call_args.args[0]
+        self.assertEqual(url, "https://v6.exchangerate-api.com/v6/history/EUR/2026/12/3")
+        self.assertEqual(
+            mock_get.call_args.kwargs["headers"], {"Authorization": f"Bearer {self._KEY}"},
+        )
+
+    def test_keyless_latest_sends_no_auth_header(self) -> None:
+        mock_get = mock.Mock(return_value=_ok({"result": "success", "rates": {"USD": 1.19}}))
+        client = FxClient(api_key=self._KEY, db_path=self.db_path, http_get=mock_get)
+        client.get_latest_rate("EUR", "USD")
+        headers = mock_get.call_args.kwargs.get("headers") or {}
+        self.assertNotIn("authorization", {name.lower() for name in headers})
+
+    def test_repr_omits_key(self) -> None:
+        client = FxClient(api_key=self._KEY, db_path=self.db_path)
+        self.assertNotIn(self._KEY, repr(client))
+
+    def test_httpx_request_log_omits_key(self) -> None:
+        """Real httpx client: its INFO request line must not carry the key."""
+        seen_auth: list[str | None] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen_auth.append(request.headers.get("Authorization"))
+            return httpx.Response(
+                200, json={"result": "success", "conversion_rates": {"USD": 1.19}},
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as http, \
+                self.assertLogs("httpx", level="INFO") as logs:
+            client = FxClient(api_key=self._KEY, db_path=self.db_path, http_get=http.get)
+            client.get_historical_rate("EUR", "USD", date(2026, 12, 3))
+
+        self.assertEqual(seen_auth, [f"Bearer {self._KEY}"])
+        self.assertTrue(any("/v6/history/EUR/2026/12/3" in line for line in logs.output))
+        self.assertFalse(any(self._KEY in line for line in logs.output))
