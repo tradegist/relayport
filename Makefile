@@ -214,7 +214,8 @@ $(LOCAL_ENV):
 
 # One foreground session: the local stack, `docker compose watch` restarting a
 # service when its source changes, and the console's Vite dev server. Ctrl-C
-# ends all three; the stack is left running only if it was up before.
+# ends all three; the stack is left running only if it was up before. The dev
+# server runs in a subshell so the cleanup's compose calls run from the repo root.
 dev: $(LOCAL_ENV) $(CONSOLE_DEPS) ## Local dev: stack + backend restart on change + console UI with hot reload (Ctrl-C stops it)
 	@test -f .env || { echo "ERROR: .env not found — run 'make setup' first"; exit 1; }
 	@$(auto_debug_replicas); \
@@ -233,7 +234,7 @@ dev: $(LOCAL_ENV) $(CONSOLE_DEPS) ## Local dev: stack + backend restart on chang
 		fi; \
 	}; \
 	trap cleanup EXIT; trap 'exit 0' INT TERM; \
-	cd $(CONSOLE_DIR) && npm run dev
+	(cd $(CONSOLE_DIR) && npm run dev)
 
 e2e-up: ## Start E2E test stack (relays + debug)
 	@test -f $(E2E_ENV) || { echo "ERROR: $(E2E_ENV) not found — cp env_examples/env.test .env.test and set real paper-account values"; exit 1; }
