@@ -3,7 +3,7 @@ import subprocess
 import sys
 
 from cli import REMOTE_DIR, get_relay_env
-from cli.core import die, env, load_env, ssh_cmd, ssh_key_path
+from cli.core import die, env, load_env, ssh_cmd
 
 # Uses double-quoted SQL strings so the whole script can be wrapped in single quotes on SSH.
 _RESET_SCRIPT = (

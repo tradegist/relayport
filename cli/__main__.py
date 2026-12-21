@@ -3,7 +3,7 @@ import argparse
 import importlib
 import sys
 
-import cli  # triggers set_config()
+import cli  # noqa: F401  # imported for its side effect: triggers set_config()
 from cli.core import CORE_MODULES, register_parsers
 
 # Project-specific command → module mapping
