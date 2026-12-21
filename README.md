@@ -937,7 +937,7 @@ To run the UI alone against another backend, use `make console-dev API=<backend 
 | `make console-dev`       | Dev server with hot reload (`API=<backend URL>`)                 |
 | `make console-test`      | Unit tests (Vitest) — also run by `make test`                    |
 | `make console-typecheck` | `tsc` — also run by `make typecheck`                             |
-| `make console-lint`      | ESLint — also run by `make lint`                                 |
+| `make console-lint`      | Prettier (rewrites files), then ESLint — also run by `make lint` |
 | `make console-build`     | Build the bundle into `services/console/dist/`                   |
 
 The API types the UI uses are generated from the backend's Pydantic models (`make types`), so a contract change that the UI does not follow fails `make typecheck`.

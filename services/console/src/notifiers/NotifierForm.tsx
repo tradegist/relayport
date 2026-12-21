@@ -112,7 +112,10 @@ export function NotifierForm({
     setGeneralError(null);
     const onError = showServerError;
     if (notifier === null) {
-      create.mutate(toCreatePayload(submitted), { onSuccess: onSaved, onError });
+      create.mutate(toCreatePayload(submitted), {
+        onSuccess: onSaved,
+        onError,
+      });
       return;
     }
     const patch = toPatchPayload(notifier, submitted);
@@ -131,7 +134,11 @@ export function NotifierForm({
       request = { kind: "unsaved", payload: toCreatePayload(values) };
     } else {
       const patch = toPatchPayload(notifier, values);
-      request = { kind: "saved", id: notifier.id, patch: isEmptyPatch(patch) ? null : patch };
+      request = {
+        kind: "saved",
+        id: notifier.id,
+        patch: isEmptyPatch(patch) ? null : patch,
+      };
     }
     const snapshot = JSON.stringify(values);
     test.mutate(request, {
@@ -177,11 +184,7 @@ export function NotifierForm({
           {...form.getInputProps("enabled", { type: "checkbox" })}
         />
 
-        <Radio.Group
-          label="Applies to"
-          key={form.key("scope")}
-          {...form.getInputProps("scope")}
-        >
+        <Radio.Group label="Applies to" key={form.key("scope")} {...form.getInputProps("scope")}>
           <Stack gap="xs" mt="xs">
             <Radio value="all" label="All relays, including relays added later" />
             <Radio value="selected" label="Only selected relays" />
@@ -189,11 +192,7 @@ export function NotifierForm({
         </Radio.Group>
 
         {values.scope === "selected" && (
-          <Checkbox.Group
-            label="Relays"
-            key={form.key("relays")}
-            {...form.getInputProps("relays")}
-          >
+          <Checkbox.Group label="Relays" key={form.key("relays")} {...form.getInputProps("relays")}>
             {relayOptions.length === 0 ? (
               <Text size="sm" c="dimmed" mt="xs">
                 {relays === null
@@ -211,7 +210,11 @@ export function NotifierForm({
         )}
 
         {gap !== null && (
-          <Alert color="red" icon={<IconAlertTriangle />} title="Saving this stops trades being sent">
+          <Alert
+            color="red"
+            icon={<IconAlertTriangle />}
+            title="Saving this stops trades being sent"
+          >
             {describeGap(gap)}
           </Alert>
         )}
@@ -276,8 +279,8 @@ export function NotifierForm({
 
         <Stack gap="xs">
           <Text size="sm" c="dimmed">
-            Sends one signed request with no trades in it, using the values in this form. Nothing
-            is saved.
+            Sends one signed request with no trades in it, using the values in this form. Nothing is
+            saved.
             {debugOverrideActive &&
               " Debug mode is on, so the test goes to the debug inbox, not to this URL."}
           </Text>

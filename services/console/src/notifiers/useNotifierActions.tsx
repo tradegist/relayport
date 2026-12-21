@@ -128,7 +128,7 @@ export function useNotifierActions({ notifiers, relays, onDeleted }: Options) {
     requestDelete,
     modals,
     /** Id of the notifier whose on/off change is in flight. */
-    busyId: update.isPending ? (update.variables.id) : null,
+    busyId: update.isPending ? update.variables.id : null,
     inlineError,
     clearInlineError: () => {
       setInlineError(null);

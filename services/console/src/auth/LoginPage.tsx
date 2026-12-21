@@ -10,8 +10,7 @@ function loginErrorMessage(error: ApiError): string {
   if (error.status === 401) return "Wrong password.";
   if (error.status === 429) {
     const minutes = error.retryAfterS === null ? null : Math.ceil(error.retryAfterS / 60);
-    const wait =
-      minutes === null ? "later" : `in ${minutes} minute${minutes === 1 ? "" : "s"}`;
+    const wait = minutes === null ? "later" : `in ${minutes} minute${minutes === 1 ? "" : "s"}`;
     return `Too many sign-in attempts. Try again ${wait}.`;
   }
   return error.message;

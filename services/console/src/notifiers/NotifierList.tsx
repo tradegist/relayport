@@ -1,4 +1,15 @@
-import { ActionIcon, Anchor, Badge, Group, Menu, Paper, Stack, Switch, Table, Text } from "@mantine/core";
+import {
+  ActionIcon,
+  Anchor,
+  Badge,
+  Group,
+  Menu,
+  Paper,
+  Stack,
+  Switch,
+  Table,
+  Text,
+} from "@mantine/core";
 import { useElementSize } from "@mantine/hooks";
 import { IconDots, IconPencil, IconTrash } from "@tabler/icons-react";
 import { Link, useNavigate } from "react-router";
@@ -181,5 +192,7 @@ export function NotifierList(props: NotifierListProps) {
   const { ref, width } = useElementSize();
   // Width is 0 until measured; start with the table.
   const compact = width > 0 && width < COMPACT_BELOW_PX;
-  return <div ref={ref}>{compact ? <NotifierCards {...props} /> : <NotifierTable {...props} />}</div>;
+  return (
+    <div ref={ref}>{compact ? <NotifierCards {...props} /> : <NotifierTable {...props} />}</div>
+  );
 }

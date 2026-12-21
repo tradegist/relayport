@@ -75,7 +75,9 @@ describe("turning a notifier on and off", () => {
     await user.click(await screen.findByRole("switch", { name: "Backup hook enabled" }));
 
     await waitFor(() => {
-      expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({ enabled: false });
+      expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({
+        enabled: false,
+      });
     });
     expect(await screen.findByText("2 configured · 1 paused")).toBeInTheDocument();
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -87,14 +89,18 @@ describe("turning a notifier on and off", () => {
 
     await user.click(await screen.findByRole("switch", { name: "Prod hook enabled" }));
 
-    const dialog = await screen.findByRole("dialog", { name: 'Pause "Prod hook"?' });
+    const dialog = await screen.findByRole("dialog", {
+      name: 'Pause "Prod hook"?',
+    });
     expect(within(dialog).getByText(/will not be sent later/)).toBeInTheDocument();
     expect(api.callsTo("PATCH /notifiers/n1")).toHaveLength(0);
 
     await user.click(within(dialog).getByRole("button", { name: "Pause notifier" }));
 
     await waitFor(() => {
-      expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({ enabled: false });
+      expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+        enabled: false,
+      });
     });
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -113,8 +119,13 @@ describe("turning a notifier on and off", () => {
   });
 
   it("shows why a change failed", async () => {
-    const api = installFakeApi({ notifiers: [makeNotifier({ enabled: false })] });
-    api.respondOnce("PATCH /notifiers/n1", { status: 500, body: { error: "Internal server error" } });
+    const api = installFakeApi({
+      notifiers: [makeNotifier({ enabled: false })],
+    });
+    api.respondOnce("PATCH /notifiers/n1", {
+      status: 500,
+      body: { error: "Internal server error" },
+    });
     const { user } = renderConsole("/");
 
     await user.click(await screen.findByRole("switch", { name: "Prod hook enabled" }));
@@ -165,7 +176,9 @@ describe("deleting a notifier", () => {
     await user.click(within(dialog).getByRole("button", { name: "Pause instead" }));
 
     await waitFor(() => {
-      expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({ enabled: false });
+      expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+        enabled: false,
+      });
     });
     expect(api.callsTo("DELETE /notifiers/n1")).toHaveLength(0);
     expect(screen.getByRole("link", { name: "Prod hook" })).toBeInTheDocument();
@@ -214,7 +227,10 @@ describe("adding a notifier", () => {
     const api = installFakeApi({ notifiers: [] });
     api.respondOnce("POST /notifiers", {
       status: 400,
-      body: { error: "Invalid request", fields: { "settings.url": "URL has no host" } },
+      body: {
+        error: "Invalid request",
+        fields: { "settings.url": "URL has no host" },
+      },
     });
     const { user } = renderConsole("/notifiers/new");
 
@@ -231,7 +247,10 @@ describe("adding a notifier", () => {
 
   it("shows an error that belongs to no field at the top of the form", async () => {
     const api = installFakeApi({ notifiers: [] });
-    api.respondOnce("POST /notifiers", { status: 500, body: { error: "Internal server error" } });
+    api.respondOnce("POST /notifiers", {
+      status: 500,
+      body: { error: "Internal server error" },
+    });
     const { user } = renderConsole("/notifiers/new");
 
     const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
@@ -251,7 +270,9 @@ describe("adding a notifier", () => {
     await user.type(within(drawer).getByLabelText(/^Name/), "Half-typed");
     await user.click(within(drawer).getByRole("button", { name: "Cancel" }));
 
-    const confirm = await screen.findByRole("dialog", { name: "Discard your changes?" });
+    const confirm = await screen.findByRole("dialog", {
+      name: "Discard your changes?",
+    });
     expect(screen.getByTestId("location")).toHaveTextContent("/notifiers/new");
 
     await user.click(within(confirm).getByRole("button", { name: "Discard" }));
@@ -286,7 +307,9 @@ describe("editing a notifier", () => {
     await user.click(within(drawer).getByRole("button", { name: "Save changes" }));
 
     expect(await screen.findByRole("link", { name: "Renamed hook" })).toBeInTheDocument();
-    expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({ name: "Renamed hook" });
+    expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+      name: "Renamed hook",
+    });
   });
 
   it("replaces the signing secret only when asked to", async () => {
@@ -323,7 +346,9 @@ describe("editing a notifier", () => {
     const { user } = renderConsole("/notifiers/n1");
 
     const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
-    expect(within(drawer).queryByText("Saving this stops trades being sent")).not.toBeInTheDocument();
+    expect(
+      within(drawer).queryByText("Saving this stops trades being sent"),
+    ).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("switch", { name: /^Enabled/ }));
 
@@ -336,7 +361,9 @@ describe("editing a notifier", () => {
 
     const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
     await user.click(within(drawer).getByRole("button", { name: "Delete" }));
-    const confirm = await screen.findByRole("dialog", { name: 'Delete "Prod hook"?' });
+    const confirm = await screen.findByRole("dialog", {
+      name: 'Delete "Prod hook"?',
+    });
     await user.click(within(confirm).getByRole("button", { name: "Delete notifier" }));
 
     await waitFor(() => {
@@ -356,7 +383,11 @@ describe("editing a notifier", () => {
 describe("test delivery", () => {
   it("tests the stored notifier with the form's unsaved changes, and shows the outcome", async () => {
     const api = installFakeApi({ notifiers: [prod] });
-    api.testResult = { ok: false, detail: "HTTP 403 Forbidden", durationMs: 87 };
+    api.testResult = {
+      ok: false,
+      detail: "HTTP 403 Forbidden",
+      durationMs: 87,
+    };
     const { user } = renderConsole("/notifiers/n1");
 
     const drawer = await screen.findByRole("dialog", { name: "Prod hook" });

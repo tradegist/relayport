@@ -35,7 +35,7 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make types             Regenerate TypeScript + Python types from Pydantic models
   make test              Run unit tests (pytest + the web console's Vitest)
   make typecheck         Run mypy strict type checking (+ tsc)
-  make lint              Run ruff linter (FIX=1 to auto-fix) + ESLint on the web console
+  make lint              Run ruff linter (FIX=1 to auto-fix) + Prettier and ESLint on the web console
   make console-dev       Web console dev server with hot reload (API=http://localhost:15011)
   make console-build     Build the web console bundle into services/console/dist/
   make e2e               Run E2E tests (starts/stops stack automatically)
@@ -112,7 +112,7 @@ This runs a full pre-deploy pipeline before anything reaches the droplet:
 1. Verify you're on `main` (aborts on feature branches)
 2. Verify working tree is clean (aborts on uncommitted changes)
 3. `make typecheck` — mypy strict type checking (and `tsc`)
-4. `make lint` — ruff and ESLint
+4. `make lint` — ruff, plus Prettier and ESLint on the web console
 5. `make test` — all unit tests
 6. `make e2e` — E2E tests (skip with `SKIP_E2E=1`)
 7. Build the web console bundle (`npm ci` + `npm run build` in `services/console/`)
@@ -134,8 +134,10 @@ make sync LOCAL_FILES=1  # deploy to your droplet
 ```bash
 make test        # run pytest and the web console's Vitest (all unit tests)
 make typecheck   # strict mypy checking, plus tsc
-make lint        # run ruff, plus ESLint on the web console
+make lint        # run ruff, plus Prettier and ESLint on the web console
 ```
+
+`make lint` **formats** the web console (`services/console/`) with Prettier before linting it — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted console code cannot pass.
 
 ### E2E tests
 

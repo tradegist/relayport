@@ -110,7 +110,10 @@ export function toCreatePayload(values: NotifierFormValues): NotifierCreate {
     name: values.name.trim(),
     enabled: values.enabled,
     relays: relaysOf(values),
-    settings: { url: values.url.trim(), headerName: headerName === "" ? null : headerName },
+    settings: {
+      url: values.url.trim(),
+      headerName: headerName === "" ? null : headerName,
+    },
     secrets: {
       secret: values.secret.trim(),
       headerValue: headerName === "" || headerValue === "" ? null : headerValue,

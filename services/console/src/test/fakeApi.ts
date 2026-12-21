@@ -37,7 +37,10 @@ export function makeNotifier(overrides: Partial<Notifier> = {}): Notifier {
     name: "Prod hook",
     enabled: true,
     relays: null,
-    settings: { url: "https://hooks.example.com/in/path-token-123", headerName: null },
+    settings: {
+      url: "https://hooks.example.com/in/path-token-123",
+      headerName: null,
+    },
     secrets: {
       secret: { isSet: true, hint: "a3f9" },
       headerValue: { isSet: false, hint: null },
@@ -69,12 +72,22 @@ export class FakeApi {
   signedIn: boolean;
   /** When true every request fails at the network level. */
   offline = false;
-  testResult: NotifierTestResult = { ok: true, detail: "Delivered", durationMs: 42 };
+  testResult: NotifierTestResult = {
+    ok: true,
+    detail: "Delivered",
+    durationMs: 42,
+  };
   readonly calls: Call[] = [];
   private readonly canned = new Map<string, Canned>();
   private nextId = 100;
 
-  constructor(options: { notifiers?: Notifier[]; relays?: RelayName[]; signedIn?: boolean } = {}) {
+  constructor(
+    options: {
+      notifiers?: Notifier[];
+      relays?: RelayName[];
+      signedIn?: boolean;
+    } = {},
+  ) {
     this.notifiers = options.notifiers ?? [makeNotifier()];
     this.relays = options.relays ?? ["ibkr"];
     this.signedIn = options.signedIn ?? true;
@@ -162,7 +175,10 @@ export class FakeApi {
   }
 
   private session(): Response {
-    return json(200, { authenticated: true, expiresAt: "2099-01-01T00:00:00Z" });
+    return json(200, {
+      authenticated: true,
+      expiresAt: "2099-01-01T00:00:00Z",
+    });
   }
 
   private create(payload: NotifierCreate): Notifier {

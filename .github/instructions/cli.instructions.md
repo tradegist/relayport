@@ -114,7 +114,7 @@ make watermark-reset    # Reset timestamp watermark [RELAY=ibkr or empty] [ENV=l
 make ibkr-flex-dump     # Dump live IBKR Flex XML to services/relays/ibkr/fixtures/raw.xml
 make ibkr-flex-refresh  # Fetch live Flex, sanitize, write fixture
 make e2e       # Run E2E tests (starts/stops stack)
-make lint      # Run ruff linter (FIX=1 to auto-fix) + ESLint on the web console
+make lint      # Run ruff linter (FIX=1 to auto-fix) + Prettier (rewrites files) and ESLint on the web console
 make dev            # Local dev session: stack + backend restart on change + console UI
 make console-dev    # Web console dev server alone on :5173 [API=http://localhost:15011]
 make console-build  # Build the web console bundle into services/console/dist/

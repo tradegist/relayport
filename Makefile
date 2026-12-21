@@ -176,7 +176,7 @@ typecheck: console-typecheck ## Run mypy strict type checking (+ tsc on the type
 	$(PYTHON) -m mypy types/python/relayport_types/
 	$(TSC) --noEmit -p types/typescript/
 
-lint: console-lint ## Run ruff linter (use FIX=1 to auto-fix) + ESLint on the web console
+lint: console-lint ## Run ruff linter (use FIX=1 to auto-fix) + format (Prettier) and lint (ESLint) the web console
 	$(PYTHON) -m ruff check services/shared/ services/relay_core/ services/relays/ services/debug/ services/market_data/ cli/ schema_gen.py gen_python_types.py gen_ts_barrels.py types/python/relayport_types/ $(if $(FIX),--fix)
 	@if grep -rn '__all__' services/ types/ cli/ --include='*.py' --exclude-dir=node_modules; then echo "ERROR: __all__ is banned — use explicit re-exports"; exit 1; fi
 
@@ -187,7 +187,7 @@ $(CONSOLE_DEPS): $(CONSOLE_DIR)/package.json $(CONSOLE_DIR)/package-lock.json
 
 console-deps: $(CONSOLE_DEPS) ## Install the web console's npm dependencies (only when the lockfile changed)
 
-console-lint: $(CONSOLE_DEPS) ## Lint the web console (ESLint)
+console-lint: $(CONSOLE_DEPS) ## Format (Prettier, rewrites files) then lint (ESLint) the web console
 	cd $(CONSOLE_DIR) && npm run --silent lint
 
 console-typecheck: $(CONSOLE_DEPS) ## Type-check the web console (tsc)

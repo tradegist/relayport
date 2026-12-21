@@ -31,7 +31,11 @@ export function NotifierDrawer() {
 
   const list = notifiers.data?.notifiers ?? [];
   const relayNames = relays.data?.relays.map((relay) => relay.name) ?? null;
-  const actions = useNotifierActions({ notifiers: list, relays: relayNames, onDeleted: close });
+  const actions = useNotifierActions({
+    notifiers: list,
+    relays: relayNames,
+    onDeleted: close,
+  });
 
   const isNew = notifierId === undefined;
   const notifier = isNew ? null : (list.find((item) => item.id === notifierId) ?? null);

@@ -164,7 +164,10 @@ export function useDeleteNotifier() {
       queryClient.setQueryData<NotifierListResponse>(NOTIFIERS_KEY, (list) =>
         list === undefined
           ? undefined
-          : { ...list, notifiers: list.notifiers.filter((item) => item.id !== id) },
+          : {
+              ...list,
+              notifiers: list.notifiers.filter((item) => item.id !== id),
+            },
       );
       void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
     },

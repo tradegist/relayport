@@ -35,11 +35,7 @@ export function PauseNotifierModal({
     <Modal opened onClose={onClose} title={`Pause "${name}"?`} centered>
       <Stack>
         <GapWarning gap={gap} />
-        {error !== null && (
-          <Alert color="red">
-            {error}
-          </Alert>
-        )}
+        {error !== null && <Alert color="red">{error}</Alert>}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>
             Keep it on
@@ -90,11 +86,7 @@ export function DeleteNotifierModal({
               : "Pausing instead keeps the settings, but trades are not sent while it is paused either."}
           </Text>
         )}
-        {error !== null && (
-          <Alert color="red">
-            {error}
-          </Alert>
-        )}
+        {error !== null && <Alert color="red">{error}</Alert>}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose} disabled={pending !== null}>
             Cancel

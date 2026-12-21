@@ -1,0 +1,4 @@
+# Build output and installed packages are never formatted.
+dist/
+node_modules/
+package-lock.json

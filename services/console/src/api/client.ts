@@ -17,7 +17,10 @@ export class ApiError extends Error {
   constructor(
     status: number,
     message: string,
-    options: { fields?: Record<string, string>; retryAfterS?: number | null } = {},
+    options: {
+      fields?: Record<string, string>;
+      retryAfterS?: number | null;
+    } = {},
   ) {
     super(message);
     this.name = "ApiError";
@@ -70,7 +73,9 @@ async function errorFromResponse(response: Response): Promise<ApiError> {
       retryAfterS,
     });
   }
-  return new ApiError(response.status, fallbackMessage(response.status), { retryAfterS });
+  return new ApiError(response.status, fallbackMessage(response.status), {
+    retryAfterS,
+  });
 }
 
 /**
@@ -111,5 +116,7 @@ export function isApiError(error: unknown): error is ApiError {
 
 /** A message fit to show the operator, whatever was thrown. */
 export function errorMessage(error: unknown): string {
-  return isApiError(error) ? error.message : "Something went wrong in the console. Reload the page.";
+  return isApiError(error)
+    ? error.message
+    : "Something went wrong in the console. Reload the page.";
 }

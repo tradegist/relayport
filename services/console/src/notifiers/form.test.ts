@@ -55,15 +55,17 @@ describe("validateForm", () => {
     expect(
       validateForm(filled({ headerName: "Authorization", headerValueMode: "clear" })).headerValue,
     ).toBeDefined();
-    expect(
-      validateForm(filled({ headerName: "Authorization", headerValueMode: "keep" })),
-    ).toEqual({});
+    expect(validateForm(filled({ headerName: "Authorization", headerValueMode: "keep" }))).toEqual(
+      {},
+    );
   });
 });
 
 describe("toCreatePayload", () => {
   it("trims values and scopes to all relays by default", () => {
-    expect(toCreatePayload(filled({ name: "  Prod hook ", url: " https://example.com/webhook " }))).toEqual({
+    expect(
+      toCreatePayload(filled({ name: "  Prod hook ", url: " https://example.com/webhook " })),
+    ).toEqual({
       type: "webhook",
       name: "Prod hook",
       enabled: true,
@@ -95,7 +97,10 @@ describe("toCreatePayload", () => {
 
 describe("toPatchPayload", () => {
   const stored = makeNotifier({
-    settings: { url: "https://example.com/webhook", headerName: "Authorization" },
+    settings: {
+      url: "https://example.com/webhook",
+      headerName: "Authorization",
+    },
     secrets: {
       secret: { isSet: true, hint: "a3f9" },
       headerValue: { isSet: true, hint: null },
@@ -111,12 +116,18 @@ describe("toPatchPayload", () => {
   });
 
   it("sends only the field that changed, and never an untouched secret", () => {
-    expect(toPatchPayload(stored, { ...untouched, name: "Renamed" })).toEqual({ name: "Renamed" });
+    expect(toPatchPayload(stored, { ...untouched, name: "Renamed" })).toEqual({
+      name: "Renamed",
+    });
   });
 
   it("sends a replaced signing secret", () => {
     expect(
-      toPatchPayload(stored, { ...untouched, secretMode: "replace", secret: " new-secret " }),
+      toPatchPayload(stored, {
+        ...untouched,
+        secretMode: "replace",
+        secret: " new-secret ",
+      }),
     ).toEqual({ secrets: { secret: "new-secret" } });
   });
 
@@ -128,12 +139,19 @@ describe("toPatchPayload", () => {
 
   it("tells all relays (null) from a selection", () => {
     expect(
-      toPatchPayload(stored, { ...untouched, scope: "selected", relays: ["ibkr"] }),
+      toPatchPayload(stored, {
+        ...untouched,
+        scope: "selected",
+        relays: ["ibkr"],
+      }),
     ).toEqual({ relays: ["ibkr"] });
 
     const scoped = makeNotifier({ relays: ["ibkr"] });
     expect(
-      toPatchPayload(scoped, { ...formValuesFromNotifier(scoped), scope: "all" }),
+      toPatchPayload(scoped, {
+        ...formValuesFromNotifier(scoped),
+        scope: "all",
+      }),
     ).toEqual({ relays: null });
   });
 
@@ -141,7 +159,10 @@ describe("toPatchPayload", () => {
     const scoped = makeNotifier({ relays: ["ibkr", "kraken"] });
 
     expect(
-      toPatchPayload(scoped, { ...formValuesFromNotifier(scoped), relays: ["kraken", "ibkr"] }),
+      toPatchPayload(scoped, {
+        ...formValuesFromNotifier(scoped),
+        relays: ["kraken", "ibkr"],
+      }),
     ).toEqual({});
   });
 

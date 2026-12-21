@@ -55,7 +55,10 @@ describe("apiRequest", () => {
   it("turns the API's error body into an ApiError with its fields", async () => {
     stubFetch(
       Response.json(
-        { error: "Invalid request", fields: { "settings.url": "URL has no host" } },
+        {
+          error: "Invalid request",
+          fields: { "settings.url": "URL has no host" },
+        },
         { status: 400 },
       ),
     );
@@ -69,7 +72,10 @@ describe("apiRequest", () => {
 
   it("reads Retry-After", async () => {
     stubFetch(
-      Response.json({ error: "Too many login attempts" }, { status: 429, headers: { "Retry-After": "840" } }),
+      Response.json(
+        { error: "Too many login attempts" },
+        { status: 429, headers: { "Retry-After": "840" } },
+      ),
     );
 
     const error = await rejection(apiRequest("POST", "/session", {}));

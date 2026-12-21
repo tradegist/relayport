@@ -14,7 +14,9 @@ describe("signing in", () => {
 
     expect(await screen.findByRole("link", { name: "Prod hook" })).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent("/");
-    expect(api.callsTo("POST /session")[0]?.body).toEqual({ password: TEST_PASSWORD });
+    expect(api.callsTo("POST /session")[0]?.body).toEqual({
+      password: TEST_PASSWORD,
+    });
   });
 
   it("says so when the password is wrong, and stays on the login", async () => {
