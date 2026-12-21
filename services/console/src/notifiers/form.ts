@@ -49,7 +49,8 @@ export function formValuesFromNotifier(notifier: Notifier): NotifierFormValues {
   };
 }
 
-function relaysOf(values: NotifierFormValues): RelayName[] | null {
+/** The relays these values scope the notifier to, as the API holds them: `null` for all relays. */
+export function relaysOf(values: NotifierFormValues): RelayName[] | null {
   return values.scope === "all" ? null : values.relays;
 }
 

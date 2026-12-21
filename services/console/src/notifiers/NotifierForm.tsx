@@ -27,6 +27,7 @@ import {
   isEmptyPatch,
   mapServerErrors,
   NAME_MAX_LENGTH,
+  relaysOf,
   toCreatePayload,
   toPatchPayload,
   validateForm,
@@ -46,10 +47,6 @@ interface NotifierFormProps {
   onDirtyChange: (dirty: boolean) => void;
   /** Edit only. */
   onDelete?: () => void;
-}
-
-function scopeOf(values: NotifierFormValues): RelayName[] | null {
-  return values.scope === "all" ? null : values.relays;
 }
 
 export function NotifierForm({
@@ -91,7 +88,7 @@ export function NotifierForm({
   const others = allNotifiers.filter((item) => item.id !== notifier?.id);
   const withoutNotifier = relaysLeftWithoutNotifier(relays ?? [], allNotifiers, [
     ...others,
-    { enabled: values.enabled, relays: scopeOf(values) },
+    { enabled: values.enabled, relays: relaysOf(values) },
   ]);
 
   const showServerError = (error: unknown) => {
