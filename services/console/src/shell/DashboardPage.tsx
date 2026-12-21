@@ -5,8 +5,8 @@ import { Outlet, useLocation } from "react-router";
 import { useNotifiers } from "../api/queries/notifiers";
 import { useRelays } from "../api/queries/relays";
 import { useLogout } from "../api/queries/session";
+import { Freshness, relativeAge, useNow } from "../components/status/Freshness";
 import { NotifiersSection } from "../notifiers/NotifiersSection";
-import { Freshness, relativeAge, useNow } from "./Freshness";
 
 function StaleBanner({ updatedAt }: { updatedAt: number }) {
   const now = useNow();

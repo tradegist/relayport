@@ -1,13 +1,19 @@
 import { Button, Group, Input, PasswordInput, Stack, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 
-import type { SecretStatus } from "../api/types";
-import type { SecretMode } from "./form";
+import type { SecretStatus } from "../../api/types";
+
+/**
+ * What a form does with a stored secret on save: leave it as it is, replace
+ * it with the typed value, or remove it. `keep` is only possible when a value
+ * is already stored.
+ */
+export type SecretMode = "keep" | "replace" | "clear";
 
 interface SecretFieldProps {
   label: string;
   description?: ReactNode;
-  /** What is stored for this secret; null on a notifier not saved yet. */
+  /** What is stored for this secret; null when nothing is saved yet. */
   status: SecretStatus | null;
   mode: SecretMode;
   value: string;

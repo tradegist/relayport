@@ -1,10 +1,5 @@
 import type { Notifier, NotifierCreate, NotifierPatch, RelayName } from "../api/types";
-
-/**
- * What to do with a stored secret on save.
- * `keep` is only possible when a value is already stored.
- */
-export type SecretMode = "keep" | "replace" | "clear";
+import type { SecretMode } from "../components/form/SecretField";
 
 export interface NotifierFormValues {
   name: string;

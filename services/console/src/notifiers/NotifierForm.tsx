@@ -18,6 +18,7 @@ import { errorMessage, isApiError } from "../api/client";
 import type { TestRequest } from "../api/queries/notifiers";
 import { useCreateNotifier, useTestNotifier, useUpdateNotifier } from "../api/queries/notifiers";
 import type { Notifier, RelayName } from "../api/types";
+import { SecretField } from "../components/form/SecretField";
 import { describeRelaysWithoutNotifier, relaysLeftWithoutNotifier } from "./relaysWithoutNotifier";
 import type { NotifierFormValues } from "./form";
 import {
@@ -31,7 +32,6 @@ import {
   validateForm,
 } from "./form";
 import { relayLabel } from "./format";
-import { SecretField } from "./SecretField";
 
 interface NotifierFormProps {
   /** The notifier being edited; null to add one. */
