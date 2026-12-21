@@ -21,7 +21,7 @@ disallow_untyped_defs = false
 disallow_untyped_calls = false
 
 [tool.pytest.ini_options]
-testpaths = ["services/shared", "services/debug", "services/relay_core", "services/relays", "services/market_data"]
+testpaths = ["services/shared", "services/debug", "services/relay_core", "services/relays", "services/market_data", "cli"]
 norecursedirs = ["tests/e2e"]
 addopts = "--import-mode=importlib"
 

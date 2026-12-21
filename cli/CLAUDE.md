@@ -94,6 +94,11 @@ Controlled by `DEPLOY_MODE` in `.env.droplet` (required, validated before any de
 - Plain `make sync` (without `LOCAL_FILES=1`) does not trigger the check — only file-syncing deploys do.
 - **Run on demand:** `make sanity-check-deployment` (or `python3 -m cli sanity-check-deployment`) runs the same check without a sync/deploy. Useful for ad-hoc "is the droplet OK right now?" probes. **Ignores `SKIP_POST_DEPLOY_CHECK` and `--skip-post-check`** — the operator explicitly invoked the command, so both opt-outs are bypassed; only `claude not on PATH` will skip.
 
+## Tests
+
+- **Unit tests follow the `services/` conventions** ([services/CLAUDE.md](../services/CLAUDE.md), "Test File Convention"): colocated with the code (`core/sync.py` → `core/test_sync.py`; the package's own `__init__.py` → `test_cli.py`), `unittest.mock` scoped to the test. `cli` is in pytest's `testpaths`, so `make test` runs them.
+- **`test_webhook.py` is the `test-webhook` command, not a test.** `cli/conftest.py` keeps pytest from importing it (`collect_ignore`). Do not name a new command module `test_*.py`: pytest would import it as a test module.
+
 ## Build & Deploy commands
 
 ```bash
