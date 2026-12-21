@@ -32,69 +32,69 @@ These findings come from reading the code, and they are why the first phase is b
 
 Confirmed by the project owner on 2026-12-20. Treat these as settled.
 
-| Topic | Decision | Consequence |
-| --- | --- | --- |
-| Stack | React, TypeScript and the Mantine UI library | A Node toolchain joins a Python repo |
-| Placement | A new service in this repo | Follows the checklist for a new routed service |
-| Exposure | Served on the public domain, behind a login | Auth is part of the first phase, not an add-on |
+| Topic           | Decision                                                                                                                                 | Consequence                                                            |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Stack           | React, TypeScript and the Mantine UI library                                                                                             | A Node toolchain joins a Python repo                                   |
+| Placement       | A new service in this repo                                                                                                               | Follows the checklist for a new routed service                         |
+| Exposure        | Served on the public domain, behind a login                                                                                              | Auth is part of the first phase, not an add-on                         |
 | Source of truth | A `WEB_CONSOLE_ENABLED` flag. When on, env-defined notifiers are imported into the store once; from then on the store wins on every boot | Notifier env vars are ignored after the import, with a startup warning |
-| Flag off | Behaviour is exactly as today (env only) | Headless deployments are unaffected |
-| Secrets at rest | Plaintext in SQLite for now | Same trust boundary as `.env` on the droplet; revisit in phase 5 |
-| Bundle delivery | The CLI builds the UI bundle locally during deploy and ships only the built bundle | No `node_modules` and no Node build on the droplet |
+| Flag off        | Behaviour is exactly as today (env only)                                                                                                 | Headless deployments are unaffected                                    |
+| Secrets at rest | Plaintext in SQLite for now                                                                                                              | Same trust boundary as `.env` on the droplet; revisit in phase 5       |
+| Bundle delivery | The CLI builds the UI bundle locally during deploy and ships only the built bundle                                                       | No `node_modules` and no Node build on the droplet                     |
 
 Also confirmed by the project owner on 2026-12-20, after being put forward as recommendations:
 
-| Topic | Proposal | Reason |
-| --- | --- | --- |
-| Where the API lives | Inside `relay_core`, not in a separate backend | Only that process can swap notifier instances live and run a real test-send |
-| Public paths | `/console/*` for the UI and `/console/api/*` for the API | One route prefix; a session cookie can be scoped to `/console` |
-| Auth | A `CONSOLE_PASSWORD` login issuing a server-side session cookie | No third-party dependency; `API_TOKEN` stays for machine calls |
-| Config store | SQLite on a new named volume | Matches the dedup and meta stores; survives deploys |
-| Console container | Stock `caddy:2-alpine` with the bundle copied into the image | UI and API swap in the same `docker compose up`; a missing bundle fails the build |
-| Build hook | A generic hook on `CoreConfig`, called from `_sync_local_files` | One change covers `sync` and both deploy modes |
-| Env-defined notifiers | Imported and then editable, not shown as read-only rows | The owner wants to edit and delete existing notifiers |
-| Disabled notifier | Trades received while it is disabled are skipped, not queued | Simplest model; the UI must say so |
+| Topic                 | Proposal                                                        | Reason                                                                            |
+| --------------------- | --------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| Where the API lives   | Inside `relay_core`, not in a separate backend                  | Only that process can swap notifier instances live and run a real test-send       |
+| Public paths          | `/console/*` for the UI and `/console/api/*` for the API        | One route prefix; a session cookie can be scoped to `/console`                    |
+| Auth                  | A `CONSOLE_PASSWORD` login issuing a server-side session cookie | No third-party dependency; `API_TOKEN` stays for machine calls                    |
+| Config store          | SQLite on a new named volume                                    | Matches the dedup and meta stores; survives deploys                               |
+| Console container     | Stock `caddy:2-alpine` with the bundle copied into the image    | UI and API swap in the same `docker compose up`; a missing bundle fails the build |
+| Build hook            | A generic hook on `CoreConfig`, called from `_sync_local_files` | One change covers `sync` and both deploy modes                                    |
+| Env-defined notifiers | Imported and then editable, not shown as read-only rows         | The owner wants to edit and delete existing notifiers                             |
+| Disabled notifier     | Trades received while it is disabled are skipped, not queued    | Simplest model; the UI must say so                                                |
 
 ### Chosen during phase 0
 
 Implementation choices made while building the backend. They are in the code; change them deliberately.
 
-| Topic | Choice | Reason |
-| --- | --- | --- |
-| Session lifetime | 24 hours, `CONSOLE_SESSION_HOURS` (1–720) | Short enough for a console holding secrets; adjustable without a code change |
-| Password | At least 12 characters, checked at boot | It is the only barrier in front of a public API |
-| Login throttle | 5 attempts per client in 15 minutes, then `429` | In memory; keyed on the first `X-Forwarded-For` hop, which Caddy sets |
-| CSRF | State-changing requests need an `X-RelayPort-Console` header | Holds even where `SameSite` is not enforced |
-| Session binding | A session stores a fingerprint of the password | Changing `CONSOLE_PASSWORD` signs everyone out |
-| Machine token | `API_TOKEN` is not accepted on console routes | One auth path; the bearer token keeps its current reach |
-| Secret hint | Last 4 characters, only for secrets of 16+ characters | Enough to tell which secret is set without helping to guess it |
-| Test payload | The normal trades payload with `data: []` and a marker in `errors` | A receiver that books trades has nothing to book; no contract change |
-| Type export | New `ConsoleApi` TypeScript namespace; not in the Python types package | The console API is a UI contract, not the public webhook contract |
-| Import scoping | A relay with any relay-prefixed notifier var gets its own notifier; the rest share the generic one | Mirrors how the registry resolves env today |
-| Routing | No Caddy snippet in phase 0 | The API stayed off the public internet until the UI shipped (phase 1 added `console.caddy`) |
+| Topic            | Choice                                                                                             | Reason                                                                                      |
+| ---------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| Session lifetime | 24 hours, `CONSOLE_SESSION_HOURS` (1–720)                                                          | Short enough for a console holding secrets; adjustable without a code change                |
+| Password         | At least 12 characters, checked at boot                                                            | It is the only barrier in front of a public API                                             |
+| Login throttle   | 5 attempts per client in 15 minutes, then `429`                                                    | In memory; keyed on the first `X-Forwarded-For` hop, which Caddy sets                       |
+| CSRF             | State-changing requests need an `X-RelayPort-Console` header                                       | Holds even where `SameSite` is not enforced                                                 |
+| Session binding  | A session stores a fingerprint of the password                                                     | Changing `CONSOLE_PASSWORD` signs everyone out                                              |
+| Machine token    | `API_TOKEN` is not accepted on console routes                                                      | One auth path; the bearer token keeps its current reach                                     |
+| Secret hint      | Last 4 characters, only for secrets of 16+ characters                                              | Enough to tell which secret is set without helping to guess it                              |
+| Test payload     | The normal trades payload with `data: []` and a marker in `errors`                                 | A receiver that books trades has nothing to book; no contract change                        |
+| Type export      | New `ConsoleApi` TypeScript namespace; not in the Python types package                             | The console API is a UI contract, not the public webhook contract                           |
+| Import scoping   | A relay with any relay-prefixed notifier var gets its own notifier; the rest share the generic one | Mirrors how the registry resolves env today                                                 |
+| Routing          | No Caddy snippet in phase 0                                                                        | The API stayed off the public internet until the UI shipped (phase 1 added `console.caddy`) |
 
 ### Chosen during phase 1
 
 Implementation choices made while building the UI and its delivery. Where one departs from a row above, this table is what the code does.
 
-| Topic | Choice | Reason |
-| --- | --- | --- |
-| Versions | React 19.3, Mantine 9.9, React Router 8, TanStack Query 5, Vite 8, Vitest 5, TypeScript 6.0 | Current at the time. Mantine 9 does require React 19.2+ (checked against the registry). TypeScript stays on 6.0 because typescript-eslint does not support 7 yet |
-| When the bundle is built | As the last pre-deploy check (`_run_checks`), not inside `_sync_local_files` | A standalone `make deploy` runs Terraform between the checks and the rsync; building first means a failed build leaves nothing half-provisioned |
-| Hook shape | `CoreConfig.build_artifacts_fn` (build) plus `CoreConfig.artifact_dirs` (what to ship) | The build can fail and belongs with the checks; shipping is a fixed list and belongs with the rsync |
-| Bundle on every deploy | Built and shipped on every file-syncing deploy, whether or not the flag is on | Turning the flag on later then needs only `make sync`. It is also required: see the rsync note under "Build and deploy" |
-| Build environment | `npm ci` and `npm run build` run with only `PATH`, `HOME`, locale, proxy and npm settings | The CLI's environment holds every secret in `.env`. None belongs in third-party build tooling, and Vite embeds any `VITE_*` variable in the public bundle |
-| npm lifecycle scripts | Off (`ignore-scripts=true` in `services/console/.npmrc`) | No dependency needs one; a compromised package then cannot run code at install time |
-| Flag-off container | A Compose **profile**, not a replica count | Compose builds a scale-zero service on `up --build`, which would fail without a bundle in the E2E and local stacks. A service behind an inactive profile is not built |
-| Local UI development | Vite dev server proxying `/console/api`; the proxy drops `Secure` from the session cookie | Safari refuses a `Secure` cookie on `http://localhost`. The switch lives in the dev server only: the backend is unchanged |
-| Checks | The UI's lint, typecheck and tests are part of `make lint`, `make typecheck` and `make test` | One set of commands for the whole repo, and the CLI's pre-deploy checks cover the UI with no core change |
-| Table columns | Name, Type, Destination, Applies to, Status. No "Last delivery" column yet | A column that reads "no deliveries recorded yet" on every row is noise. It arrives with the delivery ledger (phase 2) |
-| Type picker | None while Webhook is the only type | A one-option picker is a wasted step. It arrives with the Google Sheet notifier |
-| Destination in the list | Host only; the full URL is shown in the edit drawer | Webhook URLs often carry a token in the path or query |
-| Relays without a notifier | A banner whenever a relay has no enabled notifier, and a confirmation before a pause or delete that leaves one in that state | Generalises "deleting the last enabled notifier": with scoped notifiers a single relay can lose delivery while others keep it |
-| "Pause instead" | Offered when deleting an enabled notifier, with wording that it does not keep trades flowing | Pausing keeps the settings but leaves the same relays without a notifier as deleting |
-| Session end | Any API `401` drops the session client-side and shows the login; a deep link is restored after signing in | One rule covers expiry, logout elsewhere and a changed password |
-| Security headers | The console container sends a Content-Security-Policy that allows only its own origin (inline styles excepted, which Mantine needs) | The page handles secrets; nothing it loads should come from elsewhere |
+| Topic                     | Choice                                                                                                                              | Reason                                                                                                                                                                |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Versions                  | React 19.3, Mantine 9.9, React Router 8, TanStack Query 5, Vite 8, Vitest 5, TypeScript 6.0                                         | Current at the time. Mantine 9 does require React 19.2+ (checked against the registry). TypeScript stays on 6.0 because typescript-eslint does not support 7 yet      |
+| When the bundle is built  | As the last pre-deploy check (`_run_checks`), not inside `_sync_local_files`                                                        | A standalone `make deploy` runs Terraform between the checks and the rsync; building first means a failed build leaves nothing half-provisioned                       |
+| Hook shape                | `CoreConfig.build_artifacts_fn` (build) plus `CoreConfig.artifact_dirs` (what to ship)                                              | The build can fail and belongs with the checks; shipping is a fixed list and belongs with the rsync                                                                   |
+| Bundle on every deploy    | Built and shipped on every file-syncing deploy, whether or not the flag is on                                                       | Turning the flag on later then needs only `make sync`. It is also required: see the rsync note under "Build and deploy"                                               |
+| Build environment         | `npm ci` and `npm run build` run with only `PATH`, `HOME`, locale, proxy and npm settings                                           | The CLI's environment holds every secret in `.env`. None belongs in third-party build tooling, and Vite embeds any `VITE_*` variable in the public bundle             |
+| npm lifecycle scripts     | Off (`ignore-scripts=true` in `services/console/.npmrc`)                                                                            | No dependency needs one; a compromised package then cannot run code at install time                                                                                   |
+| Flag-off container        | A Compose **profile**, not a replica count                                                                                          | Compose builds a scale-zero service on `up --build`, which would fail without a bundle in the E2E and local stacks. A service behind an inactive profile is not built |
+| Local UI development      | Vite dev server proxying `/console/api`; the proxy drops `Secure` from the session cookie                                           | Safari refuses a `Secure` cookie on `http://localhost`. The switch lives in the dev server only: the backend is unchanged                                             |
+| Checks                    | The UI's lint, typecheck and tests are part of `make lint`, `make typecheck` and `make test`                                        | One set of commands for the whole repo, and the CLI's pre-deploy checks cover the UI with no core change                                                              |
+| Table columns             | Name, Type, Destination, Applies to, Status. No "Last delivery" column yet                                                          | A column that reads "no deliveries recorded yet" on every row is noise. It arrives with the delivery ledger (phase 2)                                                 |
+| Type picker               | None while Webhook is the only type                                                                                                 | A one-option picker is a wasted step. It arrives with the Google Sheet notifier                                                                                       |
+| Destination in the list   | Host only; the full URL is shown in the edit drawer                                                                                 | Webhook URLs often carry a token in the path or query                                                                                                                 |
+| Relays without a notifier | A banner whenever a relay has no enabled notifier, and a confirmation before a pause or delete that leaves one in that state        | Generalises "deleting the last enabled notifier": with scoped notifiers a single relay can lose delivery while others keep it                                         |
+| "Pause instead"           | Offered when deleting an enabled notifier, with wording that it does not keep trades flowing                                        | Pausing keeps the settings but leaves the same relays without a notifier as deleting                                                                                  |
+| Session end               | Any API `401` drops the session client-side and shows the login; a deep link is restored after signing in                           | One rule covers expiry, logout elsewhere and a changed password                                                                                                       |
+| Security headers          | The console container sends a Content-Security-Policy that allows only its own origin (inline styles excepted, which Mantine needs) | The page handles secrets; nothing it loads should come from elsewhere                                                                                                 |
 
 ## Architecture
 
@@ -148,19 +148,19 @@ Caddy ──── /console/api/* ───▶ relays:8000          (aiohttp, ex
 
 Implemented in phase 0. All under `/console/api`, all returning structured JSON errors. Usage and a `curl` example are in the README's Web Console section.
 
-| Method and path | Purpose |
-| --- | --- |
-| `POST /session` | Log in |
-| `GET /session` | Check the current session |
-| `DELETE /session` | Log out |
-| `GET /notifiers` | List notifiers, without secrets |
-| `POST /notifiers` | Create a notifier |
-| `GET /notifiers/{id}` | Read one notifier |
-| `PATCH /notifiers/{id}` | Update; an omitted secret is kept, an explicit null clears it |
-| `DELETE /notifiers/{id}` | Delete a notifier |
-| `POST /notifiers/test` | Send a test with unsaved values |
+| Method and path             | Purpose                                                                                  |
+| --------------------------- | ---------------------------------------------------------------------------------------- |
+| `POST /session`             | Log in                                                                                   |
+| `GET /session`              | Check the current session                                                                |
+| `DELETE /session`           | Log out                                                                                  |
+| `GET /notifiers`            | List notifiers, without secrets                                                          |
+| `POST /notifiers`           | Create a notifier                                                                        |
+| `GET /notifiers/{id}`       | Read one notifier                                                                        |
+| `PATCH /notifiers/{id}`     | Update; an omitted secret is kept, an explicit null clears it                            |
+| `DELETE /notifiers/{id}`    | Delete a notifier                                                                        |
+| `POST /notifiers/test`      | Send a test with unsaved values                                                          |
 | `POST /notifiers/{id}/test` | Send a test with the saved values; an optional body is a patch applied for the test only |
-| `GET /relays` | Relay names, for the scope selector |
+| `GET /relays`               | Relay names, for the scope selector                                                      |
 
 Request and response models are registered in `SCHEMA_MODELS` so `make types` exports them to `types/typescript/`, which the UI imports directly.
 
@@ -191,6 +191,19 @@ Notes:
 - The console container does not run when the flag is off: it sits behind the `console` Compose profile, which `_compose_profiles()` in `cli/__init__.py` activates. Turning the flag off afterwards stops the API at once, but `docker compose up` does not remove a container whose profile is no longer active; `docker compose rm -sf console` does.
 - **Sibling project.** The hook changed `cli/core/sync.py` and `CoreConfig`. The same change is mirrored in `ibkr_bridge`, where it is unused.
 - CI lints, typechecks, tests and builds the bundle. It does not deploy, and it does not build the image.
+
+### First rollout to a droplet
+
+Not done yet. The deploy guards require `main` with a clean tree, so the rollout starts after the phase 1 pull request is merged. It is split into three steps so that each part not yet checked is tested on its own.
+
+1. **Before merging, run `make dev` locally.** The `.env.local` template keeps relays disconnected, sends every webhook to the local debug inbox and turns alert emails off, so this has no outside effect. Sign in and go through the notifiers flow once.
+2. **Merge, then deploy with the console still off.** Leave `WEB_CONSOLE_ENABLED` unset in `.env` and run `make sync LOCAL_FILES=1`. This exercises the local bundle build and the second rsync while the relay behaves exactly as before. The post-deploy sanity check should list the same containers as before the deploy.
+3. **Turn the console on.** In shared mode, first make sure the host project's Caddy imports `console.caddy`; without it `/console/` is not routed. Set `WEB_CONSOLE_ENABLED=true` and `CONSOLE_PASSWORD` in `.env`, then run `make sync` (it validates the password; `make deploy` does not). On that boot the relay imports the env notifiers into the store, and the store wins from then on. Open `https://trade.example.com/console/`, sign in, confirm the imported notifiers are listed, and send a test delivery. Check the layout on a phone.
+
+Rolling back:
+
+- **After step 2:** nothing to undo. The bundle on the droplet is not used while the flag is off.
+- **After step 3:** turn the flag off and run `make sync`. Notifiers are read from the env vars again. The API stops at once; the console container keeps serving its static page until `docker compose rm -sf console` is run on the droplet. The store is kept on the `relay-config` volume, so turning the flag back on does not import the env notifiers a second time: the notifiers already in the store are used.
 
 ## UX guidelines
 
@@ -245,13 +258,13 @@ Phase 1 shows only the header, one notifiers tile and the notifiers table at ful
 
 ### Status and colour
 
-| Object | States |
-| --- | --- |
+| Object   | States                                         |
+| -------- | ---------------------------------------------- |
 | Notifier | Healthy · Failing · No deliveries yet · Paused |
-| Poller | OK · Failing since · Paused, needs action |
-| Listener | Connected · Disconnected since · Off |
-| Delivery | Delivered · Retrying · Failed · Skipped |
-| Alert | Needs action · Problem · Recovered |
+| Poller   | OK · Failing since · Paused, needs action      |
+| Listener | Connected · Disconnected since · Off           |
+| Delivery | Delivered · Retrying · Failed · Skipped        |
+| Alert    | Needs action · Problem · Recovered             |
 
 - Grey is the default. Green appears only as small dots. Yellow means degraded and retrying by itself. Red means "needs you" or "data lost".
 - Every colour is paired with an icon and a word.
@@ -290,7 +303,7 @@ Done when: with the flag off, existing behaviour and tests are unchanged; with t
 
 Done when: an operator can log in on the public domain and manage webhook notifiers end to end, on desktop and on a phone.
 
-How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-browser run of the whole flow (sign in, add with a test delivery, edit, pause, delete, log out, at desktop and phone widths) against the real image behind a real Caddy loaded with the repo's snippets. **Not checked: a deploy to a droplet.** The first one should confirm the login over HTTPS on the public domain and, in shared mode, that the host project's Caddy picks up `console.caddy`.
+How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-browser run of the whole flow (sign in, add with a test delivery, edit, pause, delete, log out, at desktop and phone widths) against the real image behind a real Caddy loaded with the repo's snippets. **Not checked: a deploy to a droplet.** The first one should confirm the login over HTTPS on the public domain and, in shared mode, that the host project's Caddy picks up `console.caddy`. The steps are in "First rollout to a droplet" under "Build and deploy".
 
 ### Phase 2 — Delivery ledger and Google Sheet notifier
 
