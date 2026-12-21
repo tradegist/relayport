@@ -96,6 +96,18 @@ Implementation choices made while building the UI and its delivery. Where one de
 | Session end               | Any API `401` drops the session client-side and shows the login; a deep link is restored after signing in                           | One rule covers expiry, logout elsewhere and a changed password                                                                                                       |
 | Security headers          | The console container sends a Content-Security-Policy that allows only its own origin (inline styles excepted, which Mantine needs) | The page handles secrets; nothing it loads should come from elsewhere                                                                                                 |
 
+### Google Sheet notifier
+
+Decided by the project owner on 2026-12-21, before any design work. These say what the notifier does; how each is built is still open (see "Open questions").
+
+- **Authentication: a Google sign-in flow**, not a service-account key. After signing in, the operator selects one Google Sheets file from their Drive, and the notifier gets access to that file.
+- **Layout: one row per trade**, not per fill.
+- **Columns are defined by the operator in JavaScript.** The form shows the trade fields a notifier can send. The operator writes code that reads those fields, transforms them if needed (`const tick = ticker.toLowerCase()`) and returns an array (`return [tick, volume]`). Each element of the array is one cell, so that example writes rows of two columns.
+- **No duplicate handling in the notifier.** Deduplication happens upstream. Once the notifier is called, it writes the row. This relies on per-notifier retries (next point).
+- **Retries are per notifier.** When one notifier fails and the others succeed, only the failed one is retried. A notifier that already received a trade is not sent it again. Today a retry re-sends to every notifier, which would write a second row in the sheet. The delivery ledger of phase 2 is what makes this possible, so it is part of the ledger work, not of the Google Sheet work.
+- **Failures are handled like any other notifier's**: the error is logged, an alert email is sent when alerts are enabled, and the failure is stored so the console can show it, with a retention limit. The store is the delivery ledger of phase 2.
+- **The form asks for two things**: the file, chosen while connecting the Google account, and the sheet (tab) to write to, chosen from a dropdown listing the file's sheet names.
+
 ## Architecture
 
 ```
@@ -308,7 +320,8 @@ How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-
 ### Phase 2 — Delivery ledger and Google Sheet notifier
 
 - A per-notifier delivery record (delivery id, notifier, state, attempts, error, time). This comes first: it is what makes a second notifier trustworthy.
-- The Google Sheet backend and its form. Design to be discussed; see "Open questions".
+- Per-notifier retries built on that record: a retry goes only to the notifiers that failed (decided; see "Google Sheet notifier" under "Decisions"). The retry policy itself (how many attempts, how far apart) is still to design.
+- The Google Sheet backend and its form. What it does is decided (see "Google Sheet notifier" under "Decisions"); how it is built is not (see "Open questions").
 
 ### Phase 3 — Trades history
 
@@ -332,9 +345,11 @@ How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-
 
 ## Open questions
 
-- **Google Sheet authentication.** A service-account key (the operator shares the sheet with the account's email) is simpler for a self-hosted single operator than an OAuth flow. Not decided.
-- **Google Sheet idempotency.** Appending is not idempotent, so a retry after a lost response writes a duplicate row. The row probably needs the delivery id or exec ids as a key. Not designed.
-- **Retry model for one failed notifier.** Today a retry re-sends to every notifier. The ledger makes per-notifier retries possible; the exact policy is not designed.
+- **Google sign-in: whose OAuth client.** A sign-in flow needs an OAuth client registered with Google. On a self-hosted relay the operator most likely creates their own in Google Cloud and gives the console its id and secret; the redirect address is on the operator's domain. Not designed. Also open: which scope gives access to the one selected file only (Google's file picker with the per-file Drive scope is the candidate), and where the refresh token is stored (plaintext SQLite, like the other secrets, unless decided otherwise).
+- **Google sign-in and the Content-Security-Policy.** The console page allows only its own origin. A Google file picker loads scripts and frames from Google, so the policy has to be widened for it, or the flow done by redirect only. Not designed.
+- **Where the operator's JavaScript runs.** The relay is Python. Running the mapping code at delivery time needs a JavaScript engine in the relay container, with limits on time and memory and no access to the network, files or environment. Anyone who gets the console password could otherwise run code on the droplet. Engine, limits and how a preview of the result is shown in the form: not designed. Also open: what happens to a trade when the code throws or returns something that is not an array.
+- **Google Sheet duplicate row after a lost response.** A write that reached Google but whose response was lost is retried and written twice. The notifier does not deduplicate (decided), and per-notifier retries do not cover this case. Deferred by the project owner on 2026-12-21 as too rare to design for now.
+- **Retry policy for one failed notifier.** Decided: only the failed notifier is retried, using the ledger. Not designed: how many attempts, how far apart, and how this fits the mark-after-notify rule, where a fill is marked processed only after notifying succeeds.
 - **Disabled-notifier semantics.** "Skipped, not queued" is proposed, not confirmed.
 - **Shared-mode routing on a real host.** `/console/api/*` winning over `/console/*` was confirmed with a real Caddy and the repo's own Caddyfile (the adapted config orders the API route first). It has not been run inside another project's Caddy, where the snippet is imported next to that project's routes. Check on the first shared deploy.
 - **No Caddy or browser in CI.** The routing and the browser run above were done by hand. The E2E stack still has no Caddy and no console container.
