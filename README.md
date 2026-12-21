@@ -406,8 +406,11 @@ The template (`env_examples/env.local`) sets:
 | --------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
 | `WEB_CONSOLE_ENABLED` | `true`                   | Web console on locally                                                                           |
 | `CONSOLE_PASSWORD`    | `local-console-password` | Local login password — change it on a network you do not trust (the local ports are reachable)   |
+| `RELAYS`              | empty                    | No relay is loaded: no broker account is polled, no listener connects. Remove the line to connect  |
 | `DEBUG_WEBHOOK_PATH`  | `local-dev`              | Routes every webhook to the local debug inbox, so a local run never re-sends fills to real targets |
 | `RESEND_API_KEY`      | empty                    | No alert emails from the local stack                                                             |
+
+The local stack keeps its data (console notifiers and sessions, dedup, watermarks, audit log) in Docker volumes, which survive `make local-down` and Ctrl-C in `make dev`. One consequence: the console imports notifiers from the env vars only on its first boot, so relay-prefixed notifier vars are not imported if that first boot ran with `RELAYS` empty — add those notifiers in the console.
 
 ### `.env.relays` — Relay-prefixed vars
 
@@ -923,7 +926,7 @@ Then open `http://localhost:5173/console/` and sign in with the `CONSOLE_PASSWOR
 
 `make dev` runs three things in one terminal:
 
-- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on, every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off. Your broker accounts are still polled for real.
+- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on, **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. Remove a line from `.env.local` to switch that part back on: `RELAYS=` to connect your brokers, `DEBUG_WEBHOOK_PATH` to deliver to the real targets as the droplet does.
 - **`docker compose watch`**, which restarts a service a few seconds after one of its Python files changes (test files are ignored). Read the server's output with `make logs ENV=local`.
 - **The Vite dev server**, with hot reload, proxying `/console/api` to the local `relays` container.
 

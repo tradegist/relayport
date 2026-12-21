@@ -210,7 +210,7 @@ local-down: ## Stop local stack
 
 $(LOCAL_ENV):
 	@cp env_examples/env.local $@
-	@echo "  Created $@ from env_examples/env.local — console on, webhooks to the local debug inbox"
+	@echo "  Created $@ from env_examples/env.local — console on, no relay connected, webhooks to the local debug inbox"
 
 # One foreground session: the local stack, `docker compose watch` restarting a
 # service when its source changes, and the console's Vite dev server. Ctrl-C

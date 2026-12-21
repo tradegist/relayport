@@ -204,7 +204,7 @@ One terminal, three things: the local stack above, `docker compose watch` restar
 
 #### Local-only settings: `.env.local`
 
-The local stack runs your real `.env` and `.env.relays`. `.env.local` (gitignored, never pushed to the droplet) is layered on top of them — a variable set there wins. `make dev` and `make setup` create it from `env_examples/env.local`, which turns the web console on, routes every webhook to the local debug inbox (so a local run does not re-send fills to your real notifiers) and turns alert emails off. Your broker accounts are still polled for real. Delete a line to get the `.env` behaviour back.
+The local stack runs your real `.env` and `.env.relays`. `.env.local` (gitignored, never pushed to the droplet) is layered on top of them — a variable set there wins. `make dev` and `make setup` create it from `env_examples/env.local`, which turns the web console on and switches off everything that reaches the outside world: no relay is connected (`RELAYS=`, so no broker account is polled), every webhook goes to the local debug inbox, and alert emails are off. Delete a line to switch that part back on — for example `RELAYS=` to connect your brokers, or `DEBUG_WEBHOOK_PATH` to deliver to the real webhook targets, as the droplet does. Data (console notifiers, dedup, watermarks) lives in Docker volumes and survives `make local-down`.
 
 ## Debug Webhook Inbox
 
