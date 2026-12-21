@@ -13,7 +13,7 @@ describe("signing in", () => {
     await user.click(screen.getByRole("button", { name: "Sign in" }));
 
     expect(await screen.findByRole("link", { name: "Prod hook" })).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent("/");
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
     expect(api.callsTo("POST /session")[0]?.body).toEqual({
       password: TEST_PASSWORD,
     });
@@ -63,7 +63,7 @@ describe("signing in", () => {
     renderConsole("/no-such-page");
 
     expect(await screen.findByRole("link", { name: "Prod hook" })).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent("/");
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
   });
 });
 

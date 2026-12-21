@@ -200,7 +200,7 @@ describe("adding a notifier", () => {
     await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
 
     expect(await screen.findByRole("link", { name: "New hook" })).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent("/");
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
     expect(api.callsTo("POST /notifiers")[0]?.body).toEqual({
       type: "webhook",
       name: "New hook",
@@ -278,7 +278,7 @@ describe("adding a notifier", () => {
     await user.click(within(confirm).getByRole("button", { name: "Discard" }));
 
     await waitFor(() => {
-      expect(screen.getByTestId("location")).toHaveTextContent("/");
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
     });
   });
 });
@@ -336,7 +336,7 @@ describe("editing a notifier", () => {
     await user.click(within(drawer).getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
-      expect(screen.getByTestId("location")).toHaveTextContent("/");
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
     });
     expect(api.callsTo("PATCH /notifiers/n1")).toHaveLength(0);
   });
@@ -367,7 +367,7 @@ describe("editing a notifier", () => {
     await user.click(within(confirm).getByRole("button", { name: "Delete notifier" }));
 
     await waitFor(() => {
-      expect(screen.getByTestId("location")).toHaveTextContent("/");
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
     });
     expect(api.callsTo("DELETE /notifiers/n1")).toHaveLength(1);
   });
