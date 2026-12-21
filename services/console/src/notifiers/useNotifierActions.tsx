@@ -6,7 +6,8 @@ import type { Notifier, RelayName } from "../api/types";
 import { DeleteNotifierModal, PauseNotifierModal } from "./ConfirmModals";
 import { relaysLeftWithoutNotifier } from "./relaysWithoutNotifier";
 
-type Pending = { notifier: Notifier; action: "pause" | "delete" };
+/** A pause or a delete the operator is asked to confirm before it is sent. */
+type ActionToConfirm = { notifier: Notifier; action: "pause" | "delete" };
 
 interface Options {
   notifiers: readonly Notifier[];
@@ -30,7 +31,7 @@ interface Options {
 export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: Options) {
   const update = useUpdateNotifier();
   const remove = useDeleteNotifier();
-  const [confirming, setConfirming] = useState<Pending | null>(null);
+  const [actionToConfirm, setActionToConfirm] = useState<ActionToConfirm | null>(null);
   // An error from a change made without a modal (switching a notifier on).
   const [inlineError, setInlineError] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -45,7 +46,7 @@ export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: O
     );
 
   const close = () => {
-    setConfirming(null);
+    setActionToConfirm(null);
     setModalError(null);
   };
 
@@ -70,7 +71,7 @@ export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: O
 
   const toggle = (notifier: Notifier, enabled: boolean) => {
     if (!enabled && notifier.enabled && leftWithoutNotifierBy(notifier) !== null) {
-      setConfirming({ notifier, action: "pause" });
+      setActionToConfirm({ notifier, action: "pause" });
       return;
     }
     setEnabled(notifier, enabled, false);
@@ -78,7 +79,7 @@ export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: O
 
   const requestDelete = (notifier: Notifier) => {
     setModalError(null);
-    setConfirming({ notifier, action: "delete" });
+    setActionToConfirm({ notifier, action: "delete" });
   };
 
   const confirmDelete = (notifier: Notifier) => {
@@ -95,8 +96,8 @@ export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: O
   };
 
   let modals = null;
-  if (confirming !== null) {
-    const { notifier, action } = confirming;
+  if (actionToConfirm !== null) {
+    const { notifier, action } = actionToConfirm;
     const withoutNotifier = notifier.enabled ? leftWithoutNotifierBy(notifier) : null;
     if (action === "pause" && withoutNotifier !== null) {
       modals = (
