@@ -5,7 +5,7 @@ import {
   describeRelaysWithoutNotifier,
   relaysLeftWithoutNotifier,
 } from "./relaysWithoutNotifier";
-import { destinationHost, scopeLabel } from "./format";
+import { destinationHost, scopeLabel, UNREADABLE_HOST } from "./format";
 
 const all = { enabled: true, relays: null };
 const ibkrOnly = { enabled: true, relays: ["ibkr" as const] };
@@ -67,6 +67,46 @@ describe("format", () => {
     expect(destinationHost("https://hooks.example.com:8443/in/secret-token?key=abc")).toBe(
       "hooks.example.com:8443",
     );
+  });
+
+  it("shows only the host of a URL the browser cannot parse, which the backend accepts", () => {
+    // A browser's `new URL()` rejects a "|", "^" or "<" in the host; the backend does not.
+    expect(destinationHost("https://ho|st.example.com/in/secret-token")).toBe("ho|st.example.com");
+    expect(destinationHost("https://user:pass@ho^st.example.com:8443/in?key=abc#frag")).toBe(
+      "ho^st.example.com:8443",
+    );
+    expect(destinationHost("https://a<b\\in/secret-token")).toBe("a<b");
+    expect(destinationHost("https://ho|st.example.com?key=abc")).toBe("ho|st.example.com");
+  });
+
+  it("never shows the user or password before the host, even with a backslash in them", () => {
+    // The backend takes the host after the last "@", so these are sent to
+    // hooks.example.com; a browser's `new URL()` reads the "\" as a "/".
+    expect(destinationHost("https://user:s3cret\\@hooks.example.com/in")).toBe("hooks.example.com");
+    expect(destinationHost("https://SECRET\\@hooks.example.com/in")).toBe("hooks.example.com");
+    expect(destinationHost("https://user@pass\\word@hooks.example.com:8443/in")).toBe(
+      "hooks.example.com:8443",
+    );
+  });
+
+  it("shows the host the backend sends to", () => {
+    expect(destinationHost("https://hooks.example.com\\@other.example.com/in")).toBe(
+      "other.example.com",
+    );
+    // An "@" after the host belongs to the path, query or fragment.
+    expect(destinationHost("https://hooks.example.com/in@other.example.com")).toBe(
+      "hooks.example.com",
+    );
+    expect(destinationHost("https://hooks.example.com?key=a@other.example.com")).toBe(
+      "hooks.example.com",
+    );
+    expect(destinationHost("https://user:pass@[::1]:8443/in")).toBe("[::1]:8443");
+    expect(destinationHost("HTTPS://Hooks.Example.COM/in")).toBe("hooks.example.com");
+  });
+
+  it("shows a placeholder, never the URL, when no host can be read", () => {
+    expect(destinationHost("not a url/secret-token")).toBe(UNREADABLE_HOST);
+    expect(destinationHost("https://user:pass@/secret-token")).toBe(UNREADABLE_HOST);
   });
 
   it("labels a scope", () => {

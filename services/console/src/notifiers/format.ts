@@ -19,17 +19,30 @@ export function scopeLabel(relays: Notifier["relays"]): string {
   return relays === null ? "All relays" : relayListLabel(relays);
 }
 
+/** Shown in place of a host that cannot be read out of a stored URL. */
+export const UNREADABLE_HOST = "Unreadable URL";
+
+// Captures the authority of a URL as the backend's urlsplit reads it: the
+// text after "scheme://" up to the first "/", "?" or "#".
+const URL_AUTHORITY_PATTERN = /^[a-z][a-z\d+.-]*:\/\/([^/?#]*)/i;
+
 /**
  * The part of a destination URL that is safe to show in a list: scheme-less
- * host and port. A webhook path or query often carries a token, so those
- * stay inside the edit form.
+ * host and port, lowercased. A webhook path or query often carries a token,
+ * and the "user:password@" before the host can carry a password, so those
+ * stay inside the edit form. Never returns the URL itself.
+ *
+ * Reads the host as the backend does (urlsplit): after the authority's last
+ * "@", so it is the host the webhook is sent to. A "\" ends it here, where
+ * urlsplit keeps it: this shows less than the backend's host, never more.
+ * The browser's `new URL()` is not used: it reads a "\" as a "/", so for
+ * "https://user\@hooks.example.com" it would show "user" as the host, and it
+ * rejects some hosts the backend accepts (e.g. one with a "|").
  */
 export function destinationHost(url: string): string {
-  try {
-    return new URL(url).host || url;
-  } catch {
-    return url;
-  }
+  const authority = URL_AUTHORITY_PATTERN.exec(url)?.[1] ?? "";
+  const hostAndPort = authority.slice(authority.lastIndexOf("@") + 1).split("\\", 1)[0] ?? "";
+  return hostAndPort === "" ? UNREADABLE_HOST : hostAndPort.toLowerCase();
 }
 
 const TYPE_LABELS: Record<Notifier["type"], string> = {
