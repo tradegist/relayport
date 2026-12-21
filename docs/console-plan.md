@@ -194,7 +194,7 @@ Notes:
 
 ### First rollout to a droplet
 
-Not done yet. The deploy guards require `main` with a clean tree, so the rollout starts after the phase 1 pull request is merged. It is split into three steps so that each part not yet checked is tested on its own.
+**Done on 2026-12-21.** The project owner ran the three steps below and reported that the deploy worked as expected, then turned the flag back off with `make sync`. The steps are kept as the procedure for any other droplet. The deploy guards require `main` with a clean tree, so the rollout starts after the phase 1 pull request is merged. It is split into three steps so that each part is tested on its own.
 
 1. **Before merging, run `make dev` locally.** The `.env.local` template keeps relays disconnected, sends every webhook to the local debug inbox and turns alert emails off, so this has no outside effect. Sign in and go through the notifiers flow once.
 2. **Merge, then deploy with the console still off.** Leave `WEB_CONSOLE_ENABLED` unset in `.env` and run `make sync LOCAL_FILES=1`. This exercises the local bundle build and the second rsync while the relay behaves exactly as before. The post-deploy sanity check should list the same containers as before the deploy.
@@ -303,7 +303,7 @@ Done when: with the flag off, existing behaviour and tests are unchanged; with t
 
 Done when: an operator can log in on the public domain and manage webhook notifiers end to end, on desktop and on a phone.
 
-How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-browser run of the whole flow (sign in, add with a test delivery, edit, pause, delete, log out, at desktop and phone widths) against the real image behind a real Caddy loaded with the repo's snippets. **Not checked: a deploy to a droplet.** The first one should confirm the login over HTTPS on the public domain and, in shared mode, that the host project's Caddy picks up `console.caddy`. The steps are in "First rollout to a droplet" under "Build and deploy".
+How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-browser run of the whole flow (sign in, add with a test delivery, edit, pause, delete, log out, at desktop and phone widths) against the real image behind a real Caddy loaded with the repo's snippets. A deploy to a droplet was not part of those checks; the project owner did it on 2026-12-21 with the steps in "First rollout to a droplet" under "Build and deploy", and it worked as expected.
 
 ### Phase 2 — Delivery ledger and Google Sheet notifier
 
