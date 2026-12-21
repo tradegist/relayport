@@ -123,6 +123,18 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - CLI: stdlib only. No third-party deps. Lazy dispatch via `importlib.import_module`.
 - Terraform: secrets marked `sensitive = true` in `variables.tf`.
 
+### Naming (MANDATORY)
+
+Applies to every language in the repo — Python, TypeScript, Makefile, config. A name must tell a reader what the thing **is** or what it **does**, without opening its definition.
+
+- **Name the thing, not a metaphor for it.** Say it in the plain words you would use to explain it. The console once called "the relays that have no enabled notifier" a `DeliveryGap`: nobody could tell what was missing. It is now `RelaysWithoutNotifier`.
+- **Do not reuse a word that already means something else in the codebase or its libraries.** "gap" is a Mantine spacing prop, "route" means Caddy and React Router routes, "relay", "notifier", "fill" and "trade" are domain terms with one meaning each. Check before coining a term.
+- **A name must not promise something the code does not return.** `getRelayNotifiers()` reads as "the notifiers of a relay"; a function that returns the relays lacking one is `findRelaysWithoutNotifier()`.
+- **Functions start with a verb that says what they do** (`find…`, `describe…`, `build…`, `validate…`, `to…Payload`); booleans read as a statement (`isEnabled`, `hasSecret`); types and classes are nouns for what they hold.
+- **Use one word family for one concept, everywhere**: file, type, function, variable, prop, test titles, comments and docs. `relaysWithoutNotifier.ts` holds `RelaysWithoutNotifier`, `findRelaysWithoutNotifier()` and `relaysLeftWithoutNotifier()`. Renaming a concept means renaming all of them in the same change.
+- **Prefer a longer clear name to a short vague one.** Leave a qualifier out only when it would make the name unwieldy, and then state it in the doc comment (`RelaysWithoutNotifier` means without an *enabled* notifier).
+- **No abbreviations beyond the domain's own** (`fx`, `id`, `url`, `ws` are fine; `cfg2`, `tmpRes`, `mgr` are not). Single letters only as loop indices or in one-line lambdas.
+
 ## Sibling Project: ibkr_bridge
 
 This project and its sibling `ibkr_bridge` share the same CLI deploy/destroy/sync infrastructure pattern. Any change to `cli/core/deploy.py`, `cli/core/destroy.py`, or `cli/core/sync.py` here must be mirrored in `ibkr_bridge`, and vice versa.
