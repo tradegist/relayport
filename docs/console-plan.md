@@ -91,8 +91,8 @@ Implementation choices made while building the UI and its delivery. Where one de
 | Table columns | Name, Type, Destination, Applies to, Status. No "Last delivery" column yet | A column that reads "no deliveries recorded yet" on every row is noise. It arrives with the delivery ledger (phase 2) |
 | Type picker | None while Webhook is the only type | A one-option picker is a wasted step. It arrives with the Google Sheet notifier |
 | Destination in the list | Host only; the full URL is shown in the edit drawer | Webhook URLs often carry a token in the path or query |
-| Delivery gaps | A banner whenever a relay has no enabled notifier, and a confirmation before a pause or delete that opens one | Generalises "deleting the last enabled notifier": with scoped notifiers a single relay can lose delivery while others keep it |
-| "Pause instead" | Offered when deleting an enabled notifier, with wording that it does not keep trades flowing | Pausing keeps the settings but opens the same gap as deleting |
+| Relays without a notifier | A banner whenever a relay has no enabled notifier, and a confirmation before a pause or delete that leaves one in that state | Generalises "deleting the last enabled notifier": with scoped notifiers a single relay can lose delivery while others keep it |
+| "Pause instead" | Offered when deleting an enabled notifier, with wording that it does not keep trades flowing | Pausing keeps the settings but leaves the same relays without a notifier as deleting |
 | Session end | Any API `401` drops the session client-side and shows the login; a deep link is restored after signing in | One rule covers expiry, logout elsewhere and a changed password |
 | Security headers | The console container sends a Content-Security-Policy that allows only its own origin (inline styles excepted, which Mantine needs) | The page handles secrets; nothing it loads should come from elsewhere |
 

@@ -29,7 +29,7 @@ src/
   auth/       LoginPage · RequireSession
   shell/      DashboardPage (header, banners) · Freshness
   notifiers/  NotifiersSection · NotifierList · NotifierDrawer · NotifierForm · SecretField · ConfirmModals
-              form.ts · coverage.ts · format.ts   ← pure logic, no React
+              form.ts · relaysWithoutNotifier.ts · format.ts   ← pure logic, no React
   test/       setup.ts · fakeApi.ts · render.tsx
 ```
 
@@ -43,7 +43,7 @@ src/
 - **Secret inputs opt out of autofill** (`autoComplete="off"`, `data-1p-ignore`, `data-lpignore`), so a password manager does not drop the console password into a webhook secret.
 - **The list never shows a full destination URL** — host only (`destinationHost`). Webhook paths and queries carry tokens. The full URL belongs in the edit drawer.
 - **Never claim a state the console cannot back up.** No green "healthy" mark without delivery data; a test result is hidden once the form values it was obtained with change; while the data is stale (two failed fetches) the dashboard says so and dims the list.
-- **State the consequence before delivery stops.** Pausing or deleting a notifier that leaves a relay with no enabled notifier must go through `useNotifierActions` (confirmation) and `coverage.ts` (`gapOpenedBy`). The wording must say that trades are marked processed and are **not sent later** — the backend does not queue.
+- **State the consequence before delivery stops.** Pausing or deleting a notifier that leaves a relay with no enabled notifier must go through `useNotifierActions` (confirmation) and `relaysWithoutNotifier.ts` (`relaysLeftWithoutNotifier`). The wording must say that trades are marked processed and are **not sent later** — the backend does not queue.
 - **Forms and details are drawers with their own route** (`/notifiers/new`, `/notifiers/:id`), rendered through the dashboard's `<Outlet />`. Modals are for confirmations only. No toasts for errors: a field error goes on its field (`mapServerErrors`), anything else in an alert at the top of the form.
 - **Server validation is the authority.** `validateForm` only saves a round trip. Map every server field error onto the form; an error that matches no field must still be shown (`unmapped`).
 - **Never refetch under an open form.** `useNotifiers({ paused })` stops the interval and the focus refetch while a drawer route is open.
@@ -57,7 +57,7 @@ src/
 
 - **Flow tests render the whole app** (`renderConsole(path)`) against `installFakeApi()`, an in-memory console API over `fetch`. It enforces what the UI relies on: session required, CSRF header, write-only secrets, patch semantics. Assert on what was sent with `api.callsTo("PATCH /notifiers/n1")`; inject a failure with `api.respondOnce(...)` or `api.offline = true`.
 - **When the backend contract changes, update `fakeApi.ts` with it.** It is typed with the generated types, so a shape change fails the typecheck, but a behaviour change (a new rule in a handler) does not.
-- **Pure logic is tested without React** (`form.test.ts`, `coverage.test.ts`, `client.test.ts`).
+- **Pure logic is tested without React** (`form.test.ts`, `relaysWithoutNotifier.test.ts`, `client.test.ts`).
 - Query by role and accessible name, as an operator would find the control. `App` takes `env="test"`, which turns off Mantine's transitions and portals.
 - No real timers or sleeps: use `findBy…` / `waitFor`.
 

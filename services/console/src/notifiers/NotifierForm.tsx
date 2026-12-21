@@ -18,7 +18,7 @@ import { errorMessage, isApiError } from "../api/client";
 import type { TestRequest } from "../api/queries";
 import { useCreateNotifier, useTestNotifier, useUpdateNotifier } from "../api/queries";
 import type { Notifier, RelayName } from "../api/types";
-import { describeGap, gapOpenedBy } from "./coverage";
+import { describeRelaysWithoutNotifier, relaysLeftWithoutNotifier } from "./relaysWithoutNotifier";
 import type { NotifierFormValues } from "./form";
 import {
   emptyFormValues,
@@ -89,7 +89,7 @@ export function NotifierForm({
 
   // What saving these values would leave undelivered.
   const others = allNotifiers.filter((item) => item.id !== notifier?.id);
-  const gap = gapOpenedBy(relays ?? [], allNotifiers, [
+  const withoutNotifier = relaysLeftWithoutNotifier(relays ?? [], allNotifiers, [
     ...others,
     { enabled: values.enabled, relays: scopeOf(values) },
   ]);
@@ -209,13 +209,13 @@ export function NotifierForm({
           </Checkbox.Group>
         )}
 
-        {gap !== null && (
+        {withoutNotifier !== null && (
           <Alert
             color="red"
             icon={<IconAlertTriangle />}
             title="Saving this stops trades being sent"
           >
-            {describeGap(gap)}
+            {describeRelaysWithoutNotifier(withoutNotifier)}
           </Alert>
         )}
 

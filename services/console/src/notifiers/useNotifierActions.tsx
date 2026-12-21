@@ -4,7 +4,7 @@ import { errorMessage } from "../api/client";
 import { useDeleteNotifier, useUpdateNotifier } from "../api/queries";
 import type { Notifier, RelayName } from "../api/types";
 import { DeleteNotifierModal, PauseNotifierModal } from "./ConfirmModals";
-import { gapOpenedBy } from "./coverage";
+import { relaysLeftWithoutNotifier } from "./relaysWithoutNotifier";
 
 type Pending = { notifier: Notifier; action: "pause" | "delete" };
 
@@ -31,9 +31,9 @@ export function useNotifierActions({ notifiers, relays, onDeleted }: Options) {
   const [modalError, setModalError] = useState<string | null>(null);
 
   // What switching off or removing this notifier would leave undelivered.
-  // Both take it out of the enabled set, so they open the same gap.
-  const gapWithout = (notifier: Notifier) =>
-    gapOpenedBy(
+  // Both take it out of the enabled set, so they leave the same relays without a notifier.
+  const leftWithoutNotifierBy = (notifier: Notifier) =>
+    relaysLeftWithoutNotifier(
       relays ?? [],
       notifiers,
       notifiers.filter((item) => item.id !== notifier.id),
@@ -61,7 +61,7 @@ export function useNotifierActions({ notifiers, relays, onDeleted }: Options) {
   };
 
   const toggle = (notifier: Notifier, enabled: boolean) => {
-    if (!enabled && notifier.enabled && gapWithout(notifier) !== null) {
+    if (!enabled && notifier.enabled && leftWithoutNotifierBy(notifier) !== null) {
       setConfirming({ notifier, action: "pause" });
       return;
     }
@@ -89,12 +89,12 @@ export function useNotifierActions({ notifiers, relays, onDeleted }: Options) {
   let modals = null;
   if (confirming !== null) {
     const { notifier, action } = confirming;
-    const gap = notifier.enabled ? gapWithout(notifier) : null;
-    if (action === "pause" && gap !== null) {
+    const withoutNotifier = notifier.enabled ? leftWithoutNotifierBy(notifier) : null;
+    if (action === "pause" && withoutNotifier !== null) {
       modals = (
         <PauseNotifierModal
           name={notifier.name}
-          gap={gap}
+          withoutNotifier={withoutNotifier}
           isPending={update.isPending}
           error={modalError}
           onConfirm={() => {
@@ -108,7 +108,7 @@ export function useNotifierActions({ notifiers, relays, onDeleted }: Options) {
         <DeleteNotifierModal
           name={notifier.name}
           canPause={notifier.enabled}
-          gap={gap}
+          withoutNotifier={withoutNotifier}
           pending={remove.isPending ? "delete" : update.isPending ? "pause" : null}
           error={modalError}
           onDelete={() => {

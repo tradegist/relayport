@@ -5,7 +5,7 @@ import { Link } from "react-router";
 
 import { errorMessage } from "../api/client";
 import type { Notifier, NotifierListResponse, RelayName } from "../api/types";
-import { deliveryGap, describeGap } from "./coverage";
+import { findRelaysWithoutNotifier, describeRelaysWithoutNotifier } from "./relaysWithoutNotifier";
 import { NotifierList } from "./NotifierList";
 import { useNotifierActions } from "./useNotifierActions";
 
@@ -65,7 +65,7 @@ export function NotifiersSection({ notifiers, relays, isStale }: NotifiersSectio
     );
   }
 
-  const gap = deliveryGap(relays ?? [], list);
+  const withoutNotifier = findRelaysWithoutNotifier(relays ?? [], list);
 
   return (
     <Stack gap="md">
@@ -79,9 +79,9 @@ export function NotifiersSection({ notifiers, relays, isStale }: NotifiersSectio
       </Paper>
 
       {/* With no notifier at all, the empty state below says the same thing. */}
-      {gap.kind !== "none" && list.length > 0 && (
+      {withoutNotifier.kind !== "none" && list.length > 0 && (
         <Alert color="red" icon={<IconAlertTriangle />} title="Trades are not being sent">
-          {describeGap(gap)}
+          {describeRelaysWithoutNotifier(withoutNotifier)}
         </Alert>
       )}
 

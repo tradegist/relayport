@@ -1,21 +1,21 @@
 import { Alert, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 
-import type { OpenGap } from "./coverage";
-import { describeGap } from "./coverage";
+import type { SomeRelaysWithoutNotifier } from "./relaysWithoutNotifier";
+import { describeRelaysWithoutNotifier } from "./relaysWithoutNotifier";
 
-function GapWarning({ gap }: { gap: OpenGap }) {
+function NoNotifierWarning({ withoutNotifier }: { withoutNotifier: SomeRelaysWithoutNotifier }) {
   return (
     <Alert color="red" icon={<IconAlertTriangle />} title="Trades will stop being sent">
-      {describeGap(gap)}
+      {describeRelaysWithoutNotifier(withoutNotifier)}
     </Alert>
   );
 }
 
 interface PauseModalProps {
   name: string;
-  /** The gap pausing opens. The modal is only shown when there is one. */
-  gap: OpenGap;
+  /** The relays pausing leaves without a notifier. The modal is only shown when there are some. */
+  withoutNotifier: SomeRelaysWithoutNotifier;
   isPending: boolean;
   error: string | null;
   onConfirm: () => void;
@@ -25,7 +25,7 @@ interface PauseModalProps {
 /** Shown before pausing a notifier when that leaves trades with nowhere to go. */
 export function PauseNotifierModal({
   name,
-  gap,
+  withoutNotifier,
   isPending,
   error,
   onConfirm,
@@ -34,7 +34,7 @@ export function PauseNotifierModal({
   return (
     <Modal opened onClose={onClose} title={`Pause "${name}"?`} centered>
       <Stack>
-        <GapWarning gap={gap} />
+        <NoNotifierWarning withoutNotifier={withoutNotifier} />
         {error !== null && <Alert color="red">{error}</Alert>}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>
@@ -53,8 +53,8 @@ interface DeleteModalProps {
   name: string;
   /** Offer "Pause instead" — pointless for a notifier that is already paused. */
   canPause: boolean;
-  /** The gap deleting opens, or null. Pausing opens the same one. */
-  gap: OpenGap | null;
+  /** The relays deleting leaves without a notifier, or null. Pausing leaves the same ones. */
+  withoutNotifier: SomeRelaysWithoutNotifier | null;
   pending: "delete" | "pause" | null;
   error: string | null;
   onDelete: () => void;
@@ -65,7 +65,7 @@ interface DeleteModalProps {
 export function DeleteNotifierModal({
   name,
   canPause,
-  gap,
+  withoutNotifier,
   pending,
   error,
   onDelete,
@@ -78,10 +78,10 @@ export function DeleteNotifierModal({
         <Text size="sm">
           This removes the notifier with its settings and secrets. It cannot be undone.
         </Text>
-        {gap !== null && <GapWarning gap={gap} />}
+        {withoutNotifier !== null && <NoNotifierWarning withoutNotifier={withoutNotifier} />}
         {canPause && (
           <Text size="sm" c="dimmed">
-            {gap === null
+            {withoutNotifier === null
               ? "Pausing instead keeps the settings and stops sending to it."
               : "Pausing instead keeps the settings, but trades are not sent while it is paused either."}
           </Text>
