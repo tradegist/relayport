@@ -3,7 +3,7 @@ import { IconPlugConnectedX } from "@tabler/icons-react";
 import { Navigate, Outlet, useLocation } from "react-router";
 
 import { errorMessage } from "../api/client";
-import { useSession } from "../api/queries";
+import { useSession } from "../api/queries/session";
 
 /** Renders the routes below it only for a signed-in operator. */
 export function RequireSession() {

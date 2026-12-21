@@ -4,7 +4,8 @@ import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 
 import { errorMessage } from "../api/client";
-import { useNotifiers, useRelays } from "../api/queries";
+import { useNotifiers } from "../api/queries/notifiers";
+import { useRelays } from "../api/queries/relays";
 import { NotifierForm } from "./NotifierForm";
 import { useNotifierActions } from "./useNotifierActions";
 

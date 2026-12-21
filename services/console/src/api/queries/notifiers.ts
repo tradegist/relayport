@@ -1,0 +1,105 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+
+import { apiRequest } from "../client";
+import type {
+  Notifier,
+  NotifierCreate,
+  NotifierListResponse,
+  NotifierPatch,
+  NotifierTestResult,
+} from "../types";
+import { REFRESH_INTERVAL_MS } from "./queryClient";
+
+export const NOTIFIERS_KEY = ["notifiers"] as const;
+
+export function useNotifiers(options: { paused: boolean }) {
+  return useQuery({
+    queryKey: NOTIFIERS_KEY,
+    queryFn: () => apiRequest<NotifierListResponse>("GET", "/notifiers"),
+    // Paused while a form is open, so a refresh cannot change what the
+    // operator is editing. TanStack Query already skips the interval while
+    // the tab is hidden.
+    refetchInterval: options.paused ? false : REFRESH_INTERVAL_MS,
+    refetchOnWindowFocus: !options.paused,
+  });
+}
+
+function replaceInList(
+  list: NotifierListResponse | undefined,
+  notifier: Notifier,
+): NotifierListResponse | undefined {
+  if (list === undefined) return undefined;
+  const exists = list.notifiers.some((item) => item.id === notifier.id);
+  return {
+    ...list,
+    notifiers: exists
+      ? list.notifiers.map((item) => (item.id === notifier.id ? notifier : item))
+      : [...list.notifiers, notifier],
+  };
+}
+
+export function useCreateNotifier() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (body: NotifierCreate) => apiRequest<Notifier>("POST", "/notifiers", body),
+    onSuccess: (notifier) => {
+      queryClient.setQueryData<NotifierListResponse>(NOTIFIERS_KEY, (list) =>
+        replaceInList(list, notifier),
+      );
+      void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
+    },
+  });
+}
+
+export function useUpdateNotifier() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: NotifierPatch }) =>
+      apiRequest<Notifier>("PATCH", `/notifiers/${encodeURIComponent(id)}`, patch),
+    onSuccess: (notifier) => {
+      queryClient.setQueryData<NotifierListResponse>(NOTIFIERS_KEY, (list) =>
+        replaceInList(list, notifier),
+      );
+      void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
+    },
+  });
+}
+
+export function useDeleteNotifier() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<undefined>("DELETE", `/notifiers/${encodeURIComponent(id)}`),
+    onSuccess: (_result, id) => {
+      queryClient.setQueryData<NotifierListResponse>(NOTIFIERS_KEY, (list) =>
+        list === undefined
+          ? undefined
+          : {
+              ...list,
+              notifiers: list.notifiers.filter((item) => item.id !== id),
+            },
+      );
+      void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
+    },
+  });
+}
+
+export type TestRequest =
+  // Unsaved notifier: every value comes from the form.
+  | { kind: "unsaved"; payload: NotifierCreate }
+  // Saved notifier: stored values (secrets included) with the form's
+  // unsaved changes applied for this one delivery.
+  | { kind: "saved"; id: string; patch: NotifierPatch | null };
+
+export function useTestNotifier() {
+  return useMutation({
+    mutationFn: (request: TestRequest) =>
+      request.kind === "unsaved"
+        ? apiRequest<NotifierTestResult>("POST", "/notifiers/test", request.payload)
+        : apiRequest<NotifierTestResult>(
+            "POST",
+            `/notifiers/${encodeURIComponent(request.id)}/test`,
+            request.patch ?? undefined,
+          ),
+  });
+}

@@ -2,7 +2,9 @@ import { Alert, AppShell, Button, Container, Group, Stack, Text, Title } from "@
 import { IconBug, IconLogout, IconPlugConnectedX } from "@tabler/icons-react";
 import { Outlet, useLocation } from "react-router";
 
-import { useLogout, useNotifiers, useRelays } from "../api/queries";
+import { useNotifiers } from "../api/queries/notifiers";
+import { useRelays } from "../api/queries/relays";
+import { useLogout } from "../api/queries/session";
 import { NotifiersSection } from "../notifiers/NotifiersSection";
 import { Freshness, relativeAge, useNow } from "./Freshness";
 

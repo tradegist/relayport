@@ -1,0 +1,38 @@
+import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
+
+import { isApiError } from "../client";
+import { SESSION_KEY } from "./session";
+
+/** How often the dashboard re-reads its data while nothing is being edited. */
+export const REFRESH_INTERVAL_MS = 20_000;
+
+/**
+ * Build the app's query client.
+ *
+ * A 401 from any call other than the session check means the session ended
+ * (expired, signed out elsewhere, password changed). Marking the session as
+ * gone is all that is needed: `RequireSession` then shows the login.
+ */
+export function createQueryClient(options: { retry?: boolean } = {}): QueryClient {
+  const retry = options.retry ?? true;
+  const onError = (error: unknown): void => {
+    if (isApiError(error) && error.status === 401) {
+      client.setQueryData(SESSION_KEY, null);
+    }
+  };
+  const client: QueryClient = new QueryClient({
+    queryCache: new QueryCache({ onError }),
+    mutationCache: new MutationCache({ onError }),
+    defaultOptions: {
+      queries: {
+        // One retry: two failed fetches in a row put a query in its error
+        // state, which is when the dashboard says its data is stale.
+        retry: retry ? 1 : false,
+        staleTime: 5_000,
+      },
+      // A change is never repeated behind the operator's back.
+      mutations: { retry: false },
+    },
+  });
+  return client;
+}

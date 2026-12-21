@@ -1,7 +1,7 @@
 import { useState } from "react";
 
 import { errorMessage } from "../api/client";
-import { useDeleteNotifier, useUpdateNotifier } from "../api/queries";
+import { useDeleteNotifier, useUpdateNotifier } from "../api/queries/notifiers";
 import type { Notifier, RelayName } from "../api/types";
 import { DeleteNotifierModal, PauseNotifierModal } from "./ConfirmModals";
 import { relaysLeftWithoutNotifier } from "./relaysWithoutNotifier";

@@ -15,8 +15,8 @@ import { IconAlertTriangle, IconCircleCheck, IconCircleX, IconSend } from "@tabl
 import { useEffect, useState } from "react";
 
 import { errorMessage, isApiError } from "../api/client";
-import type { TestRequest } from "../api/queries";
-import { useCreateNotifier, useTestNotifier, useUpdateNotifier } from "../api/queries";
+import type { TestRequest } from "../api/queries/notifiers";
+import { useCreateNotifier, useTestNotifier, useUpdateNotifier } from "../api/queries/notifiers";
 import type { Notifier, RelayName } from "../api/types";
 import { describeRelaysWithoutNotifier, relaysLeftWithoutNotifier } from "./relaysWithoutNotifier";
 import type { NotifierFormValues } from "./form";

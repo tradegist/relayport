@@ -4,7 +4,7 @@ import { type SubmitEvent, useState } from "react";
 import { Navigate, useLocation } from "react-router";
 
 import { type ApiError, isApiError } from "../api/client";
-import { useLogin, useSession } from "../api/queries";
+import { useLogin, useSession } from "../api/queries/session";
 
 function loginErrorMessage(error: ApiError): string {
   if (error.status === 401) return "Wrong password.";

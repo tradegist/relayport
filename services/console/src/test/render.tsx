@@ -2,7 +2,7 @@ import { render } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router";
 
-import { createQueryClient } from "../api/queries";
+import { createQueryClient } from "../api/queries/queryClient";
 import { App } from "../App";
 
 function LocationProbe() {

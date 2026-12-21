@@ -4,7 +4,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router";
 
-import { createQueryClient } from "./api/queries";
+import { createQueryClient } from "./api/queries/queryClient";
 import { App } from "./App";
 
 // Must match `base` in vite.config.ts and the Caddy route.
