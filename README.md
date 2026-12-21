@@ -349,7 +349,7 @@ DROPLET_SIZE=s-1vcpu-512mb   # $4/month (default)
 
 ## Configuration
 
-Configuration is split across three environment files. Templates are in `env_examples/` — `make setup` copies them to `.<name>` if missing.
+Configuration is split across three environment files, plus an optional fourth for local development ([`.env.local`](#envlocal--local-only-overrides-never-pushed)). Templates are in `env_examples/` — `make setup` copies them to `.<name>` if missing.
 
 ### `.env` — App config
 
@@ -395,6 +395,19 @@ Configuration is split across three environment files. Templates are in `env_exa
 | `DROPLET_IP`   | Yes\*    | —                  | Droplet IP (from Terraform output in standalone; provided by host in shared) |
 | `SSH_KEY`      | No       | `~/.ssh/relayport` | SSH key path — **shared mode only**. Standalone auto-generates.              |
 | `DROPLET_SIZE` | No       | `s-1vcpu-512mb`    | Override droplet size slug                                                   |
+
+### `.env.local` — Local-only overrides (never pushed)
+
+Optional. Read only by the local stack (`make dev`, `make local-up`, `make sync ENV=local`), where it is layered on top of `.env` and `.env.relays`: a variable set here wins. `make sync` and `make deploy` never push it, so it is where local settings that must not reach the droplet go — for example turning the web console on locally while `.env` leaves it off. Any `.env` or `.env.relays` variable can be overridden, except `API_TOKEN` (the CLI's local commands read it from `.env`).
+
+The template (`env_examples/env.local`) sets:
+
+| Variable              | Template value           | Why                                                                                              |
+| --------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `WEB_CONSOLE_ENABLED` | `true`                   | Web console on locally                                                                           |
+| `CONSOLE_PASSWORD`    | `local-console-password` | Local login password — change it on a network you do not trust (the local ports are reachable)   |
+| `DEBUG_WEBHOOK_PATH`  | `local-dev`              | Routes every webhook to the local debug inbox, so a local run never re-sends fills to real targets |
+| `RESEND_API_KEY`      | empty                    | No alert emails from the local stack                                                             |
 
 ### `.env.relays` — Relay-prefixed vars
 
@@ -903,14 +916,24 @@ Caddy routes `/console/api/*` to the `relays` service and the rest of `/console/
 ### Developing the UI
 
 ```bash
-make e2e-up                                   # a backend with the console on, at http://localhost:15011
-make console-dev API=http://localhost:15011   # UI with hot reload at http://localhost:5173/console/
+make dev   # local stack + backend restart on change + UI with hot reload; Ctrl-C stops it
 ```
 
-The dev server proxies `/console/api` to the backend given in `API` (default `http://localhost:15001`, the `make local-up` stack — which needs `WEB_CONSOLE_ENABLED=true` in `.env`). The E2E stack's console password is `test-console-password`.
+Then open `http://localhost:5173/console/` and sign in with the `CONSOLE_PASSWORD` from `.env.local` (`local-console-password` unless you changed it).
+
+`make dev` runs three things in one terminal:
+
+- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on, every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off. Your broker accounts are still polled for real.
+- **`docker compose watch`**, which restarts a service a few seconds after one of its Python files changes (test files are ignored). Read the server's output with `make logs ENV=local`.
+- **The Vite dev server**, with hot reload, proxying `/console/api` to the local `relays` container.
+
+Ctrl-C stops all three; the stack is left running only if it was already up before `make dev`.
+
+To run the UI alone against another backend, use `make console-dev API=<backend URL>` — for example the E2E stack: `make e2e-up`, then `make console-dev API=http://localhost:15011` (password `test-console-password`). Without `API` it targets the local stack on `http://localhost:15001`.
 
 | Command                  | What it does                                                    |
 | ------------------------ | --------------------------------------------------------------- |
+| `make dev`               | Local stack + backend restart on change + UI with hot reload     |
 | `make console-dev`       | Dev server with hot reload (`API=<backend URL>`)                 |
 | `make console-test`      | Unit tests (Vitest) — also run by `make test`                    |
 | `make console-typecheck` | `tsc` — also run by `make typecheck`                             |

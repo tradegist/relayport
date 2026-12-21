@@ -2,6 +2,7 @@
 .env.droplet
 .env.relays
 .env.test
+.env.local
 .pause-state
 .venv/
 terraform/.terraform/

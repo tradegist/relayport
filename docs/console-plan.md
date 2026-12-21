@@ -170,7 +170,7 @@ Implemented in phase 1, in `services/console/`. Rules for working on it are in [
 
 - Vite, React, TypeScript strict, Mantine, TanStack Query for server state, React Router for the drawer routes, Vitest and Testing Library for tests.
 - API types come from the generated `ConsoleApi` namespace through a `tsconfig` path (`@relayport/types`). They are type-only imports, so nothing from `types/` is bundled.
-- Local development: `make console-dev` runs the Vite dev server, which proxies `/console/api` to a backend (`API=`, default the local `relays` container).
+- Local development: `make dev` runs the local stack with the console turned on by `.env.local`, restarts the backend when its source changes, and runs the Vite dev server with hot reload. `make console-dev` runs the Vite dev server alone, proxying `/console/api` to a backend (`API=`, default the local `relays` container).
 - Tests run the whole app against an in-memory fake of the console API (`src/test/fakeApi.ts`) that enforces the rules the UI depends on: session, CSRF header, write-only secrets, patch semantics.
 
 ## Build and deploy

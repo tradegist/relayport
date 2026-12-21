@@ -42,6 +42,7 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make e2e-up            Start E2E test stack (relays + debug)
   make e2e-run           Run E2E tests (stack must be up)
   make e2e-down          Stop and remove E2E test stack
+  make dev               Local dev: stack + backend restart on change + console UI with hot reload
   make local-up          Start full stack locally (no TLS, direct port access)
   make local-down        Stop local stack
   make logs              Stream logs (S=service ENV=local, default: relays on droplet)
@@ -190,6 +191,18 @@ make sync ENV=local          # explicit: restart local stack
 ```
 
 `make local-up` is only needed for the initial build or after changing `requirements.txt` / Dockerfile.
+
+#### Dev session with automatic restarts
+
+```bash
+make dev   # local stack + backend restart on change + web console UI with hot reload
+```
+
+One terminal, three things: the local stack above, `docker compose watch` restarting a service a few seconds after one of its Python files changes (the `develop.watch` rules in `docker-compose.local.yml`; test files are ignored), and the web console's Vite dev server on http://localhost:5173/console/. Ctrl-C stops all three — the stack stays up only if it was already running. Server output: `make logs ENV=local`.
+
+#### Local-only settings: `.env.local`
+
+The local stack runs your real `.env` and `.env.relays`. `.env.local` (gitignored, never pushed to the droplet) is layered on top of them — a variable set there wins. `make dev` and `make setup` create it from `env_examples/env.local`, which turns the web console on, routes every webhook to the local debug inbox (so a local run does not re-send fills to your real notifiers) and turns alert emails off. Your broker accounts are still polled for real. Delete a line to get the `.env` behaviour back.
 
 ## Debug Webhook Inbox
 

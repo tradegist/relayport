@@ -211,6 +211,8 @@ See [cli/CLAUDE.md](../cli/CLAUDE.md) for the full deploy/sync rules and rsync i
 - `.venv` is the project's virtual environment (`make setup` creates it from Homebrew Python).
 - `relayport.pth` adds `services/debug/`, `services/`, `services/relay_core/` to `sys.path`.
 - `docker-compose.local.yml` adds `:ro` bind mounts so local source shadows the image's COPY'd files — code changes are visible on container restart, no rebuild.
+- `make dev` is the dev session: the local stack, `docker compose watch` restarting a service when its source changes (`develop.watch` in `docker-compose.local.yml`), and the web console's Vite dev server.
+- `.env.local` (optional, gitignored, never pushed) is layered over `.env` / `.env.relays` in the local stack only — the place for local-only settings such as turning the web console on.
 - `DEFAULT_CLI_ENV` in `.env.droplet` selects local vs prod for `make sync` and `make logs`.
 
 ## Auto-loaded vs on-demand instructions (this repo's setup)

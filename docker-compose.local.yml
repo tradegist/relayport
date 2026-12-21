@@ -1,29 +1,63 @@
 # Local development overrides — no TLS, direct port access.
-# Bind mounts shadow the baked-in COPY so code changes are visible on restart.
-# Usage: docker compose -f docker-compose.yml -f docker-compose.local.yml up -d
+# Bind mounts shadow the baked-in COPY, so the containers run your working tree.
+# A source change needs a restart of its service: `make dev` does it for you
+# (the `develop.watch` rules below, run by `docker compose watch`); under
+# `make local-up` run `make sync ENV=local`.
+# .env.local (optional, gitignored) is layered over .env / .env.relays — later
+# files win — so local-only settings never reach the droplet.
+# Usage: see LOCAL_COMPOSE in the Makefile.
 
 services:
   relays:
+    env_file:
+      - path: .env.local
+        required: false
     ports:
       - "15001:8000"
     volumes:
       - ./services/relay_core:/app/relay_core:ro
       - ./services/relays:/app/relays:ro
       - ./services/shared:/app/shared:ro
+    develop:
+      watch:
+        - action: restart
+          path: ./services/relay_core
+          ignore: &not_runtime
+            - "**/test_*.py"
+            - "**/tests/"
+            - "**/__pycache__/"
+        - action: restart
+          path: ./services/relays
+          ignore: *not_runtime
+        - action: restart
+          path: ./services/shared
+          ignore: *not_runtime
 
   market_data:
+    env_file:
+      - path: .env.local
+        required: false
     ports:
       - "15002:8001"
     environment:
       MD_API_TOKEN: dev-token
     volumes:
       - ./services/market_data:/app/market_data:ro
+    develop:
+      watch:
+        - action: restart
+          path: ./services/market_data
+          ignore: *not_runtime
 
   debug:
     ports:
       - "15003:9000"
     volumes:
       - ./services/debug/debug_app.py:/app/debug_app.py:ro
+    develop:
+      watch:
+        - action: restart
+          path: ./services/debug/debug_app.py
 
   caddy:
     profiles: ["disabled"]

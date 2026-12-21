@@ -8,7 +8,8 @@ Run from the repo root. Each installs the npm dependencies first when `package-l
 
 | Command | Does |
 | --- | --- |
-| `make console-dev [API=http://localhost:15011]` | Dev server with hot reload on `http://localhost:5173/console/`, proxying `/console/api` to `API` (default `http://localhost:15001`) |
+| `make dev` | Whole dev session: local stack (console turned on by `.env.local`), backend restart on source change, and this dev server. Ctrl-C stops it |
+| `make console-dev [API=http://localhost:15011]` | Dev server alone, with hot reload on `http://localhost:5173/console/`, proxying `/console/api` to `API` (default `http://localhost:15001`, the local stack) |
 | `make console-test` | Vitest — also part of `make test` |
 | `make console-typecheck` | `tsc` on the app and on `vite.config.ts` — also part of `make typecheck` |
 | `make console-lint` | ESLint, zero warnings allowed — also part of `make lint` |
