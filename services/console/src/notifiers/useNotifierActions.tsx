@@ -14,6 +14,11 @@ interface Options {
   relays: readonly RelayName[] | null;
   /** Called after a notifier is deleted (e.g. to close its drawer). */
   onDeleted?: () => void;
+  /**
+   * Called after a notifier is paused (e.g. to close its drawer, whose form
+   * would otherwise still hold it as enabled and switch it back on when saved).
+   */
+  onPaused?: () => void;
 }
 
 /**
@@ -22,7 +27,7 @@ interface Options {
  *
  * Render `modals` once; call `toggle` / `requestDelete` from the controls.
  */
-export function useNotifierActions({ notifiers, relays, onDeleted }: Options) {
+export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: Options) {
   const update = useUpdateNotifier();
   const remove = useDeleteNotifier();
   const [confirming, setConfirming] = useState<Pending | null>(null);
@@ -50,7 +55,10 @@ export function useNotifierActions({ notifiers, relays, onDeleted }: Options) {
     update.mutate(
       { id: notifier.id, patch: { enabled } },
       {
-        onSuccess: close,
+        onSuccess: () => {
+          close();
+          if (!enabled) onPaused?.();
+        },
         onError: (error) => {
           const message = `Could not ${enabled ? "turn on" : "pause"} "${notifier.name}": ${errorMessage(error)}`;
           if (inModal) setModalError(message);

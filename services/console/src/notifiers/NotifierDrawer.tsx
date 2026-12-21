@@ -36,6 +36,9 @@ export function NotifierDrawer() {
     notifiers: list,
     relays: relayNames,
     onDeleted: close,
+    // "Pause instead" in the delete confirmation: the form still holds the
+    // notifier as enabled, so staying open would offer to switch it back on.
+    onPaused: close,
   });
 
   const isNew = notifierId === undefined;

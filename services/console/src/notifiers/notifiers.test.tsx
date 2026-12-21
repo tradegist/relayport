@@ -372,6 +372,29 @@ describe("editing a notifier", () => {
     expect(api.callsTo("DELETE /notifiers/n1")).toHaveLength(1);
   });
 
+  it("pauses instead from the drawer, returns to the dashboard and leaves it paused", async () => {
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+    await user.click(within(drawer).getByRole("button", { name: "Delete" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: 'Delete "Prod hook"?',
+    });
+    await user.click(within(confirm).getByRole("button", { name: "Pause instead" }));
+
+    // The drawer closes: its form still held the notifier as enabled, so
+    // saving it would have switched the notifier back on.
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+    expect(await screen.findByRole("switch", { name: "Prod hook enabled" })).not.toBeChecked();
+    expect(api.callsTo("PATCH /notifiers/n1").map((call) => call.body)).toEqual([
+      { enabled: false },
+    ]);
+    expect(api.callsTo("DELETE /notifiers/n1")).toHaveLength(0);
+  });
+
   it("says so when the notifier does not exist", async () => {
     installFakeApi({ notifiers: [prod] });
     renderConsole("/notifiers/gone");
