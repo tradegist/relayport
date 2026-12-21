@@ -79,6 +79,43 @@ describe("session end", () => {
     expect(screen.queryByText("Prod hook")).not.toBeInTheDocument();
   });
 
+  it("stays signed in and says so when logging out fails, until a retry succeeds", async () => {
+    const api = installFakeApi();
+    api.respondOnce("DELETE /session", { status: 502 });
+    const { user } = renderConsole("/");
+
+    await user.click(await screen.findByRole("button", { name: "Log out" }));
+
+    // The server session and its cookie are still valid: showing the login
+    // here would let a reload sign straight back in.
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not log out");
+    expect(alert).toHaveTextContent(
+      "You are still signed in. RelayPort is not responding (HTTP 502)",
+    );
+    expect(screen.getByRole("link", { name: "Prod hook" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Sign in" })).not.toBeInTheDocument();
+    expect(api.signedIn).toBe(true);
+
+    await user.click(screen.getByRole("button", { name: "Log out" }));
+
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(api.callsTo("DELETE /session")).toHaveLength(2);
+    expect(api.signedIn).toBe(false);
+  });
+
+  it("shows the login when logging out finds the session already ended", async () => {
+    const api = installFakeApi();
+    const { user } = renderConsole("/");
+    await screen.findByRole("link", { name: "Prod hook" });
+
+    api.signedIn = false;
+    await user.click(screen.getByRole("button", { name: "Log out" }));
+
+    expect(await screen.findByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.queryByText("Could not log out")).not.toBeInTheDocument();
+  });
+
   it("shows the login when the server no longer accepts the session", async () => {
     const api = installFakeApi();
     const { user } = renderConsole("/");

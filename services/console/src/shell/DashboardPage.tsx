@@ -1,7 +1,8 @@
 import { Alert, AppShell, Button, Container, Group, Stack, Text, Title } from "@mantine/core";
-import { IconBug, IconLogout, IconPlugConnectedX } from "@tabler/icons-react";
+import { IconAlertTriangle, IconBug, IconLogout, IconPlugConnectedX } from "@tabler/icons-react";
 import { Outlet, useLocation } from "react-router";
 
+import { errorMessage } from "../api/client";
 import { useNotifiers } from "../api/queries/notifiers";
 import { useRelays } from "../api/queries/relays";
 import { useLogout } from "../api/queries/session";
@@ -74,6 +75,20 @@ export function DashboardPage() {
       <AppShell.Main>
         <Container size="lg" px={0}>
           <Stack gap="md">
+            {logout.isError && (
+              <Alert
+                color="red"
+                icon={<IconAlertTriangle />}
+                title="Could not log out"
+                withCloseButton
+                closeButtonLabel="Dismiss"
+                onClose={() => {
+                  logout.reset();
+                }}
+              >
+                You are still signed in. {errorMessage(logout.error)}
+              </Alert>
+            )}
             {isStale && <StaleBanner updatedAt={notifiers.dataUpdatedAt} />}
             {notifiers.data?.debugOverrideActive === true && (
               <Alert color="yellow" icon={<IconBug />} title="Debug mode is on" role="note">

@@ -36,9 +36,12 @@ export function useLogout() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => apiRequest<undefined>("DELETE", "/session"),
-    onSettled: () => {
-      // Signed out even if the call failed: drop everything that was read
-      // under the session, then show the login.
+    // Only once the server has ended the session: after any other failure
+    // the session and its cookie are still valid, so the console stays
+    // signed in and says so. A 401 (already ended) shows the login through
+    // createQueryClient.
+    onSuccess: () => {
+      // Drop everything that was read under the session, then show the login.
       queryClient.removeQueries({
         predicate: (query) => query.queryKey[0] !== SESSION_KEY[0],
       });
