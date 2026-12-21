@@ -88,6 +88,23 @@ class CoreConfig:
     that must not block it; sync prints them after all its other output, so
     the pre-deploy checks and the image build cannot scroll them away."""
 
+    build_artifacts_fn: Callable[[], None] | None = None
+    """Optional callback that builds the gitignored directories listed in
+    ``artifact_dirs`` (e.g. a frontend bundle).
+
+    Run as the last pre-deploy check — after typecheck, lint and tests, and
+    before anything is transferred or provisioned — so a failed build stops
+    the deploy with the droplet untouched. Calls ``die()`` on a problem."""
+
+    artifact_dirs: list[str] = field(default_factory=list)
+    """Built directories to ship, relative to ``project_dir``
+    (e.g. ``['services/web/dist']``).
+
+    The main rsync follows ``.gitignore`` and so skips build output; each
+    directory listed here is sent by its own rsync to the same relative path
+    on the droplet. It is the only way gitignored content reaches the droplet
+    — nothing is built there."""
+
     @property
     def remote_dir(self) -> str:
         return f"/opt/{self.project_name}"

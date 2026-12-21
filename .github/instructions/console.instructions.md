@@ -1,0 +1,73 @@
+---
+applyTo: "services/console/**"
+---
+
+# `services/console/` — Web console UI
+
+React single-page app (TypeScript, Mantine, TanStack Query, React Router, Vite) served under `/console/`. It is a client of the console API in `services/relay_core/console/` — see `relay_core.instructions.md` for the backend rules. Plan, UX guidelines and phases: `docs/console-plan.md`.
+
+## Commands
+
+Run from the repo root. Each installs the npm dependencies first when `package-lock.json` changed.
+
+| Command                                         | Does                                                                                                                                                        |
+| ----------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `make dev`                                      | Whole dev session: local stack (console turned on by `.env.local`), backend restart on source change, and this dev server. Ctrl-C stops it                  |
+| `make console-dev [API=http://localhost:15011]` | Dev server alone, with hot reload on `http://localhost:5173/console/`, proxying `/console/api` to `API` (default `http://localhost:15001`, the local stack) |
+| `make console-test`                             | Vitest — also part of `make test`                                                                                                                           |
+| `make console-typecheck`                        | `tsc` on the app and on `vite.config.ts` — also part of `make typecheck`                                                                                    |
+| `make console-lint`                             | Prettier (rewrites files), then ESLint with zero warnings allowed — also part of `make lint`                                                                |
+| `make console-build`                            | Typecheck, then build `dist/`                                                                                                                               |
+
+**Run `make lint`, `make typecheck` and `make test` after every change here**, as for the Python code. After changing `Dockerfile`, `Caddyfile` or the Caddy snippet, also check the built image by hand (see "Image" below): the E2E stack does not run this container.
+
+## Layout
+
+```
+src/
+  api/        client.ts (fetch wrapper, ApiError) · types.ts (generated contract)
+              queries/  TanStack Query hooks, one file per feature: queryClient.ts · session.ts · notifiers.ts · relays.ts
+  auth/       LoginPage · RequireSession
+  shell/      DashboardPage (header, banners)
+  components/ shared UI used by more than one feature, grouped by kind: form/ (SecretField) · status/ (Freshness)
+  notifiers/  NotifiersSection · NotifierList · NotifierDrawer · NotifierForm · ConfirmModals
+              form.ts · relaysWithoutNotifier.ts · format.ts   ← pure logic, no React
+  test/       setup.ts · fakeApi.ts · render.tsx
+```
+
+## Rules
+
+- **A component that is not specific to one feature lives in `src/components/<kind>/`** (`form/` and `status/` today; add `layout/`, `feedback/`, … when a first component needs one — no empty folders). It must not import from a feature folder (`notifiers/`, `auth/`, …): types it needs either come from `api/types.ts` or are defined and exported by the component itself, as `SecretMode` is by `SecretField`. A component used by a single feature stays in that feature's folder until a second feature needs it.
+- **Query hooks live in `src/api/queries/`, one file per feature, with no barrel `index.ts`.** A new feature (trades, alerts, …) adds its own file there with its query key and hooks; components import from the feature file (`../api/queries/notifiers`), so an import says which data it depends on. Hooks do not go next to the components: features read each other's data, and one folder keeps the API surface reviewable. Signing out clears every cached query except the session, so a new feature needs no change in `session.ts`.
+- **Prettier formats everything here** with the settings in `.prettierrc.json`: `printWidth: 100`, `tabWidth: 2`, `useTabs: false`, and Prettier's defaults for the rest. The file also stops editor-level settings from applying. `make lint` runs `prettier --write` before ESLint, so it rewrites files — run it before committing. CI runs lint and tests and then fails on any `git diff`, which is what catches code committed unformatted. Do not hand-align or re-wrap code against it; `dist/`, `node_modules/` and `package-lock.json` are excluded in `.prettierignore`. The version is pinned exactly in `package.json`, because a new Prettier release can reformat existing files: bump it in its own commit together with the reformatting.
+- **API types come from the generated contract, never by hand.** Import them from `src/api/types.ts`, which re-exports the `ConsoleApi` namespace generated by `make types` from `services/relay_core/console/models.py`. A backend change the UI does not follow must fail `make typecheck` — a hand-written copy of a shape defeats that. `@relayport/types` is a `tsconfig` path to `.d.ts` files only: always `import type` (ESLint enforces it); a value import would not resolve at build time.
+- **Closed sets get a `Record` over the generated union** (`RELAY_LABELS: Record<RelayName, string>`, `TYPE_LABELS`). Adding a relay or a notifier type in the backend then fails the typecheck until the UI handles it. Never fall back to a default label.
+- **Every API call goes through `apiRequest`.** It sends the CSRF header (`X-RelayPort-Console`) on state-changing requests and turns every failure into an `ApiError` (`status` 0 = no response). Never call `fetch` directly. `API_BASE` and `CSRF_HEADER` in `client.ts` must match `relay_core/console/auth.py`.
+- **Secrets are write-only — in the UI too.** The API never returns one, so there is nothing to pre-fill. A stored secret is shown through `SecretField` as "Set · ends in …" with explicit Replace / Remove. Never render a masked, pre-filled input: a blank could then mean "keep" or "erase". On save, an untouched secret must be **absent** from the patch (`toPatchPayload`), a replaced one a string, a removed one `null`.
+- **Secret inputs opt out of autofill** (`autoComplete="off"`, `data-1p-ignore`, `data-lpignore`), so a password manager does not drop the console password into a webhook secret.
+- **The list never shows a full destination URL** — host only (`destinationHost`). Webhook paths and queries carry tokens. The full URL belongs in the edit drawer.
+- **Never claim a state the console cannot back up.** No green "healthy" mark without delivery data; a test result is hidden once the form values it was obtained with change; while the data is stale (two failed fetches) the dashboard says so and dims the list.
+- **State the consequence before delivery stops.** Pausing or deleting a notifier that leaves a relay with no enabled notifier must go through `useNotifierActions` (confirmation) and `relaysWithoutNotifier.ts` (`relaysLeftWithoutNotifier`). The wording must say that trades are marked processed and are **not sent later** — the backend does not queue.
+- **Forms and details are drawers with their own route** (`/notifiers/new`, `/notifiers/:id`), rendered through the dashboard's `<Outlet />`. Modals are for confirmations only. No toasts for errors: a field error goes on its field (`mapServerErrors`), anything else in an alert at the top of the form.
+- **Server validation is the authority.** `validateForm` only saves a round trip. Map every server field error onto the form; an error that matches no field must still be shown (`unmapped`).
+- **Never refetch under an open form.** `useNotifiers({ paused })` stops the interval and the focus refetch while a drawer route is open.
+- **A `401` ends the session.** `createQueryClient` sets the session to `null` on any 401; `RequireSession` then shows the login. Do not add per-call 401 handling.
+- **The base path is `/console` in three places** — `base` in `vite.config.ts`, `BASENAME` in `src/main.tsx`, and the Caddy route. Change them together.
+- **No third-party origins.** The container's `Caddyfile` sends a Content-Security-Policy that allows only the page's own origin. No CDN fonts, scripts, images or analytics; no inline `<script>` (which is why Mantine's `ColorSchemeScript` is not used).
+- **Dependencies:** runtime deps are exact pins, dev deps a major range — the repo's rule. `package-lock.json` is committed. `.npmrc` sets `ignore-scripts=true`: do not add a dependency that needs an install script without a reason written next to it.
+- **Build-time env:** the CLI builds the bundle in an environment stripped of everything in `.env`. Never read a secret at build time, and remember Vite embeds any `VITE_*` variable in the public bundle.
+
+## Tests
+
+- **Flow tests render the whole app** (`renderConsole(path)`) against `installFakeApi()`, an in-memory console API over `fetch`. It enforces what the UI relies on: session required, CSRF header, write-only secrets, patch semantics. Assert on what was sent with `api.callsTo("PATCH /notifiers/n1")`; inject a failure with `api.respondOnce(...)` or `api.offline = true`.
+- **When the backend contract changes, update `fakeApi.ts` with it.** It is typed with the generated types, so a shape change fails the typecheck, but a behaviour change (a new rule in a handler) does not.
+- **Pure logic is tested without React** (`form.test.ts`, `relaysWithoutNotifier.test.ts`, `client.test.ts`).
+- Query by role and accessible name, as an operator would find the control. `App` takes `env="test"`, which turns off Mantine's transitions and portals.
+- No real timers or sleeps: use `findBy…` / `waitFor`.
+
+## Image
+
+- `Dockerfile` is `caddy:2-alpine` plus the pre-built `dist/` — **no Node stage, on purpose**: the droplet must never install `node_modules`. A missing `dist/` fails the image build; `make console-build` produces it locally, and the CLI builds and ships it on deploy (see `cli.instructions.md`).
+- `Caddyfile` (inside the container) serves `/console/*`: hashed files under `/assets/` are cached forever and a missing one is a 404; every other path falls back to `index.html` with `no-cache`, so a deep link loads the app.
+- The service sits behind the `console` Compose profile, so it is neither built nor started unless `WEB_CONSOLE_ENABLED` is on.
+- To check the image by hand: `make console-build`, `docker build -f services/console/Dockerfile -t console-check .`, run it with `-p 18089:80`, then `curl -i http://localhost:18089/console/` and a deep link.

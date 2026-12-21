@@ -1,0 +1,198 @@
+import {
+  ActionIcon,
+  Anchor,
+  Badge,
+  Group,
+  Menu,
+  Paper,
+  Stack,
+  Switch,
+  Table,
+  Text,
+} from "@mantine/core";
+import { useElementSize } from "@mantine/hooks";
+import { IconDots, IconPencil, IconTrash } from "@tabler/icons-react";
+import { Link, useNavigate } from "react-router";
+
+import type { Notifier } from "../api/types";
+import { destinationHost, scopeLabel, typeLabel } from "./format";
+
+/** Below this width the list is stacked cards instead of a table. */
+const COMPACT_BELOW_PX = 620;
+
+interface NotifierListProps {
+  notifiers: readonly Notifier[];
+  /** The notifier whose on/off change is in flight, if any. */
+  busyId: string | null;
+  onToggle: (notifier: Notifier, enabled: boolean) => void;
+  onDelete: (notifier: Notifier) => void;
+}
+
+interface RowProps extends Omit<NotifierListProps, "notifiers"> {
+  notifier: Notifier;
+}
+
+function editPath(notifier: Notifier): string {
+  return `/notifiers/${encodeURIComponent(notifier.id)}`;
+}
+
+function EnabledSwitch({ notifier, busyId, onToggle }: RowProps) {
+  return (
+    <Switch
+      checked={notifier.enabled}
+      disabled={busyId !== null}
+      // The word carries the state; colour alone never does.
+      label={notifier.enabled ? "On" : "Paused"}
+      aria-label={`${notifier.name} enabled`}
+      onChange={(event) => {
+        onToggle(notifier, event.currentTarget.checked);
+      }}
+      onClick={(event) => {
+        event.stopPropagation();
+      }}
+    />
+  );
+}
+
+function RowMenu({ notifier, onDelete }: RowProps) {
+  return (
+    <Menu position="bottom-end" withinPortal>
+      <Menu.Target>
+        <ActionIcon
+          variant="subtle"
+          color="gray"
+          aria-label={`Actions for ${notifier.name}`}
+          onClick={(event) => {
+            event.stopPropagation();
+          }}
+        >
+          <IconDots size={18} />
+        </ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown
+        onClick={(event) => {
+          event.stopPropagation();
+        }}
+      >
+        <Menu.Item component={Link} to={editPath(notifier)} leftSection={<IconPencil size={16} />}>
+          Edit
+        </Menu.Item>
+        <Menu.Item
+          color="red"
+          leftSection={<IconTrash size={16} />}
+          onClick={() => {
+            onDelete(notifier);
+          }}
+        >
+          Delete
+        </Menu.Item>
+      </Menu.Dropdown>
+    </Menu>
+  );
+}
+
+function NameLink({ notifier }: { notifier: Notifier }) {
+  return (
+    <Anchor
+      component={Link}
+      to={editPath(notifier)}
+      fw={600}
+      c="inherit"
+      onClick={(event) => {
+        event.stopPropagation();
+      }}
+    >
+      {notifier.name}
+    </Anchor>
+  );
+}
+
+function NotifierTable({ notifiers, ...rowProps }: NotifierListProps) {
+  const navigate = useNavigate();
+  return (
+    <Table verticalSpacing="sm" highlightOnHover>
+      <Table.Thead>
+        <Table.Tr>
+          <Table.Th>Name</Table.Th>
+          <Table.Th>Type</Table.Th>
+          <Table.Th>Destination</Table.Th>
+          <Table.Th>Applies to</Table.Th>
+          <Table.Th>Status</Table.Th>
+          <Table.Th aria-label="Actions" />
+        </Table.Tr>
+      </Table.Thead>
+      <Table.Tbody>
+        {notifiers.map((notifier) => (
+          <Table.Tr
+            key={notifier.id}
+            style={{ cursor: "pointer" }}
+            onClick={() => void navigate(editPath(notifier))}
+          >
+            <Table.Td>
+              <NameLink notifier={notifier} />
+            </Table.Td>
+            <Table.Td>{typeLabel(notifier.type)}</Table.Td>
+            <Table.Td>
+              <Text size="sm" style={{ wordBreak: "break-all" }}>
+                {destinationHost(notifier.settings.url)}
+              </Text>
+            </Table.Td>
+            <Table.Td>{scopeLabel(notifier.relays)}</Table.Td>
+            <Table.Td>
+              <EnabledSwitch notifier={notifier} {...rowProps} />
+            </Table.Td>
+            <Table.Td>
+              <Group justify="flex-end">
+                <RowMenu notifier={notifier} {...rowProps} />
+              </Group>
+            </Table.Td>
+          </Table.Tr>
+        ))}
+      </Table.Tbody>
+    </Table>
+  );
+}
+
+function NotifierCards({ notifiers, ...rowProps }: NotifierListProps) {
+  return (
+    <Stack gap="sm">
+      {notifiers.map((notifier) => (
+        <Paper key={notifier.id} withBorder p="sm" component="article" aria-label={notifier.name}>
+          <Stack gap="xs">
+            <Group justify="space-between" wrap="nowrap" align="flex-start">
+              <div>
+                <NameLink notifier={notifier} />
+                <Text size="sm" c="dimmed" style={{ wordBreak: "break-all" }}>
+                  {destinationHost(notifier.settings.url)}
+                </Text>
+              </div>
+              <RowMenu notifier={notifier} {...rowProps} />
+            </Group>
+            <Group justify="space-between">
+              <Group gap="xs">
+                <Badge variant="default">{typeLabel(notifier.type)}</Badge>
+                <Text size="sm">{scopeLabel(notifier.relays)}</Text>
+              </Group>
+              <EnabledSwitch notifier={notifier} {...rowProps} />
+            </Group>
+          </Stack>
+        </Paper>
+      ))}
+    </Stack>
+  );
+}
+
+/**
+ * The notifiers, as a table or — when the list has little room — as cards.
+ *
+ * The switch is on the container's own width, not the viewport's: later
+ * phases put this list in a half-width column on a wide screen.
+ */
+export function NotifierList(props: NotifierListProps) {
+  const { ref, width } = useElementSize();
+  // Width is 0 until measured; start with the table.
+  const compact = width > 0 && width < COMPACT_BELOW_PX;
+  return (
+    <div ref={ref}>{compact ? <NotifierCards {...props} /> : <NotifierTable {...props} />}</div>
+  );
+}

@@ -1,5 +1,7 @@
 {
   "chat.tools.terminal.autoApprove": {
     "make": true
-  }
+  },
+  "editor.wordWrapColumn": 100,
+  "editor.rulers": [100]
 }

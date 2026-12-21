@@ -19,6 +19,15 @@ jobs:
         with:
           python-version: "3.11"
 
+      # The web console (services/console) is linted, type-checked, tested and
+      # built with Node. `make lint` / `typecheck` / `test` run its npm scripts
+      # and install its dependencies (`npm ci`) on first use.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: services/console/package-lock.json
+
       - name: Install dependencies
         run: make deps PYTHON=python3 PIP=pip
 
@@ -39,3 +48,19 @@ jobs:
 
       - name: Run unit tests
         run: make test PYTHON=python3
+
+      # `make lint` formats the web console with Prettier — it rewrites files —
+      # so code committed unformatted shows up here as a diff. The same check
+      # catches anything else the steps above rewrite.
+      - name: Fail if lint or tests changed any tracked file
+        run: |
+          if ! git diff --quiet; then
+            echo "::error::Running lint and tests changed tracked files (unformatted web console code?). Run 'make lint' locally and commit the result."
+            git --no-pager diff --stat
+            git --no-pager diff
+            exit 1
+          fi
+
+      # Proves the bundle the CLI ships at deploy time still builds.
+      - name: Build the web console bundle
+        run: make console-build

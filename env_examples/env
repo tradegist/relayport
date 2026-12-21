@@ -100,8 +100,9 @@ POLL_INTERVAL=600
 
 # ── Web console (optional) ─────────────────────────────────────────
 
-# Turns on the web console backend: notifiers are then managed through
-# the console API and stored in a config store, not read from env vars.
+# Turns on the web console (a web UI at https://<SITE_DOMAIN>/console/):
+# notifiers are then managed there and stored in a config store, not read
+# from env vars.
 # On the first boot with this on, the notifiers configured above (and any
 # relay-prefixed ones in .env.relays) are imported into the store ONCE.
 # After that the store wins: NOTIFIERS / TARGET_WEBHOOK_URL / WEBHOOK_*

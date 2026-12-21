@@ -1,4 +1,4 @@
-.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down local-up local-down logs stats ssh help
+.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down local-up local-down dev logs stats ssh help console-deps console-lint console-typecheck console-test console-build console-dev
 
 PROJECT = relayport
 PYTHON ?= .venv/bin/python3
@@ -8,16 +8,39 @@ JSON2TS_VERSION = 15.0.4
 TYPESCRIPT_VERSION = 5.6.3
 JSON2TS = npx --yes -p json-schema-to-typescript@$(JSON2TS_VERSION) json2ts
 TSC = npx --yes -p typescript@$(TYPESCRIPT_VERSION) tsc
+# Web console UI (React). Its npm scripts are wrapped by the console-* targets.
+CONSOLE_DIR = services/console
+# npm rewrites this file on every install, so it is newer than the lockfile
+# exactly when node_modules matches it.
+CONSOLE_DEPS = $(CONSOLE_DIR)/node_modules/.package-lock.json
 E2E_ENV = .env.test
 # SITE_DOMAIN / API_TOKEN / MD_API_TOKEN live in $(E2E_ENV) (see env_examples/env.test):
 # the base compose ${VAR:?...} guards are satisfied via --env-file, so no inline exports.
 E2E_COMPOSE = docker compose -f docker-compose.yml -f docker-compose.test.yml -p $(PROJECT)-test --env-file $(E2E_ENV)
 E2E_COMPOSE_DOWN = docker compose -f docker-compose.yml -f docker-compose.test.yml -p $(PROJECT)-test --env-file $(E2E_ENV)
-LOCAL_COMPOSE = docker compose -f docker-compose.yml -f docker-compose.local.yml
+# Local-only overrides, layered over .env (see env_examples/env.local). Optional.
+LOCAL_ENV = .env.local
+# When $(LOCAL_ENV) exists it is also passed as an --env-file (after .env, so it
+# wins), which is what makes Compose's own ${VAR} interpolation see it; the
+# env_file entry in docker-compose.local.yml puts it in the containers. The
+# test runs in the recipe's shell, not in $(wildcard): make caches directory
+# listings, and `make dev` may create the file during the same run.
+LOCAL_COMPOSE = docker compose -f docker-compose.yml -f docker-compose.local.yml $$(test -f $(LOCAL_ENV) && echo "--env-file .env --env-file $(LOCAL_ENV)")
 _RESOLVE_ENV = . ./.env 2>/dev/null; . ./.env.droplet 2>/dev/null; env="$${RELAY_ENV:-$${DEFAULT_CLI_ENV:-prod}}"; [ -n "$(ENV)" ] && env="$(ENV)";
 
 define auto_debug_replicas
-if [ -f .env ]; then . ./.env; if [ -n "$$(printf '%s' "$${DEBUG_WEBHOOK_PATH:-}" | tr -d '[:space:]')" ]; then export DEBUG_REPLICAS=$${DEBUG_REPLICAS:-1}; fi; fi
+for f in .env $(LOCAL_ENV); do if [ -f "$$f" ]; then . "./$$f"; fi; done; if [ -n "$$(printf '%s' "$${DEBUG_WEBHOOK_PATH:-}" | tr -d '[:space:]')" ]; then export DEBUG_REPLICAS=$${DEBUG_REPLICAS:-1}; fi
+endef
+
+# Prints the local stack's URLs. Expects $(auto_debug_replicas) to have run in
+# the same shell (it loads DEBUG_WEBHOOK_PATH).
+define local_urls
+echo ""; \
+echo "  Relays:      http://localhost:15001/health"; \
+echo "  Market data: http://localhost:15002/health  (token: dev-token)"; \
+if [ -n "$$(printf '%s' "$${DEBUG_WEBHOOK_PATH:-}" | tr -d '[:space:]')" ]; then \
+	echo "  Debug:       http://localhost:15003/debug/webhook/$$DEBUG_WEBHOOK_PATH"; \
+fi
 endef
 
 help: ## Show available commands
@@ -137,10 +160,10 @@ types: ## Regenerate TypeScript + Python types from Pydantic models
 	$(PYTHON) gen_python_types.py
 	$(PYTHON) -m ruff check types/python/relayport_types/ --fix --quiet
 
-test: ## Run unit tests
+test: console-test ## Run unit tests (Python + web console)
 	PYTHONPATH=.:services:services/relay_core:services/debug $(PYTHON) -m pytest -v
 
-typecheck: ## Run mypy strict type checking
+typecheck: console-typecheck ## Run mypy strict type checking (+ tsc on the types package and the web console)
 	MYPYPATH=services/relay_core:services $(PYTHON) -m mypy cli/
 	MYPYPATH=services $(PYTHON) -m mypy services/shared/
 	MYPYPATH=services $(PYTHON) -m mypy services/relay_core/
@@ -153,23 +176,65 @@ typecheck: ## Run mypy strict type checking
 	$(PYTHON) -m mypy types/python/relayport_types/
 	$(TSC) --noEmit -p types/typescript/
 
-lint: ## Run ruff linter (use FIX=1 to auto-fix)
+lint: console-lint ## Run ruff linter (use FIX=1 to auto-fix) + format (Prettier) and lint (ESLint) the web console
 	$(PYTHON) -m ruff check services/shared/ services/relay_core/ services/relays/ services/debug/ services/market_data/ cli/ schema_gen.py gen_python_types.py gen_ts_barrels.py types/python/relayport_types/ $(if $(FIX),--fix)
-	@if grep -rn '__all__' services/ types/ cli/ --include='*.py'; then echo "ERROR: __all__ is banned — use explicit re-exports"; exit 1; fi
+	@if grep -rn '__all__' services/ types/ cli/ --include='*.py' --exclude-dir=node_modules; then echo "ERROR: __all__ is banned — use explicit re-exports"; exit 1; fi
+
+$(CONSOLE_DEPS): $(CONSOLE_DIR)/package.json $(CONSOLE_DIR)/package-lock.json
+	@command -v npm >/dev/null 2>&1 || { echo "ERROR: npm not found — the web console needs Node.js 20.19+ or 22.12+ (https://nodejs.org)"; exit 1; }
+	cd $(CONSOLE_DIR) && npm ci
+	@touch $@
+
+console-deps: $(CONSOLE_DEPS) ## Install the web console's npm dependencies (only when the lockfile changed)
+
+console-lint: $(CONSOLE_DEPS) ## Format (Prettier, rewrites files) then lint (ESLint) the web console
+	cd $(CONSOLE_DIR) && npm run --silent lint
+
+console-typecheck: $(CONSOLE_DEPS) ## Type-check the web console (tsc)
+	cd $(CONSOLE_DIR) && npm run --silent typecheck
+
+console-test: $(CONSOLE_DEPS) ## Run the web console's unit tests (Vitest)
+	cd $(CONSOLE_DIR) && npm run --silent test
+
+console-build: $(CONSOLE_DEPS) ## Build the web console bundle into services/console/dist/
+	cd $(CONSOLE_DIR) && npm run --silent build
+
+console-dev: $(CONSOLE_DEPS) ## Run the web console dev server on :5173 (API=http://localhost:15011 to pick the backend)
+	cd $(CONSOLE_DIR) && $(if $(API),CONSOLE_API_TARGET=$(API)) npm run dev
 
 local-up: ## Start full stack locally (no TLS, direct port access)
-	@$(auto_debug_replicas) && $(LOCAL_COMPOSE) up -d --build
-	@echo ""
-	@echo "  Relays:      http://localhost:15001/health"
-	@echo "  Market data: http://localhost:15002/health  (token: dev-token)"
-	@if [ -f .env ]; then . ./.env; fi; \
-	if [ -n "$$(printf '%s' "$$DEBUG_WEBHOOK_PATH" | tr -d '[:space:]')" ]; then \
-		echo "  Debug:       http://localhost:15003/debug/webhook/$$DEBUG_WEBHOOK_PATH"; \
-	fi
-	@echo ""
+	@$(auto_debug_replicas); $(LOCAL_COMPOSE) up -d --build && { $(local_urls); echo ""; }
 
 local-down: ## Stop local stack
 	$(LOCAL_COMPOSE) down
+
+$(LOCAL_ENV):
+	@cp env_examples/env.local $@
+	@echo "  Created $@ from env_examples/env.local — console on, no relay connected, webhooks to the local debug inbox"
+
+# One foreground session: the local stack, `docker compose watch` restarting a
+# service when its source changes, and the console's Vite dev server. Ctrl-C
+# ends all three; the stack is left running only if it was up before. The dev
+# server runs in a subshell so the cleanup's compose calls run from the repo root.
+dev: $(LOCAL_ENV) $(CONSOLE_DEPS) ## Local dev: stack + backend restart on change + console UI with hot reload (Ctrl-C stops it)
+	@test -f .env || { echo "ERROR: .env not found — run 'make setup' first"; exit 1; }
+	@$(auto_debug_replicas); \
+	was_up=$$($(LOCAL_COMPOSE) ps -q relays 2>/dev/null); \
+	$(LOCAL_COMPOSE) up -d --build || exit 1; \
+	$(local_urls); \
+	echo "  Console:     http://localhost:5173/console/  (password: CONSOLE_PASSWORD in $(LOCAL_ENV))"; \
+	echo ""; \
+	$(LOCAL_COMPOSE) watch --no-up & watch_pid=$$!; \
+	cleanup() { \
+		kill $$watch_pid 2>/dev/null; wait $$watch_pid 2>/dev/null; \
+		if [ -n "$$was_up" ]; then \
+			echo "  Local stack left running (it was up before make dev) — make local-down stops it"; \
+		else \
+			$(LOCAL_COMPOSE) down; \
+		fi; \
+	}; \
+	trap cleanup EXIT; trap 'exit 0' INT TERM; \
+	(cd $(CONSOLE_DIR) && npm run dev)
 
 e2e-up: ## Start E2E test stack (relays + debug)
 	@test -f $(E2E_ENV) || { echo "ERROR: $(E2E_ENV) not found — cp env_examples/env.test .env.test and set real paper-account values"; exit 1; }

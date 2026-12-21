@@ -14,6 +14,7 @@ For the new-routed-service checklist, see the `add-caddy-route` skill in `.claud
 .env         ─┐
 .env.relays  ─┤── env_file: in docker-compose.yml ──▶ relays container
               │
+.env.local   ─── env_file: in docker-compose.local.yml + --env-file (Makefile's LOCAL_COMPOSE) ──▶ local stack only (never pushed)
 .env.droplet ─── CLI only (never pushed to container)
 .env.test    ─── env_file: !override in docker-compose.test.yml ──▶ test containers
 ```
@@ -29,9 +30,14 @@ infra/caddy/
     relayport.caddy      # /relays/* → relays:8000
     debug.caddy          # /debug/webhook/* → debug:9000
     market_data.caddy    # /v1/market-data/* → market_data:8001
+    console.caddy        # /console/api/* → relays:8000, /console/* → console:80
 ```
 
 The Caddyfile composes routing from snippet files via `import` directives. Each project writes one snippet. Routes must be prefixed to avoid collisions.
+
+- **Two upstreams under one prefix rely on Caddy's ordering, not on file order.** `console.caddy` routes `/console/api/*` to `relays` and `/console/*` to the `console` container. Caddy sorts `handle` blocks by path specificity (longest first), so the API route wins wherever the snippet is imported. Keep both as `handle <path>` blocks with a path matcher: a named matcher or a `route` block opts out of that sorting.
+- **A directive outside a `handle` block is not checked by `_validate_site_snippet_routes`** (it only reads `handle` paths). `console.caddy` has one — `redir /console /console/` — and it must stay scoped to the project's own prefix.
+- **Verify a snippet change with a real Caddy**: the E2E stack has none. Mount `infra/caddy/Caddyfile` and `sites/` into `caddy:2-alpine` with `SITE_DOMAIN=http://localhost:<port>` and read the route order from `caddy adapt --config /etc/caddy/Caddyfile`.
 
 ## Shared mode deploys
 

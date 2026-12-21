@@ -4,7 +4,7 @@ Descriptive overview of how the system fits together. **Enforceable rules** live
 
 ## System overview
 
-Four Docker containers in a single Compose stack on a DigitalOcean droplet (debug is optional):
+Up to five Docker containers in a single Compose stack on a DigitalOcean droplet (debug and console are optional):
 
 | Service | Role |
 | --- | --- |
@@ -12,6 +12,7 @@ Four Docker containers in a single Compose stack on a DigitalOcean droplet (debu
 | `relays` | Multi-relay service: loads broker adapters via the registry, runs pollers + listeners + HTTP API. Disabled when `RELAYS` is empty (API server still runs for health checks) |
 | `market_data` | Market data lookup service: REST API for dividend info via Yahoo Finance. Port 8001. Protected by its own `MD_API_TOKEN` |
 | `debug` | Debug webhook inbox — captures webhook payloads for inspection. Disabled by default (`DEBUG_REPLICAS=0`), enabled when `DEBUG_WEBHOOK_PATH` is set |
+| `console` | Web console UI — a pre-built static bundle behind a file server. Behind the `console` Compose profile, which the CLI activates when `WEB_CONSOLE_ENABLED` is on. Its API is served by `relays` |
 
 ## Relay registry pattern
 
@@ -31,9 +32,10 @@ To add a new broker adapter, see the [`add-relay-adapter`](../.claude/skills/add
 env_examples/              # Env var templates (make setup copies to .<name>)
   env                      # → .env (app config)
   env.droplet              # → .env.droplet (CLI-only deployment config)
+  env.local                # → .env.local (local-only overrides, never pushed)
   env.relays               # → .env.relays (relay-prefixed vars)
   env.test                 # → .env.test (E2E test config)
-docker-compose.yml             # All services (caddy, relays, debug, market_data)
+docker-compose.yml             # All services (caddy, relays, debug, market_data, console)
 docker-compose.shared.yml      # Shared-mode overlay (disables Caddy)
 docker-compose.shared-network.yml # Marks SHARED_NETWORK as external
 docker-compose.local.yml   # Local dev override (direct port access, no TLS)
@@ -87,6 +89,10 @@ services/                  # Business-logic services
     time_format.py         # normalize_timestamp() — ISO-8601 → canonical UTC
   debug/                   # Debug webhook inbox service
     debug_app.py
+  console/                 # Web console UI (React + Mantine, built with Vite)
+    src/                   # api/ (client, queries, generated types) · auth/ · shell/ · components/ (shared UI) · notifiers/ · test/
+    Dockerfile Caddyfile   # Image: caddy + the pre-built dist/ (no Node build on the droplet)
+    dist/                  # Built bundle — gitignored; built and shipped by the CLI
   market_data/             # Market data HTTP service (Yahoo Finance dividends)
     main.py errors.py utils.py
     adapters/              # MarketDataAdapter registry (singleton caching)
@@ -100,6 +106,7 @@ infra/
     relayport.caddy        # /relays/* → relays:8000
     debug.caddy            # /debug/webhook/* → debug:9000
     market_data.caddy      # /v1/market-data/* → market_data:8001
+    console.caddy          # /console/api/* → relays:8000, /console/* → console:80
 types/
   typescript/              # @tradegist/relayport-types (BrokerRelay + RelayApi + MarketDataApi + ConsoleApi)
   python/                  # relayport-types PyPI package
@@ -139,7 +146,7 @@ Each adapter is a small package that wires broker-specific logic into the generi
 - Adding a new backend: create `services/relay_core/notifier/<name>.py` with a class extending `BaseNotifier`, add to `REGISTRY`. Its `from_env()` must validate all required env vars and raise `SystemExit` on misconfiguration.
 - Webhook requests carry `X-Signature-256` (HMAC-SHA256 of the body) and `X-Delivery-Id` (content-derived dedup key, auto-computed on `WebhookPayloadTrades`). Delivery is at-least-once — see "Delivery semantics" in the README.
 
-## Web console backend
+## Web console
 
 Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and phases: [console-plan.md](console-plan.md).
 
@@ -148,7 +155,10 @@ Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and ph
 - **Live reload** — a change made through the API is written to the store, then each relay's `notifiers` list is replaced with a newly built one. The engines read that list per dispatch, so the next delivery uses it. No restart.
 - **API** — `/console/api/*` in the `relays` process (it is the only process that can swap notifier instances and run a real test delivery). Session-cookie auth with a `CONSOLE_PASSWORD` login, a required custom header on state-changing requests, and a per-client login throttle.
 - **Contract** — `services/relay_core/console/models.py`, exported to TypeScript as the `ConsoleApi` namespace. Secrets are write-only: responses carry only a set/unset status and a short hint.
-- **Not yet routed** — there is no Caddy snippet for `/console` until the UI ships, so the API is reachable on the container port only.
+- **UI** — `services/console/`: a React single-page app (Mantine, TanStack Query, React Router) served under `/console/`. It imports its API types from the generated `ConsoleApi` namespace, so a backend contract change it does not follow fails the typecheck. Every form is a drawer with its own route (`/console/notifiers/<id>`).
+- **Routing** — `infra/caddy/sites/console.caddy` sends `/console/api/*` to `relays:8000` and the rest of `/console/*` to the `console` container. Caddy orders `handle` blocks by path specificity, so the API route wins regardless of file order.
+- **Build and delivery** — the droplet never runs Node. On `make sync LOCAL_FILES=1` / `make deploy` the CLI builds the bundle locally as its last pre-deploy check (`npm ci` + `npm run build`, in an environment stripped of the `.env` secrets) and ships `services/console/dist/` with a second rsync; the `console` image copies it in. See [cli/CLAUDE.md](../cli/CLAUDE.md).
+- **On/off** — the `console` service sits behind a Compose profile. `cli/__init__.py::_compose_profiles` returns it when `WEB_CONSOLE_ENABLED` is on, so with the flag off the container is neither built nor started (which is also why the E2E and local stacks do not need a bundle).
 
 ## Dedup package
 
@@ -174,6 +184,7 @@ Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and ph
 .env         ─┐
 .env.relays  ─┤── env_file: in docker-compose.yml ──▶ relays container
               │
+.env.local   ─── env_file: in docker-compose.local.yml + --env-file (Makefile's LOCAL_COMPOSE) ──▶ local stack only (never pushed)
 .env.droplet ─── CLI only (never pushed to container)
 .env.test    ─── env_file: !override in docker-compose.test.yml ──▶ test containers
 ```
@@ -202,6 +213,8 @@ See [cli/CLAUDE.md](../cli/CLAUDE.md) for the full deploy/sync rules and rsync i
 - `.venv` is the project's virtual environment (`make setup` creates it from Homebrew Python).
 - `relayport.pth` adds `services/debug/`, `services/`, `services/relay_core/` to `sys.path`.
 - `docker-compose.local.yml` adds `:ro` bind mounts so local source shadows the image's COPY'd files — code changes are visible on container restart, no rebuild.
+- `make dev` is the dev session: the local stack, `docker compose watch` restarting a service when its source changes (`develop.watch` in `docker-compose.local.yml`), and the web console's Vite dev server.
+- `.env.local` (optional, gitignored, never pushed) is layered over `.env` / `.env.relays` in the local stack only — the place for local-only settings such as turning the web console on.
 - `DEFAULT_CLI_ENV` in `.env.droplet` selects local vs prod for `make sync` and `make logs`.
 
 ## Auto-loaded vs on-demand instructions (this repo's setup)

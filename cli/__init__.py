@@ -6,6 +6,8 @@ project-specific commands (poll, test_webhook).
 
 import json
 import os
+import shutil
+import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -21,6 +23,25 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 PROJECT_NAME = "relayport"
 REMOTE_DIR = f"/opt/{PROJECT_NAME}"
 
+# Web console UI (services/console): its source, and the gitignored bundle
+# the CLI builds from it and ships. The droplet never runs Node.
+CONSOLE_DIR = "services/console"
+CONSOLE_BUNDLE_DIR = f"{CONSOLE_DIR}/dist"
+# Compose profile of the `console` service in docker-compose.yml.
+CONSOLE_PROFILE = "console"
+
+# The only env vars the bundle build may see. The CLI's own environment
+# holds everything from .env (API tokens, webhook secrets, broker
+# credentials); none of it belongs in a process that runs third-party build
+# tooling, and Vite would embed any VITE_* variable into the public bundle.
+_BUILD_ENV_KEEP = (
+    "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "no_proxy",
+    "NODE_EXTRA_CA_CERTS",
+)
+_BUILD_ENV_KEEP_PREFIXES = ("npm_config_", "NPM_CONFIG_")
+
 
 # ── Project-specific helpers ─────────────────────────────────────────
 
@@ -34,6 +55,46 @@ def _compose_env():
         env_vars["DEBUG_REPLICAS"] = "1"
 
     return env_vars
+
+
+def _compose_profiles() -> str:
+    """COMPOSE_PROFILES for the droplet: the console UI runs only when it is on."""
+    try:
+        return CONSOLE_PROFILE if is_web_console_enabled() else ""
+    except SystemExit as exc:
+        die(f"{exc} — check .env")
+
+
+def _build_env() -> dict[str, str]:
+    return {
+        key: value
+        for key, value in os.environ.items()
+        if key in _BUILD_ENV_KEEP or key.startswith(_BUILD_ENV_KEEP_PREFIXES)
+    }
+
+
+def _build_console_bundle() -> None:
+    """Build the web console bundle into ``CONSOLE_BUNDLE_DIR``.
+
+    Runs on every file-syncing deploy, whether or not the console is enabled:
+    the bundle is then always on the droplet, so turning
+    ``WEB_CONSOLE_ENABLED`` on later needs only ``make sync``.
+
+    ``npm ci`` installs exactly what ``package-lock.json`` pins, so the bundle
+    does not depend on whatever ``node_modules`` held before.
+    """
+    if not shutil.which("npm"):
+        die("npm is required to build the web console bundle "
+            "(install Node.js 20.19+ or 22.12+ — https://nodejs.org)")
+    console_dir = PROJECT_DIR / CONSOLE_DIR
+    build_env = _build_env()
+    for step in (["npm", "ci"], ["npm", "run", "build"]):
+        result = subprocess.run(step, cwd=console_dir, env=build_env)
+        if result.returncode != 0:
+            die(f"Web console build failed: `{' '.join(step)}` in {CONSOLE_DIR}/ "
+                f"exited with status {result.returncode} (output above)")
+    if not (PROJECT_DIR / CONSOLE_BUNDLE_DIR / "index.html").is_file():
+        die(f"Web console build produced no {CONSOLE_BUNDLE_DIR}/index.html")
 
 
 def _droplet_size():
@@ -157,11 +218,15 @@ _CONFIG = CoreConfig(
         "relays": "relays",
         "market_data": "market_data",
         "debug": "debug",
+        "console": "console",
     },
+    compose_profiles_fn=_compose_profiles,
     compose_env_fn=_compose_env,
     size_selector_fn=_droplet_size,
-    route_prefixes=["/relays", "/debug", "/v1/market-data"],
+    route_prefixes=["/relays", "/debug", "/v1/market-data", "/console"],
     pre_sync_hook=_pre_sync_hook,
+    build_artifacts_fn=_build_console_bundle,
+    artifact_dirs=[CONSOLE_BUNDLE_DIR],
     # Env vars stripped from the subprocess env when `_run_checks` runs
     # typecheck/lint/test/e2e. Currently scoped to the Resend / alert-email
     # credentials that triggered the original incident — a test that hits

@@ -38,6 +38,31 @@ updates:
     labels:
       - "dependencies"
 
+  - package-ecosystem: "docker"
+    directory: "/services/console"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    commit-message:
+      prefix: "deps"
+    labels:
+      - "dependencies"
+
+  # Web console (React). Grouped so a week of npm updates is one PR.
+  - package-ecosystem: "npm"
+    directory: "/services/console"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      console:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "deps"
+    labels:
+      - "dependencies"
+
   # Python deps. One entry per directory containing a requirements*.txt or
   # pyproject.toml with a [project] table — Dependabot scans the configured
   # directory only, so each manifest location needs its own entry.

@@ -24,6 +24,7 @@ Four namespaces:
 - **`types/typescript/relay_api/`** → exported as `RelayApi`. Notifier payload contracts + relay API types (`WebhookPayloadTrades`, `WebhookPayload`, `RunPollResponse`, `HealthResponse`).
 - **`types/typescript/market_data_api/`** → exported as `MarketDataApi`. Market data API types (`DividendsUpcomingItem`, `DividendsUpcomingQuery`, `DividendsUpcomingResponse`).
 - **`types/typescript/console_api/`** → exported as `ConsoleApi`. Web console API types (`NotifierView`, `NotifierCreate`, `NotifierPatch`, `SessionResponse`, …). **TypeScript only** — this is the UI's contract with `relay_core.console`, not part of the public webhook / relay API, so `gen_python_types.py` does not copy it into the Python package.
+- **The web console UI consumes `ConsoleApi` directly.** `services/console/` imports these types through a `tsconfig` path (`@relayport/types` → `types/typescript/index.d.ts`), type-only. After changing `services/relay_core/console/models.py`, run `make types` **and** `make typecheck`: the second fails where the UI no longer matches the contract. `RelayName` is exported once, by the `shared` namespace (`BrokerRelay.RelayName`), not by `ConsoleApi` — the barrel generator gives a shared name to the first module that declares it.
 
 The barrel `types/typescript/index.d.ts` ties them together (**hand-maintained**):
 

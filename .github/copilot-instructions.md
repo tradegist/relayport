@@ -11,7 +11,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - **No unused imports.** After any edit, verify every `import` is used. Remove what isn't.
 - **No `__all__`.** All imports are explicit (`from module import X`); star-imports are never used.
 - **No `assert` for runtime guards.** `assert` is stripped under `python -O`. Use `if … raise RuntimeError(...)` (or `die()`) for invariants that must hold at runtime.
-- **Run `make lint` after every code change.** Ruff enforces unused imports, import ordering, unused variables, bugbear pitfalls, modern idioms. `make lint FIX=1` auto-fixes safe issues.
+- **Run `make lint` after every code change.** Ruff enforces unused imports, import ordering, unused variables, bugbear pitfalls, modern idioms. `make lint FIX=1` auto-fixes safe issues. It also formats the web console (`services/console/`) with Prettier — it rewrites files there — and CI fails if lint or tests leave any `git diff`.
 - **Centralise env var reads into typed getter functions.** Each env var is read in exactly one place — a getter in the module that owns it. Getters apply `.strip()` and type conversion. Never call `os.environ.get()` inline outside a getter.
 - **Getters must validate and fail fast.** Every getter must validate and `raise SystemExit("<descriptive message>")` on bad input. Wrap `int()`/`float()` in `try/except ValueError`. Check emptiness on required strings. Callers should never have to validate a getter's return value.
 - **Prefer pure functions over side-effect functions.** Never write `apply_*()` / `set_*()` that silently mutates `os.environ`, globals, or module-level caches. Compute and return; let the caller decide. If unavoidable, add an inline comment at every call site: `# Mutates X to enable Y`.
@@ -27,7 +27,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - **No email addresses or personal info.** Use `UXXXXXXX` for IBKR account examples.
 - **No developer-machine paths.** Never `/Users/john/…` or `C:\Users\john\…` in committed files. Reference sibling projects by name only.
 - **No logging of secrets or sensitive operational data.** Never `log.info()` tokens, passwords, keys, account IDs, account aliases, IPs, domains, or email addresses (mask them — see `alerter._mask_email`). Never log full model dumps at `info` — use `log.debug` with field exclusion: `log.debug("Trade: %s", trade.model_dump_json(exclude={"accountId", "acctAlias"}))`. Prefer counts, symbols, statuses.
-- **`.env`, `.env.droplet`, `.env.relays`, `*.tfvars`, `.env.test` are gitignored.** Never commit them.
+- **`.env`, `.env.droplet`, `.env.relays`, `.env.local`, `*.tfvars`, `.env.test` are gitignored.** Never commit them.
 - **Raw Flex XML dumps must never be committed.** Sanitize via `make ibkr-flex-refresh` (or `services/relays/ibkr/fixtures/sanitize.py`). Intermediate `services/relays/ibkr/fixtures/raw.xml` is gitignored. Only `activity_flex_sample.xml` and `trade_confirm_sample.xml` are committed.
 - **Terraform state is gitignored** — `terraform.tfstate` contains SSH keys and IPs.
 - **Auth middleware must reject empty tokens.** `hmac.compare_digest("", "")` returns `True`, so empty `API_TOKEN` / `MD_API_TOKEN` silently disables auth. Check `if not _TOKEN: return HTTP 500` **before** `compare_digest`. `API_TOKEN` is in `required_env` for deploy/sync.
@@ -35,7 +35,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 ## Type Safety (MANDATORY)
 
 - **Python >= 3.11.** Uses `X | None` natively (no `from __future__ import annotations`). Docker uses `python:3.11-slim`.
-- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass.
+- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. All three also cover the web console UI in `services/console/` (tsc, Vitest, ESLint), which needs Node.js and installs its npm dependencies on first use.
 - **Run E2E tests after modifying any E2E test OR infrastructure file** (`docker-compose*.yml`, `Dockerfile`, `Caddyfile`, anything under `infra/`). Workflow: `make e2e-up` → `make e2e-run` → fix → repeat → `make e2e-down` only after pass.
 - **Every Python file must be covered by `make typecheck`.** New module → add to the mypy invocation in Makefile. Files inside an existing whole-directory target (`cli/`, `services/relay_core/`) are covered automatically.
 - **Register new modules in `pyproject.toml`** (`testpaths`, `tool.ruff.src`, `known-first-party`, Makefile `lint:`/`typecheck:`). Exception: `cli/` is already whole-directory.
@@ -122,6 +122,18 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - Python: `logging` module, f-strings, `aiohttp` for async HTTP, `httpx` for sync HTTP in the poller engine.
 - CLI: stdlib only. No third-party deps. Lazy dispatch via `importlib.import_module`.
 - Terraform: secrets marked `sensitive = true` in `variables.tf`.
+
+### Naming (MANDATORY)
+
+Applies to every language in the repo — Python, TypeScript, Makefile, config. A name must tell a reader what the thing **is** or what it **does**, without opening its definition.
+
+- **Name the thing, not a metaphor for it.** Say it in the plain words you would use to explain it. The console once called "the relays that have no enabled notifier" a `DeliveryGap`: nobody could tell what was missing. It is now `RelaysWithoutNotifier`.
+- **Do not reuse a word that already means something else in the codebase or its libraries.** "gap" is a Mantine spacing prop, "route" means Caddy and React Router routes, "relay", "notifier", "fill" and "trade" are domain terms with one meaning each. Check before coining a term.
+- **A name must not promise something the code does not return.** `getRelayNotifiers()` reads as "the notifiers of a relay"; a function that returns the relays lacking one is `findRelaysWithoutNotifier()`.
+- **Functions start with a verb that says what they do** (`find…`, `describe…`, `build…`, `validate…`, `to…Payload`); booleans read as a statement (`isEnabled`, `hasSecret`); types and classes are nouns for what they hold.
+- **Use one word family for one concept, everywhere**: file, type, function, variable, prop, test titles, comments and docs. `relaysWithoutNotifier.ts` holds `RelaysWithoutNotifier`, `findRelaysWithoutNotifier()` and `relaysLeftWithoutNotifier()`. Renaming a concept means renaming all of them in the same change.
+- **Prefer a longer clear name to a short vague one.** Leave a qualifier out only when it would make the name unwieldy, and then state it in the doc comment (`RelaysWithoutNotifier` means without an *enabled* notifier).
+- **No abbreviations beyond the domain's own** (`fx`, `id`, `url`, `ws` are fine; `cfg2`, `tmpRes`, `mgr` are not). Single letters only as loop indices or in one-line lambdas.
 
 ## Sibling Project: ibkr_bridge
 

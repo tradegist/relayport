@@ -9,12 +9,13 @@ Stdlib-only Python CLI for deploying and operating the relay stack. Invoked via 
 
 ## Environment Files
 
-Configuration is split into four env files to separate concerns:
+Configuration is split into five env files to separate concerns:
 
 - **`.env`** — App-level config: `SITE_DOMAIN`, `API_TOKEN`, `NOTIFIERS`, `RELAYS`, `POLL_INTERVAL`, listener settings, web console (`WEB_CONSOLE_ENABLED`, `CONSOLE_PASSWORD`). Injected into the `relays` container via `env_file:` in `docker-compose.yml`. Pushed to the droplet by `make sync` / `make deploy`.
 - **`.env.relays`** — Relay-prefixed env vars: `IBKR_FLEX_TOKEN`, `IBKR_FLEX_QUERY_ID`, relay-specific overrides (`IBKR_NOTIFIERS`, `IBKR_TARGET_WEBHOOK_URL`). Injected via `env_file:` (`required: false`).
 - **`.env.droplet`** — Developer-machine-only vars (never pushed): `DEPLOY_MODE`, `DO_API_TOKEN`, `DROPLET_IP`, `SSH_KEY`, `DROPLET_SIZE`, `DEFAULT_CLI_ENV`. Only read by `cli/` and the Makefile.
 - **`.env.test`** — E2E test config. Used only in `docker-compose.test.yml` via `env_file: !override`.
+- **`.env.local`** — Optional local-only overrides. Read only by the local stack, layered over `.env` and `.env.relays` (a variable set there wins). Never pushed. See "Local Development" below.
 
 Templates live in `env_examples/`. `make setup` copies them to `.<name>` if missing.
 
@@ -25,6 +26,9 @@ Templates live in `env_examples/`. `make setup` copies them to `.<name>` if miss
 - **`make setup`** creates `.venv` (if missing), installs all deps (`requirements-dev.txt` + `services/relay_core/requirements.txt`), writes a `.pth` file (`relayport.pth` adds `services/debug/`, `services/`, `services/relay_core/` to `sys.path`), and copies `env_examples/*` → `.<name>`. Auto-heals a broken `.venv` after a Python upgrade by detecting a missing `pip` import and rebuilding.
 - **`.venv/` is gitignored.**
 - **`docker-compose.local.yml`** adds bind mounts that shadow the `COPY`'d files in the image with your local source tree (`:ro`). Code changes are visible on container restart — no rebuild needed.
+- **`make dev` is the local dev session**: the local stack, `docker compose watch` (the `develop.watch` rules in `docker-compose.local.yml`, `action: restart`) restarting a service when its source changes, and the web console's Vite dev server — one foreground command, Ctrl-C stops all three and takes the stack down unless it was already up. Watch rules ignore `test_*.py`, `tests/` and `__pycache__/`; add a `develop.watch` entry when a service gains a new bind-mounted source directory.
+- **`.env.local` reaches the local stack two ways, and both are needed.** The `env_file` entry in `docker-compose.local.yml` (`required: false`, listed after `.env` / `.env.relays`, so it wins) puts it in the containers; `LOCAL_COMPOSE` in the Makefile also passes `--env-file .env --env-file .env.local` when the file exists, so Compose's own `${VAR}` interpolation (`LOG_LEVEL`, `POLL_INTERVAL`, `DEBUG_WEBHOOK_PATH`, …) sees it — values in a service's `environment:` block beat `env_file`, so without the second path those variables could not be overridden. `auto_debug_replicas` reads it too. It must never be used for a droplet command, and `API_TOKEN` must not be overridden there (the CLI's local commands read `.env`).
+- **The template (`env_examples/env.local`) must leave a fresh local stack with no outside effect.** The local stack runs the real `.env` / `.env.relays`, so the template overrides everything in them that reaches the outside world: `RELAYS=` (empty — no relay loaded, so no broker is polled and no listener connects; the API and console still run), `DEBUG_WEBHOOK_PATH` (every webhook goes to the local debug inbox) and an empty `RESEND_API_KEY` (no alert emails). A developer connects relays or real targets by deleting the line, on purpose. When a new env var adds an outside effect at startup, add its neutral override to the template in the same change.
 - **`make sync` respects `DEFAULT_CLI_ENV`.** `local` → restart local compose stack. `prod` (default) → full CLI sync to the droplet. Override per-command with `ENV=local` or `ENV=prod`.
 - **`make logs` also respects `DEFAULT_CLI_ENV`.** `make logs S=debug` streams local container logs when local, droplet logs when prod.
 
@@ -68,7 +72,19 @@ Controlled by `DEPLOY_MODE` in `.env.droplet` (required, validated before any de
 - **Invariant: the project directory (`/opt/relayport/`) contains only source files.** No service or container may write into the project directory. All runtime-generated data (databases, caches, logs, certificates) MUST use Docker named volumes (`dedup-data:/data/dedup`, `relay-meta:/data/meta`, `relay-logs:/data/logs`, `relay-config:/data/config`, `caddy-data:/data`). Docker volumes live under `/var/lib/docker/volumes/`, safe from rsync `--delete`. A path inside the container that is not on a volume is wiped on every deploy (containers are recreated) — the fill audit log lost its history that way until `relay-logs` was added.
 - **When adding new runtime data**, create a Docker named volume in `docker-compose.yml` and mount it. Never write to a path inside `/opt/relayport/`.
 - **`.deployed-sha`** is the only server-side file inside the project directory. Written by `cli/sync.py` after each `--local-files` sync; excluded from rsync `--delete`. Records the deployed commit SHA.
-- **rsync exclusions:** `.git/`, `.env`, `.env.relays`, `.env.droplet`, `.env.test`, `.deployed-sha`, and everything in `.gitignore` (via `--filter ':- .gitignore'`).
+- **Built artifacts are the one other non-source content there** — today the web console bundle, `services/console/dist/`. It is gitignored, so the main rsync does not send it; `_sync_local_files` sends each directory in `CoreConfig.artifact_dirs` with a second rsync. See "Web console bundle" below.
+- **rsync exclusions:** `.git/`, `.env`, `.env.relays`, `.env.droplet`, `.env.test`, `.deployed-sha`, and everything in `.gitignore` (via `--filter ':- .gitignore'`) — which is what keeps `.env.local` off the droplet.
+
+## Web console bundle (MANDATORY)
+
+- **The droplet never runs Node.** No `npm`, no `node_modules`, no build stage in `services/console/Dockerfile`. The bundle is built on the developer machine and only `services/console/dist/` is shipped.
+- **Two `CoreConfig` fields** (generic, in `cli/core/`): `build_artifacts_fn` builds, `artifact_dirs` lists what to ship. `_run_checks` calls the build as its **last** step — after typecheck, lint and tests, before anything is transferred or provisioned (a standalone `make deploy` runs Terraform between the checks and the rsync, so a build inside `_sync_local_files` could fail with the droplet half-provisioned). `_sync_local_files` verifies every listed directory exists **before** the first transfer, then ships each after the main rsync.
+- **Ship the bundle on every file-syncing deploy — never "only when it changed" and never only when the console is on.** The main rsync's `--delete` removes the previous `dist/` on the droplet under macOS's `openrsync` (the `.gitignore` filter rules are not applied on the receiving side; `.deployed-sha` survives because it has its own `--exclude`). Skipping the second rsync would leave the droplet without a bundle.
+- **`_build_console_bundle`** (`cli/__init__.py`) runs `npm ci` then `npm run build` in `services/console/`. `npm ci` installs exactly what `package-lock.json` pins. Both run with `_build_env()` — only `PATH`, `HOME`, locale, proxy and npm settings. **Never pass the CLI's `os.environ` to the build**: after `load_env()` it holds every secret in `.env`, and Vite embeds any `VITE_*` variable in the public bundle.
+- **The `console` service is behind a Compose profile**, activated by `_compose_profiles()` when `WEB_CONSOLE_ENABLED` is on. Use a profile, not `deploy.replicas`, for a service whose image needs a pre-built artifact: Compose builds a scale-zero service on `up --build`, which fails without a bundle (the E2E and local stacks have none); a service behind an inactive profile is not built at all.
+- **Turning the flag off does not remove the container.** `docker compose up` leaves a container whose profile is no longer active. The API stops (the relay no longer registers it); the static UI keeps being served until `docker compose rm -sf console` on the droplet.
+- Plain `make sync` neither builds nor ships the bundle. If the `console` image is missing (flag just turned on), Compose builds it from the `dist/` left by the last file-syncing deploy.
+- **`make lint`, `make typecheck` and `make test` include the console** (`console-lint`, `console-typecheck`, `console-test`), so `_run_checks` covers the UI. Those targets install `node_modules` on first use and need `npm` on PATH.
 
 ## Post-Deploy Sanity Check
 
@@ -77,6 +93,11 @@ Controlled by `DEPLOY_MODE` in `.env.droplet` (required, validated before any de
 - **Opt-out:** `SKIP_POST_DEPLOY_CHECK=1` env var, `--skip-post-check` CLI flag, or `make sync SKIP_POST_CHECK=1` / `make deploy SKIP_POST_CHECK=1`.
 - Plain `make sync` (without `LOCAL_FILES=1`) does not trigger the check — only file-syncing deploys do.
 - **Run on demand:** `make sanity-check-deployment` (or `python3 -m cli sanity-check-deployment`) runs the same check without a sync/deploy. Useful for ad-hoc "is the droplet OK right now?" probes. **Ignores `SKIP_POST_DEPLOY_CHECK` and `--skip-post-check`** — the operator explicitly invoked the command, so both opt-outs are bypassed; only `claude not on PATH` will skip.
+
+## Tests
+
+- **Unit tests follow the `services/` conventions** ([services/CLAUDE.md](../services/CLAUDE.md), "Test File Convention"): colocated with the code (`core/sync.py` → `core/test_sync.py`; the package's own `__init__.py` → `test_cli.py`), `unittest.mock` scoped to the test. `cli` is in pytest's `testpaths`, so `make test` runs them.
+- **`test_webhook.py` is the `test-webhook` command, not a test.** `cli/conftest.py` keeps pytest from importing it (`collect_ignore`). Do not name a new command module `test_*.py`: pytest would import it as a test module.
 
 ## Build & Deploy commands
 
@@ -94,7 +115,10 @@ make watermark-reset    # Reset timestamp watermark [RELAY=ibkr or empty] [ENV=l
 make ibkr-flex-dump     # Dump live IBKR Flex XML to services/relays/ibkr/fixtures/raw.xml
 make ibkr-flex-refresh  # Fetch live Flex, sanitize, write fixture
 make e2e       # Run E2E tests (starts/stops stack)
-make lint      # Run ruff linter (FIX=1 to auto-fix)
+make lint      # Run ruff linter (FIX=1 to auto-fix) + Prettier (rewrites files) and ESLint on the web console
+make dev            # Local dev session: stack + backend restart on change + console UI
+make console-dev    # Web console dev server alone on :5173 [API=http://localhost:15011]
+make console-build  # Build the web console bundle into services/console/dist/
 ```
 
 Direct CLI:
@@ -113,3 +137,4 @@ python3 -m cli watermark-reset --relay ibkr
 - **`DEBUG_WEBHOOK_PATH`** enables the `debug` container. When set in `.env`, the compose default `${DEBUG_REPLICAS:-0}` is overridden to `1` by the CLI's `_compose_env()`.
 - **`.dockerignore` uses an allowlist** (`*` then `!services/<module>/**` for each module). New source files within an existing module require **no** `.dockerignore` changes.
 - **When adding a new standalone module** (`services/foo/`), add `!services/foo/**` plus test/pycache exclusions to `.dockerignore`, and add the corresponding `COPY` to the Dockerfile. Without this the build context excludes the module.
+- **`services/console/` is allowlisted narrowly**: only `Caddyfile` and `dist/**`. Its source and `node_modules` must stay out of the build context.

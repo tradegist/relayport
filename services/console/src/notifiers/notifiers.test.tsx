@@ -1,0 +1,461 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+
+import { installFakeApi, makeNotifier } from "../test/fakeApi";
+import { renderConsole } from "../test/render";
+
+const prod = makeNotifier();
+const backup = makeNotifier({
+  id: "n2",
+  name: "Backup hook",
+  settings: { url: "https://backup.example.com/hook", headerName: null },
+});
+
+describe("notifier list", () => {
+  it("lists notifiers with the destination host only, never its path", async () => {
+    installFakeApi({ notifiers: [prod] });
+    renderConsole("/");
+
+    const row = (await screen.findByRole("link", { name: "Prod hook" })).closest("tr");
+    if (row === null) throw new Error("The notifier is not in a table row");
+
+    expect(within(row).getByText("hooks.example.com")).toBeInTheDocument();
+    expect(within(row).getByText("All relays")).toBeInTheDocument();
+    expect(within(row).getByRole("switch", { name: "Prod hook enabled" })).toBeChecked();
+    expect(screen.queryByText(/path-token-123/)).not.toBeInTheDocument();
+    expect(screen.getByText("1 configured")).toBeInTheDocument();
+  });
+
+  it("says that trades go nowhere when there is no notifier", async () => {
+    installFakeApi({ notifiers: [] });
+    renderConsole("/");
+
+    expect(await screen.findByText("No notifiers yet")).toBeInTheDocument();
+    expect(screen.getByText(/they are not sent anywhere/)).toBeInTheDocument();
+  });
+
+  it("warns that debug mode redirects every webhook", async () => {
+    const api = installFakeApi();
+    api.debugOverrideActive = true;
+    renderConsole("/");
+
+    expect(await screen.findByText("Debug mode is on")).toBeInTheDocument();
+  });
+
+  it("names a relay that no enabled notifier covers", async () => {
+    installFakeApi({
+      notifiers: [makeNotifier({ relays: ["ibkr"] })],
+      relays: ["ibkr", "kraken"],
+    });
+    renderConsole("/");
+
+    expect(await screen.findByText("Trades are not being sent")).toBeInTheDocument();
+    expect(screen.getByText(/^Kraken has no enabled notifier/)).toBeInTheDocument();
+  });
+
+  it("says the data is stale when a refresh fails", async () => {
+    const api = installFakeApi();
+    const { user } = renderConsole("/");
+    await screen.findByRole("link", { name: "Prod hook" });
+
+    api.offline = true;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+
+    expect(await screen.findByText("Can't reach RelayPort")).toBeInTheDocument();
+    // What was loaded stays on screen.
+    expect(screen.getByRole("link", { name: "Prod hook" })).toBeInTheDocument();
+  });
+});
+
+describe("turning a notifier on and off", () => {
+  it("pauses at once when another notifier still covers the relays", async () => {
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/");
+
+    await user.click(await screen.findByRole("switch", { name: "Backup hook enabled" }));
+
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({
+        enabled: false,
+      });
+    });
+    expect(await screen.findByText("2 configured · 1 paused")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("asks first when pausing leaves trades with nowhere to go", async () => {
+    const api = installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/");
+
+    await user.click(await screen.findByRole("switch", { name: "Prod hook enabled" }));
+
+    const dialog = await screen.findByRole("dialog", {
+      name: 'Pause "Prod hook"?',
+    });
+    expect(within(dialog).getByText(/will not be sent later/)).toBeInTheDocument();
+    expect(api.callsTo("PATCH /notifiers/n1")).toHaveLength(0);
+
+    await user.click(within(dialog).getByRole("button", { name: "Pause notifier" }));
+
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+        enabled: false,
+      });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+  });
+
+  it("leaves the notifier on when the operator backs out", async () => {
+    const api = installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/");
+
+    await user.click(await screen.findByRole("switch", { name: "Prod hook enabled" }));
+    await user.click(await screen.findByRole("button", { name: "Keep it on" }));
+
+    expect(api.callsTo("PATCH /notifiers/n1")).toHaveLength(0);
+    expect(screen.getByRole("switch", { name: "Prod hook enabled" })).toBeChecked();
+  });
+
+  it("shows why a change failed", async () => {
+    const api = installFakeApi({
+      notifiers: [makeNotifier({ enabled: false })],
+    });
+    api.respondOnce("PATCH /notifiers/n1", {
+      status: 500,
+      body: { error: "Internal server error" },
+    });
+    const { user } = renderConsole("/");
+
+    await user.click(await screen.findByRole("switch", { name: "Prod hook enabled" }));
+
+    expect(
+      await screen.findByText('Could not turn on "Prod hook": Internal server error'),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("deleting a notifier", () => {
+  async function openDeleteDialog(user: ReturnType<typeof renderConsole>["user"]) {
+    await user.click(await screen.findByRole("button", { name: "Actions for Prod hook" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    return screen.findByRole("dialog", { name: 'Delete "Prod hook"?' });
+  }
+
+  it("deletes after confirmation", async () => {
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/");
+
+    const dialog = await openDeleteDialog(user);
+    expect(within(dialog).queryByText("Trades will stop being sent")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Delete notifier" }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("link", { name: "Prod hook" })).not.toBeInTheDocument();
+    });
+    expect(api.callsTo("DELETE /notifiers/n1")).toHaveLength(1);
+    expect(screen.getByRole("link", { name: "Backup hook" })).toBeInTheDocument();
+  });
+
+  it("states the consequence of deleting the last enabled notifier", async () => {
+    installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/");
+
+    const dialog = await openDeleteDialog(user);
+
+    expect(within(dialog).getByText("Trades will stop being sent")).toBeInTheDocument();
+    expect(within(dialog).getByText(/No notifier is enabled/)).toBeInTheDocument();
+  });
+
+  it("can pause instead, which keeps the notifier", async () => {
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/");
+
+    const dialog = await openDeleteDialog(user);
+    await user.click(within(dialog).getByRole("button", { name: "Pause instead" }));
+
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+        enabled: false,
+      });
+    });
+    expect(api.callsTo("DELETE /notifiers/n1")).toHaveLength(0);
+    expect(screen.getByRole("link", { name: "Prod hook" })).toBeInTheDocument();
+  });
+});
+
+describe("adding a notifier", () => {
+  it("creates the notifier and returns to the dashboard", async () => {
+    const api = installFakeApi({ notifiers: [] });
+    const { user } = renderConsole("/");
+
+    await user.click(await screen.findByRole("link", { name: "Add notifier" }));
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    expect(screen.getByTestId("location")).toHaveTextContent("/notifiers/new");
+
+    await user.type(within(drawer).getByLabelText(/^Name/), "New hook");
+    await user.type(within(drawer).getByLabelText(/^URL/), "https://new.example.com/hook");
+    await user.type(within(drawer).getByLabelText(/^Signing secret/), "a-signing-secret-1234");
+    await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
+
+    expect(await screen.findByRole("link", { name: "New hook" })).toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    expect(api.callsTo("POST /notifiers")[0]?.body).toEqual({
+      type: "webhook",
+      name: "New hook",
+      enabled: true,
+      relays: null,
+      settings: { url: "https://new.example.com/hook", headerName: null },
+      secrets: { secret: "a-signing-secret-1234", headerValue: null },
+    });
+  });
+
+  it("does not send an incomplete form", async () => {
+    const api = installFakeApi({ notifiers: [] });
+    const { user } = renderConsole("/notifiers/new");
+
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
+
+    expect(await within(drawer).findByText("Give the notifier a name")).toBeInTheDocument();
+    expect(within(drawer).getByText("Enter the signing secret")).toBeInTheDocument();
+    expect(api.callsTo("POST /notifiers")).toHaveLength(0);
+  });
+
+  it("puts the server's validation errors on their fields", async () => {
+    const api = installFakeApi({ notifiers: [] });
+    api.respondOnce("POST /notifiers", {
+      status: 400,
+      body: {
+        error: "Invalid request",
+        fields: { "settings.url": "URL has no host" },
+      },
+    });
+    const { user } = renderConsole("/notifiers/new");
+
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.type(within(drawer).getByLabelText(/^Name/), "New hook");
+    await user.type(within(drawer).getByLabelText(/^URL/), "https://");
+    await user.type(within(drawer).getByLabelText(/^Signing secret/), "s3cret");
+    await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
+
+    expect(await within(drawer).findByText("URL has no host")).toBeInTheDocument();
+    expect(within(drawer).getByLabelText(/^URL/)).toBeInvalid();
+    expect(screen.getByTestId("location")).toHaveTextContent("/notifiers/new");
+  });
+
+  it("shows an error that belongs to no field at the top of the form", async () => {
+    const api = installFakeApi({ notifiers: [] });
+    api.respondOnce("POST /notifiers", {
+      status: 500,
+      body: { error: "Internal server error" },
+    });
+    const { user } = renderConsole("/notifiers/new");
+
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.type(within(drawer).getByLabelText(/^Name/), "New hook");
+    await user.type(within(drawer).getByLabelText(/^URL/), "https://new.example.com/hook");
+    await user.type(within(drawer).getByLabelText(/^Signing secret/), "s3cret");
+    await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
+
+    expect(await within(drawer).findByRole("alert")).toHaveTextContent("Internal server error");
+  });
+
+  it("asks before discarding a form that was filled in", async () => {
+    installFakeApi({ notifiers: [] });
+    const { user } = renderConsole("/notifiers/new");
+
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.type(within(drawer).getByLabelText(/^Name/), "Half-typed");
+    await user.click(within(drawer).getByRole("button", { name: "Cancel" }));
+
+    const confirm = await screen.findByRole("dialog", {
+      name: "Discard your changes?",
+    });
+    expect(screen.getByTestId("location")).toHaveTextContent("/notifiers/new");
+
+    await user.click(within(confirm).getByRole("button", { name: "Discard" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+  });
+});
+
+describe("editing a notifier", () => {
+  it("shows a stored secret as set, never as a value to edit", async () => {
+    installFakeApi({ notifiers: [prod] });
+    renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+
+    expect(within(drawer).getByText("Set · ends in a3f9")).toBeInTheDocument();
+    expect(within(drawer).queryByLabelText(/^Signing secret/)).not.toBeInTheDocument();
+    // The full URL, path included, is editable here.
+    expect(within(drawer).getByLabelText(/^URL/)).toHaveValue(prod.settings.url);
+  });
+
+  it("saves only what changed and leaves the stored secret alone", async () => {
+    const api = installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+    const name = within(drawer).getByLabelText(/^Name/);
+    await user.clear(name);
+    await user.type(name, "Renamed hook");
+    await user.click(within(drawer).getByRole("button", { name: "Save changes" }));
+
+    expect(await screen.findByRole("link", { name: "Renamed hook" })).toBeInTheDocument();
+    expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+      name: "Renamed hook",
+    });
+  });
+
+  it("replaces the signing secret only when asked to", async () => {
+    const api = installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+    await user.click(within(drawer).getByRole("button", { name: "Replace signing secret" }));
+    await user.type(within(drawer).getByLabelText(/^Signing secret/), "rotated-secret");
+    await user.click(within(drawer).getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+        secrets: { secret: "rotated-secret" },
+      });
+    });
+  });
+
+  it("makes no request when nothing changed", async () => {
+    const api = installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+    await user.click(within(drawer).getByRole("button", { name: "Save changes" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+    expect(api.callsTo("PATCH /notifiers/n1")).toHaveLength(0);
+  });
+
+  it("warns in the form when switching it off stops delivery", async () => {
+    installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+    expect(
+      within(drawer).queryByText("Saving this stops trades being sent"),
+    ).not.toBeInTheDocument();
+
+    await user.click(within(drawer).getByRole("switch", { name: /^Enabled/ }));
+
+    expect(within(drawer).getByText("Saving this stops trades being sent")).toBeInTheDocument();
+  });
+
+  it("deletes from the drawer and returns to the dashboard", async () => {
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+    await user.click(within(drawer).getByRole("button", { name: "Delete" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: 'Delete "Prod hook"?',
+    });
+    await user.click(within(confirm).getByRole("button", { name: "Delete notifier" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+    expect(api.callsTo("DELETE /notifiers/n1")).toHaveLength(1);
+  });
+
+  it("pauses instead from the drawer, returns to the dashboard and leaves it paused", async () => {
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+    await user.click(within(drawer).getByRole("button", { name: "Delete" }));
+    const confirm = await screen.findByRole("dialog", {
+      name: 'Delete "Prod hook"?',
+    });
+    await user.click(within(confirm).getByRole("button", { name: "Pause instead" }));
+
+    // The drawer closes: its form still held the notifier as enabled, so
+    // saving it would have switched the notifier back on.
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+    expect(await screen.findByRole("switch", { name: "Prod hook enabled" })).not.toBeChecked();
+    expect(api.callsTo("PATCH /notifiers/n1").map((call) => call.body)).toEqual([
+      { enabled: false },
+    ]);
+    expect(api.callsTo("DELETE /notifiers/n1")).toHaveLength(0);
+  });
+
+  it("says so when the notifier does not exist", async () => {
+    installFakeApi({ notifiers: [prod] });
+    renderConsole("/notifiers/gone");
+
+    expect(await screen.findByRole("dialog", { name: "Notifier not found" })).toBeInTheDocument();
+  });
+});
+
+describe("test delivery", () => {
+  it("tests the stored notifier with the form's unsaved changes, and shows the outcome", async () => {
+    const api = installFakeApi({ notifiers: [prod] });
+    api.testResult = {
+      ok: false,
+      detail: "HTTP 403 Forbidden",
+      durationMs: 87,
+    };
+    const { user } = renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+    const url = within(drawer).getByLabelText(/^URL/);
+    await user.clear(url);
+    await user.type(url, "https://other.example.com/hook");
+    await user.click(within(drawer).getByRole("button", { name: "Send test" }));
+
+    expect(await within(drawer).findByText("Test failed")).toBeInTheDocument();
+    expect(within(drawer).getByText("HTTP 403 Forbidden (87 ms)")).toBeInTheDocument();
+    expect(api.callsTo("POST /notifiers/n1/test")[0]?.body).toEqual({
+      settings: { url: "https://other.example.com/hook", headerName: null },
+    });
+    // Testing saves nothing.
+    expect(api.callsTo("PATCH /notifiers/n1")).toHaveLength(0);
+  });
+
+  it("drops a result once the values it was obtained with change", async () => {
+    installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/notifiers/n1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+    await user.click(within(drawer).getByRole("button", { name: "Send test" }));
+    expect(await within(drawer).findByText("Test delivered")).toBeInTheDocument();
+
+    await user.type(within(drawer).getByLabelText(/^URL/), "/v2");
+
+    expect(within(drawer).queryByText("Test delivered")).not.toBeInTheDocument();
+  });
+
+  it("tests a notifier that is not saved yet with the submitted values", async () => {
+    const api = installFakeApi({ notifiers: [] });
+    const { user } = renderConsole("/notifiers/new");
+
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.type(within(drawer).getByLabelText(/^Name/), "New hook");
+    await user.type(within(drawer).getByLabelText(/^URL/), "https://new.example.com/hook");
+    await user.type(within(drawer).getByLabelText(/^Signing secret/), "s3cret");
+    await user.click(within(drawer).getByRole("button", { name: "Send test" }));
+
+    expect(await within(drawer).findByText("Test delivered")).toBeInTheDocument();
+    expect(api.callsTo("POST /notifiers/test")[0]?.body).toMatchObject({
+      name: "New hook",
+      secrets: { secret: "s3cret" },
+    });
+    expect(api.callsTo("POST /notifiers")).toHaveLength(0);
+  });
+});

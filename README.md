@@ -60,6 +60,7 @@ git clone  →  make setup  →  set env vars  →  make deploy  →  trade fill
 - [Docker Desktop](https://docs.docker.com/desktop/) (includes Docker Compose v2)
 - [Terraform](https://developer.hashicorp.com/terraform/install)
 - A [DigitalOcean API token](https://cloud.digitalocean.com/account/api/tokens)
+- [Node.js](https://nodejs.org) 20.19+ or 22.12+ (with `npm`) — the pre-deploy checks and the [Web Console](#web-console) bundle are built on your machine, never on the droplet
 - An IBKR account with Flex Web Service enabled (see [IBKR Setup](#ibkr-setup))
 
 **macOS / Linux** — install Docker Desktop and Terraform in one line:
@@ -308,12 +309,13 @@ Codes that appear as HTTP-level errors (non-200 response):
 └────────────────────────────────────────────────────────────────┘
 ```
 
-Four containers in a single Docker network (debug is optional):
+Up to five containers in a single Docker network (debug and console are optional):
 
 - **`caddy`** — [Caddy 2](https://caddyserver.com/) reverse proxy with automatic HTTPS via Let's Encrypt. Routes `/relays/*` to the relays service and `/v1/market-data/*` to market_data.
 - **`relays`** — Multi-relay service that loads broker adapters via the registry pattern. Runs pollers (periodic Flex fetch), an optional real-time WebSocket listener, and an HTTP API. Each broker adapter is a plugin that provides fetch/parse callbacks — the generic engines handle dedup, aggregation, notification, and scheduling. **Does not hold any broker sessions** — trade normally via web/mobile.
 - **`market_data`** — Market data lookup service. Exposes a REST API for dividend information via Yahoo Finance. Protected by its own Bearer token (`MD_API_TOKEN`), separate from the relay API token.
 - **`debug`** — Optional debug webhook inbox. Captures webhook payloads for inspection during development. Enabled when `DEBUG_WEBHOOK_PATH` is set.
+- **`console`** — Optional [Web Console](#web-console) UI: a static bundle behind a file server, at `/console/`. Its API is served by `relays`. Runs only when `WEB_CONSOLE_ENABLED=true`.
 
 > **Delivery semantics.** <a name="delivery-semantics"></a> Delivery is **at-least-once**, never at-most-once. A fill is marked processed only *after* the webhook succeeds (mark-after-notify) — the deliberate trade-off is that a genuinely failed delivery is retried rather than silently lost, so any failure the relay cannot distinguish from non-delivery produces a duplicate instead. The common trigger is a slow receiver: if your endpoint accepts the request but responds after the read timeout, the relay counts the attempt as failed and re-sends — each retry and each next-cycle re-send is a duplicate on your side. **Design your webhook consumer to be idempotent**: deduplicate on the `deliveryId` field / `X-Delivery-Id` header — identical across retries and re-sends of the same trades. Full checklist with code examples: [Handling Webhooks in Your Consumer](#handling-webhooks-in-your-consumer).
 
@@ -347,7 +349,7 @@ DROPLET_SIZE=s-1vcpu-512mb   # $4/month (default)
 
 ## Configuration
 
-Configuration is split across three environment files. Templates are in `env_examples/` — `make setup` copies them to `.<name>` if missing.
+Configuration is split across three environment files, plus an optional fourth for local development ([`.env.local`](#envlocal--local-only-overrides-never-pushed)). Templates are in `env_examples/` — `make setup` copies them to `.<name>` if missing.
 
 ### `.env` — App config
 
@@ -380,7 +382,7 @@ Configuration is split across three environment files. Templates are in `env_exa
 | `ALERT_EMAIL_FROM`                  | No       | `onboarding@resend.dev` | Optional sender address (must be verified in Resend for production use)                                                        |
 | `ALERT_COOLDOWN_MINUTES`            | No       | `60`                    | Suppress duplicate alerts with the same key within this window (also the reminder cadence of outage alerts)                    |
 | `OUTAGE_ALERT_MINUTES`              | No       | `15`                    | Email when a poller or listener keeps failing this long (see [Outage alerts](#operational-alerts)). `0` disables. Relay override: `{RELAY}_OUTAGE_ALERT_MINUTES` |
-| `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Manage notifiers through the [Web Console](#web-console) API and its config store instead of env vars                          |
+| `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Turn on the [Web Console](#web-console): notifiers are managed in a web UI at `/console/` and kept in a config store instead of env vars |
 | `CONSOLE_PASSWORD`                  | No\*     | —                       | Web console login password, at least 12 characters (required when `WEB_CONSOLE_ENABLED=true`)                                  |
 | `CONSOLE_SESSION_HOURS`             | No       | `24`                    | Hours a web console login stays valid (1–720)                                                                                  |
 
@@ -393,6 +395,22 @@ Configuration is split across three environment files. Templates are in `env_exa
 | `DROPLET_IP`   | Yes\*    | —                  | Droplet IP (from Terraform output in standalone; provided by host in shared) |
 | `SSH_KEY`      | No       | `~/.ssh/relayport` | SSH key path — **shared mode only**. Standalone auto-generates.              |
 | `DROPLET_SIZE` | No       | `s-1vcpu-512mb`    | Override droplet size slug                                                   |
+
+### `.env.local` — Local-only overrides (never pushed)
+
+Optional. Read only by the local stack (`make dev`, `make local-up`, `make sync ENV=local`), where it is layered on top of `.env` and `.env.relays`: a variable set here wins. `make sync` and `make deploy` never push it, so it is where local settings that must not reach the droplet go — for example turning the web console on locally while `.env` leaves it off. Any `.env` or `.env.relays` variable can be overridden, except `API_TOKEN` (the CLI's local commands read it from `.env`).
+
+The template (`env_examples/env.local`) sets:
+
+| Variable              | Template value           | Why                                                                                              |
+| --------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
+| `WEB_CONSOLE_ENABLED` | `true`                   | Web console on locally                                                                           |
+| `CONSOLE_PASSWORD`    | `local-console-password` | Local login password — change it on a network you do not trust (the local ports are reachable)   |
+| `RELAYS`              | empty                    | No relay is loaded: no broker account is polled, no listener connects. Remove the line to connect  |
+| `DEBUG_WEBHOOK_PATH`  | `local-dev`              | Routes every webhook to the local debug inbox, so a local run never re-sends fills to real targets |
+| `RESEND_API_KEY`      | empty                    | No alert emails from the local stack                                                             |
+
+The local stack keeps its data (console notifiers and sessions, dedup, watermarks, audit log) in Docker volumes, which survive `make local-down` and Ctrl-C in `make dev`. One consequence: the console imports notifiers from the env vars only on its first boot, so relay-prefixed notifier vars are not imported if that first boot ran with `RELAYS` empty — add those notifiers in the console.
 
 ### `.env.relays` — Relay-prefixed vars
 
@@ -795,9 +813,9 @@ Outage state is in-memory. Restarting the relay mid-outage (e.g. `make sync`) re
 
 ## Web Console
 
-> **Preview — backend only.** The web console is being built in phases ([plan](docs/console-plan.md)). What ships today is its backend: a config store for notifiers and an authenticated API. There is no UI yet, and the API is **not routed through Caddy** — it is reachable on the relay container's port only (`http://localhost:15001` with `make local-up`). Everything is off unless `WEB_CONSOLE_ENABLED=true`.
+A web UI to manage notifiers, at `https://trade.example.com/console/`. It is off unless `WEB_CONSOLE_ENABLED=true`, and is being built in phases ([plan](docs/console-plan.md)): today it covers **notifiers** — list, add, edit, pause, delete, and send a test delivery. Relays, alerts and trade history come later.
 
-With the console enabled, notifiers are no longer read from env vars. They live in a config store and are managed through the console API, and **every change applies to the running relays at once — no redeploy, no restart**.
+With the console enabled, notifiers are no longer read from env vars. They live in a config store, and **every change applies to the running relays at once — no redeploy, no restart**.
 
 ### Enabling it
 
@@ -812,16 +830,28 @@ On the **first boot** with the flag on, the notifiers configured in env (`NOTIFI
 - A relay with no relay-prefixed notifier var uses the generic config. If every relay does, it becomes one notifier for **all relays**; otherwise it is scoped to the relays that use it.
 - A relay with any relay-prefixed notifier var (e.g. `IBKR_TARGET_WEBHOOK_URL`) gets its own notifier, scoped to that relay.
 
-From then on **the store wins on every boot**. The notifier env vars are ignored — a startup warning names the ones still set — and `make sync` no longer fails on them. It only warns, at the end of its output, when they would fail the first-boot import, because it cannot tell whether the store on the droplet is already seeded. Turning the flag back off returns to env-only behaviour; the store is kept but not read.
+Then deploy with `make sync LOCAL_FILES=1` (or `make deploy`) and open `https://trade.example.com/console/`. If the droplet already runs a version that includes the console, `make sync` is enough.
+
+From then on **the store wins on every boot**. The notifier env vars are ignored — a startup warning names the ones still set — and `make sync` no longer fails on them. It only warns, at the end of its output, when they would fail the first-boot import, because it cannot tell whether the store on the droplet is already seeded. Turning the flag back off returns to env-only behaviour; the store is kept but not read. The console API stops answering at once, but the `console` container (the static UI) is not removed by `make sync` — remove it on the droplet with `docker compose rm -sf console`.
 
 The store is a SQLite file on the `relay-config` Docker volume, so it survives deploys. Secrets in it are stored in plaintext, owner-readable only — the same trust boundary as `.env` on the droplet.
+
+### Using it
+
+Sign in with `CONSOLE_PASSWORD`. The page lists the notifiers; a row opens a side panel to edit one, and **Add notifier** opens the same panel empty.
+
+- **The list shows only the host of each destination.** A webhook URL often carries a token in its path, so the full URL appears only in the edit panel.
+- **Stored secrets are never shown.** The signing secret reads "Set · ends in a3f9"; **Replace** is the only way to change it. Leaving it alone keeps it.
+- **Send test** delivers one signed request built from the values in the form, saved or not, and shows the real outcome (status and time taken). It saves nothing.
+- **The console warns before delivery stops** — when pausing or deleting a notifier would leave a relay with no enabled notifier — and shows a banner while that is the case.
+- The page refreshes every 20 seconds, except while a form is open.
 
 ### What to know before changing notifiers
 
 - **A disabled notifier is skipped, not queued.** Trades that arrive while it is disabled are never sent to it later.
 - **With no enabled notifier, the relay is in dry-run:** fills are still marked processed and are **not** delivered anywhere, exactly like an empty `NOTIFIERS` today. Deleting or disabling your last notifier silently stops delivery.
 - **A notifier's scope** is either all relays (including relays added later) or a list of relays.
-- **`DEBUG_WEBHOOK_PATH` still overrides every webhook destination.** The API reports this as `debugOverrideActive`.
+- **`DEBUG_WEBHOOK_PATH` still overrides every webhook destination.** The console shows a banner while it is set (the API reports it as `debugOverrideActive`).
 
 ### Authentication
 
@@ -831,9 +861,9 @@ The store is a SQLite file on the `relay-config` Docker volume, so it survives d
 - Sessions last `CONSOLE_SESSION_HOURS` (default 24) and survive relay restarts. Changing `CONSOLE_PASSWORD` signs out every session.
 - Logins are throttled: 5 attempts per client in 15 minutes, then `429` with `Retry-After`.
 
-### Endpoints
+### API
 
-All under `/console/api`. Errors are `{"error": "..."}`; validation errors add `"fields": {"settings.url": "..."}` keyed by field path.
+The UI is a client of this API; you can call it directly. All routes are under `/console/api`. Errors are `{"error": "..."}`; validation errors add `"fields": {"settings.url": "..."}` keyed by field path.
 
 | Method   | Path                    | Purpose                                                                 |
 | -------- | ----------------------- | ----------------------------------------------------------------------- |
@@ -856,9 +886,9 @@ All under `/console/api`. Errors are `{"error": "..."}`; validation errors add `
 ### Example
 
 ```bash
-BASE=http://localhost:15001/console/api
+BASE=https://trade.example.com/console/api   # local stack: http://localhost:15001/console/api
 
-# Log in. The cookie is Secure, so over plain HTTP pass it explicitly.
+# Log in. The cookie is Secure, so pass it explicitly (curl will not send it over plain HTTP).
 TOKEN=$(curl -si -X POST "$BASE/session" \
   -H 'X-RelayPort-Console: 1' -H 'Content-Type: application/json' \
   -d "{\"password\": \"$CONSOLE_PASSWORD\"}" \
@@ -879,6 +909,41 @@ curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
 ```
 
 `relays` is `null` for all relays or a list such as `["ibkr"]`. Webhook `settings` also accept an optional `headerName`, whose value goes in `secrets.headerValue`.
+
+### Deployment
+
+The UI is a React app in `services/console/`. **The droplet never runs Node**: `make sync LOCAL_FILES=1` and `make deploy` build the bundle on your machine (`npm ci` + `npm run build`, as the last pre-deploy check) and ship only `services/console/dist/`, which the `console` image copies in. The bundle is built and shipped on every such deploy, whether or not the console is enabled.
+
+Caddy routes `/console/api/*` to the `relays` service and the rest of `/console/*` to the `console` container (`infra/caddy/sites/console.caddy`).
+
+### Developing the UI
+
+```bash
+make dev   # local stack + backend restart on change + UI with hot reload; Ctrl-C stops it
+```
+
+Then open `http://localhost:5173/console/` and sign in with the `CONSOLE_PASSWORD` from `.env.local` (`local-console-password` unless you changed it).
+
+`make dev` runs three things in one terminal:
+
+- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on, **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. Remove a line from `.env.local` to switch that part back on: `RELAYS=` to connect your brokers, `DEBUG_WEBHOOK_PATH` to deliver to the real targets as the droplet does.
+- **`docker compose watch`**, which restarts a service a few seconds after one of its Python files changes (test files are ignored). Read the server's output with `make logs ENV=local`.
+- **The Vite dev server**, with hot reload, proxying `/console/api` to the local `relays` container.
+
+Ctrl-C stops all three; the stack is left running only if it was already up before `make dev`.
+
+To run the UI alone against another backend, use `make console-dev API=<backend URL>` — for example the E2E stack: `make e2e-up`, then `make console-dev API=http://localhost:15011` (password `test-console-password`). Without `API` it targets the local stack on `http://localhost:15001`.
+
+| Command                  | What it does                                                    |
+| ------------------------ | --------------------------------------------------------------- |
+| `make dev`               | Local stack + backend restart on change + UI with hot reload     |
+| `make console-dev`       | Dev server with hot reload (`API=<backend URL>`)                 |
+| `make console-test`      | Unit tests (Vitest) — also run by `make test`                    |
+| `make console-typecheck` | `tsc` — also run by `make typecheck`                             |
+| `make console-lint`      | Prettier (rewrites files), then ESLint — also run by `make lint` |
+| `make console-build`     | Build the bundle into `services/console/dist/`                   |
+
+The API types the UI uses are generated from the backend's Pydantic models (`make types`), so a contract change that the UI does not follow fails `make typecheck`.
 
 ## IBKR Setup
 
@@ -1166,7 +1231,7 @@ make sanity-check-deployment
 - Firewall restricts SSH (22) to the deployer's IP only
 - HTTP/HTTPS open (Caddy auto-redirects HTTP → HTTPS)
 - Webhook payloads are HMAC-SHA256 signed
-- Web console API (opt-in): password login, server-side sessions, throttled logins, write-only secrets
+- Web console (opt-in): password login, server-side sessions, throttled logins, write-only secrets, and a UI served with a strict Content-Security-Policy (no third-party origins)
 - No credentials stored in the repository
 
 ## Current Status
@@ -1191,7 +1256,8 @@ make sanity-check-deployment
 - [x] Real-time listener (ibkr_bridge WebSocket)
 - [x] Env file split (`.env` + `.env.droplet` + `.env.relays`)
 - [ ] Health monitoring / alerting
-- [ ] Web console — backend API and config store shipped behind `WEB_CONSOLE_ENABLED`; web UI pending ([plan](docs/console-plan.md))
+- [x] Web console — manage notifiers from a web UI, behind `WEB_CONSOLE_ENABLED` ([plan](docs/console-plan.md))
+- [ ] Web console — delivery history, Google Sheet notifier, trades, alerts and relays
 - [x] Kraken crypto exchange adapter (REST poller + WS v2 listener)
 - [ ] Additional broker adapters
 

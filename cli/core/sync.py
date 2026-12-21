@@ -1,5 +1,6 @@
 import argparse
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -36,7 +37,7 @@ def _test_subprocess_env(cfg: CoreConfig) -> dict[str, str]:
 
 
 def _run_checks(skip_e2e: bool) -> None:
-    """Run pre-deploy checks: branch, clean tree, typecheck, tests, E2E."""
+    """Run pre-deploy checks: branch, clean tree, typecheck, tests, E2E, build."""
     cfg = config()
 
     # Must be on main branch
@@ -72,20 +73,50 @@ def _run_checks(skip_e2e: bool) -> None:
         print("Running E2E tests...")
         subprocess.run(["make", "e2e"], check=True, cwd=cfg.project_dir, env=test_env)
 
+    # Last check, and still before anything is transferred or provisioned:
+    # a build that fails must leave the droplet untouched.
+    if cfg.build_artifacts_fn:
+        print("Building artifacts...")
+        cfg.build_artifacts_fn()
+
+
+def _artifact_dirs(cfg: CoreConfig) -> list[str]:
+    """Return ``cfg.artifact_dirs`` as clean relative paths, each verified.
+
+    Every entry must be an existing directory inside the project: a missing
+    one means the build did not run or did not produce it, and shipping
+    nothing would leave the droplet building images from stale output.
+    """
+    project_dir = cfg.project_dir.resolve()
+    rel_dirs: list[str] = []
+    for entry in cfg.artifact_dirs:
+        path = (project_dir / entry).resolve()
+        if not path.is_relative_to(project_dir) or path == project_dir:
+            die(f"artifact_dirs entry {entry!r} is not a directory inside the project")
+        if not path.is_dir():
+            die(f"Build output {entry!r} not found — the build step did not produce it")
+        rel_dirs.append(path.relative_to(project_dir).as_posix())
+    return rel_dirs
+
 
 def _sync_local_files(droplet_ip: str, *, strict_host_check: bool = True) -> None:
-    """Rsync project files to the droplet."""
+    """Rsync project files, then the built artifact directories, to the droplet."""
     cfg = config()
 
     if not shutil.which("rsync"):
         die("rsync is required for --local-files "
             "(install via: brew install rsync / apt install rsync)")
 
+    # Checked before the first transfer, so a missing build never leaves the
+    # droplet with new source next to old build output.
+    artifact_dirs = _artifact_dirs(cfg)
+
     host_check = "yes" if strict_host_check else "no"
+    rsh = f"ssh -i {ssh_key_path()} -o StrictHostKeyChecking={host_check}"
     print("Syncing files to droplet...")
     cmd = [
         "rsync", "-az", "--delete",
-        "-e", f"ssh -i {ssh_key_path()} -o StrictHostKeyChecking={host_check}",
+        "-e", rsh,
         "--filter", ":- .gitignore",
         "--exclude", ".git/",
         "--exclude", ".env",
@@ -97,6 +128,26 @@ def _sync_local_files(droplet_ip: str, *, strict_host_check: bool = True) -> Non
         f"root@{droplet_ip}:{cfg.remote_dir}/",
     ]
     subprocess.run(cmd, check=True)
+
+    # Build output is gitignored, so the rsync above did not send it. Send
+    # it on every sync, never "only when it changed": whether that rsync's
+    # --delete also removed the previous deploy's copy depends on the rsync
+    # implementation (macOS's openrsync removes it, since the .gitignore
+    # rules are not applied on the receiving side).
+    for rel_dir in artifact_dirs:
+        print(f"Syncing build output: {rel_dir}/")
+        remote_path = f"{cfg.remote_dir}/{rel_dir}"
+        ssh_cmd(droplet_ip, f"mkdir -p {shlex.quote(remote_path)}",
+                strict_host_check=strict_host_check)
+        subprocess.run(
+            [
+                "rsync", "-az", "--delete",
+                "-e", rsh,
+                f"{cfg.project_dir}/{rel_dir}/",
+                f"root@{droplet_ip}:{remote_path}/",
+            ],
+            check=True,
+        )
 
     # Write deployed commit SHA for traceability
     sha = subprocess.run(

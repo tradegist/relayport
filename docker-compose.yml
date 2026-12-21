@@ -48,6 +48,20 @@ services:
       # sessions. Only written when WEB_CONSOLE_ENABLED is on.
       - relay-config:/data/config
 
+  console:
+    # Web console UI — a static bundle behind a file server; its API is served
+    # by `relays`. Behind a profile so it is neither built nor started unless
+    # asked for: the CLI activates the profile when WEB_CONSOLE_ENABLED is on
+    # (cli/__init__.py::_compose_profiles). The image copies the pre-built
+    # bundle in services/console/dist/, which the CLI builds and ships.
+    profiles: ["console"]
+    build:
+      context: .
+      dockerfile: services/console/Dockerfile
+    restart: always
+    expose:
+      - "80"
+
   market_data:
     build:
       context: .
