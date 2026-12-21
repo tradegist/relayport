@@ -32,6 +32,7 @@ To add a new broker adapter, see the [`add-relay-adapter`](../.claude/skills/add
 env_examples/              # Env var templates (make setup copies to .<name>)
   env                      # → .env (app config)
   env.droplet              # → .env.droplet (CLI-only deployment config)
+  env.local                # → .env.local (local-only overrides, never pushed)
   env.relays               # → .env.relays (relay-prefixed vars)
   env.test                 # → .env.test (E2E test config)
 docker-compose.yml             # All services (caddy, relays, debug, market_data, console)
@@ -89,7 +90,7 @@ services/                  # Business-logic services
   debug/                   # Debug webhook inbox service
     debug_app.py
   console/                 # Web console UI (React + Mantine, built with Vite)
-    src/                   # api/ (client, queries, generated types) · auth/ · shell/ · notifiers/ · test/
+    src/                   # api/ (client, queries, generated types) · auth/ · shell/ · components/ (shared UI) · notifiers/ · test/
     Dockerfile Caddyfile   # Image: caddy + the pre-built dist/ (no Node build on the droplet)
     dist/                  # Built bundle — gitignored; built and shipped by the CLI
   market_data/             # Market data HTTP service (Yahoo Finance dividends)
@@ -183,6 +184,7 @@ Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and ph
 .env         ─┐
 .env.relays  ─┤── env_file: in docker-compose.yml ──▶ relays container
               │
+.env.local   ─── env_file: in docker-compose.local.yml + --env-file (Makefile's LOCAL_COMPOSE) ──▶ local stack only (never pushed)
 .env.droplet ─── CLI only (never pushed to container)
 .env.test    ─── env_file: !override in docker-compose.test.yml ──▶ test containers
 ```

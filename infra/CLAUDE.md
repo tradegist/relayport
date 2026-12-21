@@ -10,6 +10,7 @@ For the new-routed-service checklist, see the [`add-caddy-route`](../.claude/ski
 .env         ─┐
 .env.relays  ─┤── env_file: in docker-compose.yml ──▶ relays container
               │
+.env.local   ─── env_file: in docker-compose.local.yml + --env-file (Makefile's LOCAL_COMPOSE) ──▶ local stack only (never pushed)
 .env.droplet ─── CLI only (never pushed to container)
 .env.test    ─── env_file: !override in docker-compose.test.yml ──▶ test containers
 ```
