@@ -9,6 +9,8 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 from relay_core import BrokerRelay
+from relay_core.console.store import connect
+from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.notifier.webhook import WebhookNotifier
 from relay_core.registry import (
     _VALID_RELAY_NAMES,
@@ -212,9 +214,25 @@ class TestLoadRelaysWithWebConsole(unittest.TestCase):
         notifier = cast(WebhookNotifier, relays[0].notifiers[0])
         self.assertEqual(notifier._url, "https://example.com/from-env")
 
+    def test_relays_record_deliveries_and_know_their_paused_notifiers(self) -> None:
+        relay = load_relays()[0]
+        self.assertTrue(relay.records_deliveries)
+        self.assertEqual(relay.paused_notifiers, [])
+
+        notifier_id = relay.notifiers[0].instance_label
+        with connect(self.db_path) as conn:
+            conn.execute("UPDATE notifiers SET enabled = 0 WHERE id = ?", (notifier_id,))
+            conn.commit()
+        relay = load_relays()[0]
+        self.assertEqual(relay.notifiers, [])
+        self.assertEqual(
+            relay.paused_notifiers, [PausedNotifier(id=notifier_id, name="Webhook")],
+        )
+
     def test_flag_off_never_touches_the_store(self) -> None:
         with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "false"}):
             relays = load_relays()
+        self.assertFalse(relays[0].records_deliveries)
         self.assertEqual(len(relays[0].notifiers), 1)
         self.assertEqual(relays[0].notifiers[0].display_name, "")
         self.assertFalse(Path(self.db_path).exists())

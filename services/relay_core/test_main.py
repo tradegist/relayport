@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from relay_core import BrokerRelay, FetchConfigError, FetchError, PollerConfig
+from relay_core.deliveries.recorder import RetryNotQueuedError
 from relay_core.health import OutageAlert
 from relay_core.main import NEEDS_ACTION_PAUSE_S, _poll_loop
 from relay_core.notifier import NotificationError
@@ -119,6 +120,16 @@ class TestPollLoopOutageReporting(unittest.IsolatedAsyncioTestCase):
         tracker = mock_tracker_cls.return_value
         tracker.record_success.return_value = None
         await self._run(mock_poll, NotificationError([("WebhookNotifier", RuntimeError("503"))]))
+        tracker.record_success.assert_called_once_with()
+        tracker.record_failure.assert_not_called()
+
+    async def test_unqueued_delivery_retry_is_not_a_broker_outage(
+        self, mock_poll: MagicMock, mock_tracker_cls: MagicMock, mock_send: MagicMock,
+    ) -> None:
+        """The fetch worked; only the deliveries db write failed."""
+        tracker = mock_tracker_cls.return_value
+        tracker.record_success.return_value = None
+        await self._run(mock_poll, RetryNotQueuedError("cannot queue the retry"))
         tracker.record_success.assert_called_once_with()
         tracker.record_failure.assert_not_called()
 

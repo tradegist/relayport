@@ -14,14 +14,19 @@ import { useElementSize } from "@mantine/hooks";
 import { IconDots, IconPencil, IconTrash } from "@tabler/icons-react";
 import { Link, useNavigate } from "react-router";
 
-import type { Notifier } from "../api/types";
+import type { Notifier, NotifierListResponse } from "../api/types";
+import { useNow } from "../components/status/Freshness";
+import { DeliveryStatusCell } from "./DeliveryStatusCell";
+import { findDeliveryStatus } from "./deliveryStatus";
 import { destinationHost, scopeLabel, typeLabel } from "./format";
 
 /** Below this width the list is stacked cards instead of a table. */
-const COMPACT_BELOW_PX = 620;
+const COMPACT_BELOW_PX = 760;
 
 interface NotifierListProps {
   notifiers: readonly Notifier[];
+  /** Per-notifier delivery records; null when they could not be read. */
+  deliverySummaries: NotifierListResponse["deliverySummaries"];
   /** The notifier whose on/off change is in flight, if any. */
   busyId: string | null;
   onToggle: (notifier: Notifier, enabled: boolean) => void;
@@ -30,6 +35,10 @@ interface NotifierListProps {
 
 interface RowProps extends Omit<NotifierListProps, "notifiers"> {
   notifier: Notifier;
+}
+
+function RowDeliveryStatus({ notifier, deliverySummaries, now }: RowProps & { now: number }) {
+  return <DeliveryStatusCell status={findDeliveryStatus(notifier, deliverySummaries)} now={now} />;
 }
 
 function editPath(notifier: Notifier): string {
@@ -107,7 +116,11 @@ function NameLink({ notifier }: { notifier: Notifier }) {
   );
 }
 
-function NotifierTable({ notifiers, ...rowProps }: NotifierListProps) {
+interface ListLayoutProps extends NotifierListProps {
+  now: number;
+}
+
+function NotifierTable({ notifiers, now, ...rowProps }: ListLayoutProps) {
   const navigate = useNavigate();
   return (
     <Table verticalSpacing="sm" highlightOnHover>
@@ -117,7 +130,8 @@ function NotifierTable({ notifiers, ...rowProps }: NotifierListProps) {
           <Table.Th>Type</Table.Th>
           <Table.Th>Destination</Table.Th>
           <Table.Th>Applies to</Table.Th>
-          <Table.Th>Status</Table.Th>
+          <Table.Th>Last delivery</Table.Th>
+          <Table.Th>On</Table.Th>
           <Table.Th aria-label="Actions" />
         </Table.Tr>
       </Table.Thead>
@@ -139,6 +153,9 @@ function NotifierTable({ notifiers, ...rowProps }: NotifierListProps) {
             </Table.Td>
             <Table.Td>{scopeLabel(notifier.relays)}</Table.Td>
             <Table.Td>
+              <RowDeliveryStatus notifier={notifier} now={now} {...rowProps} />
+            </Table.Td>
+            <Table.Td>
               <EnabledSwitch notifier={notifier} {...rowProps} />
             </Table.Td>
             <Table.Td>
@@ -153,7 +170,7 @@ function NotifierTable({ notifiers, ...rowProps }: NotifierListProps) {
   );
 }
 
-function NotifierCards({ notifiers, ...rowProps }: NotifierListProps) {
+function NotifierCards({ notifiers, now, ...rowProps }: ListLayoutProps) {
   return (
     <Stack gap="sm">
       {notifiers.map((notifier) => (
@@ -168,6 +185,7 @@ function NotifierCards({ notifiers, ...rowProps }: NotifierListProps) {
               </div>
               <RowMenu notifier={notifier} {...rowProps} />
             </Group>
+            <RowDeliveryStatus notifier={notifier} now={now} {...rowProps} />
             <Group justify="space-between">
               <Group gap="xs">
                 <Badge variant="default">{typeLabel(notifier.type)}</Badge>
@@ -190,9 +208,13 @@ function NotifierCards({ notifiers, ...rowProps }: NotifierListProps) {
  */
 export function NotifierList(props: NotifierListProps) {
   const { ref, width } = useElementSize();
+  // One clock for every row's "… ago".
+  const now = useNow();
   // Width is 0 until measured; start with the table.
   const compact = width > 0 && width < COMPACT_BELOW_PX;
   return (
-    <div ref={ref}>{compact ? <NotifierCards {...props} /> : <NotifierTable {...props} />}</div>
+    <div ref={ref}>
+      {compact ? <NotifierCards {...props} now={now} /> : <NotifierTable {...props} now={now} />}
+    </div>
   );
 }

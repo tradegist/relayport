@@ -118,6 +118,14 @@ POLL_INTERVAL=600
 # Hours a console login stays valid (default: 24, max: 720).
 #CONSOLE_SESSION_HOURS=24
 
+# Web console only. When one notifier fails while another succeeds, the
+# failed one is retried after each of these delays (seconds). Default:
+# 1 min, 5 min, 15 min, 1 h, 6 h. "none" disables these retries.
+#DELIVERY_RETRY_DELAYS_S=60,300,900,3600,21600
+
+# Web console only. Days a per-notifier delivery record is kept (default: 30).
+#DELIVERY_RETENTION_DAYS=30
+
 # ── Notification retry ───────────────────────────────────────────────
 
 # Retry attempts per notifier backend on failure (0 = no retries, max 5)

@@ -105,6 +105,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 - **Correct pattern:** run `notify()` and `mark_processed_batch()` sequentially in the same execution context (same thread or same `asyncio.to_thread` call). If `notify()` raises, the fill stays unprocessed and is retried.
 - **Never separate mark from notify with an `await` boundary.** In async code, an `await` between mark and notify allows the process to crash between them. Keep atomic inside one synchronous block.
 - **Replay mode is the exception.** `poll --replay N` intentionally skips dedup — resends the last N fills without marking. By design for debugging/recovery.
+- **With the deliveries db (web console on), "notify succeeds" means delivered or durably queued.** When one notifier fails while another succeeds, `notify()` commits a `retrying` row holding the payload to the deliveries db *before* it returns, and only then are the fills marked. A retry that cannot be committed raises `RetryNotQueuedError` and nothing is marked. Never mark on a partial failure without that committed row, and never queue a retry when every notifier failed (the fills stay unmarked and the engine re-sends them; queuing as well would send twice). Details in [services/relay_core/CLAUDE.md](services/relay_core/CLAUDE.md).
 - **SQLite commits must be explicit.** After any `INSERT`/`UPDATE`, call `conn.commit()` immediately. A crash without explicit commit loses the write silently.
 
 ## Concurrency Safety (MANDATORY)

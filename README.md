@@ -385,6 +385,8 @@ Configuration is split across three environment files, plus an optional fourth f
 | `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Turn on the [Web Console](#web-console): notifiers are managed in a web UI at `/console/` and kept in a config store instead of env vars |
 | `CONSOLE_PASSWORD`                  | No\*     | —                       | Web console login password, at least 12 characters (required when `WEB_CONSOLE_ENABLED=true`)                                  |
 | `CONSOLE_SESSION_HOURS`             | No       | `24`                    | Hours a web console login stays valid (1–720)                                                                                  |
+| `DELIVERY_RETRY_DELAYS_S`           | No       | `60,300,900,3600,21600` | Web console only. Seconds to wait before each retry of a delivery that reached some notifiers but not this one (see [Delivery records and retries](#delivery-records-and-retries)); up to 20 entries, `none` disables these retries |
+| `DELIVERY_RETENTION_DAYS`           | No       | `30`                    | Web console only. Days a delivery record is kept                                                                               |
 
 ### `.env.droplet` — CLI-only (never pushed to containers)
 
@@ -783,7 +785,7 @@ ALERT_REPORT_EMAIL_TO=ops@example.com
 #ALERT_COOLDOWN_MINUTES=60             # optional, default 60
 ```
 
-**What triggers an alert.** Each notifier failure (per-backend, after retries exhaust) fires one email. Partial-success cycles still alert on the failing backend. The body includes:
+**What triggers an alert.** Each notifier failure (per-backend, after retries exhaust) fires one email. Partial-success cycles still alert on the failing backend; with the [Web Console](#web-console) enabled that backend is then retried, and a second email follows only if every retry fails (see [Delivery records and retries](#delivery-records-and-retries)). The body includes:
 
 - Notifier class, relay name, suffix, destination URL
 - Attempt count and the underlying exception message — including the receiver's response body excerpt (e.g. `"You've exceeded your daily quota"`)
@@ -813,9 +815,9 @@ Outage state is in-memory. Restarting the relay mid-outage (e.g. `make sync`) re
 
 ## Web Console
 
-A web UI to manage notifiers, at `https://trade.example.com/console/`. It is off unless `WEB_CONSOLE_ENABLED=true`, and is being built in phases ([plan](docs/console-plan.md)): today it covers **notifiers** — list, add, edit, pause, delete, and send a test delivery. Relays, alerts and trade history come later.
+A web UI to manage notifiers, at `https://trade.example.com/console/`. It is off unless `WEB_CONSOLE_ENABLED=true`, and is being built in phases ([plan](docs/console-plan.md)): today it covers **notifiers** — list, add, edit, pause, delete, send a test delivery, and see each notifier's last delivery. Relays, alerts and trade history come later.
 
-With the console enabled, notifiers are no longer read from env vars. They live in a config store, and **every change applies to the running relays at once — no redeploy, no restart**.
+With the console enabled, notifiers are no longer read from env vars. They live in a config store, and **every change applies to the running relays at once — no redeploy, no restart**. The relay also keeps a record of every delivery per notifier, and retries a notifier that failed while another one succeeded (see [Delivery records and retries](#delivery-records-and-retries)).
 
 ### Enabling it
 
@@ -844,14 +846,41 @@ Sign in with `CONSOLE_PASSWORD`. The page lists the notifiers; a row opens a sid
 - **Stored secrets are never shown.** The signing secret reads "Set · ends in a3f9"; **Replace** is the only way to change it. Leaving it alone keeps it.
 - **Send test** delivers one signed request built from the values in the form, saved or not, and shows the real outcome (status and time taken). It saves nothing.
 - **The console warns before delivery stops** — when pausing or deleting a notifier would leave a relay with no enabled notifier — and shows a banner while that is the case.
+- **Last delivery** shows each notifier's state: **Healthy** (its last delivery went through), **Retrying** (a delivery is waiting for its next retry), **Failing** (its last delivery failed and is not retried), **No deliveries yet**, **Paused**, or **Unknown** when the delivery records cannot be read. A line under it counts the deliveries the relay gave up on in the last 24 hours.
 - The page refreshes every 20 seconds, except while a form is open.
 
 ### What to know before changing notifiers
 
-- **A disabled notifier is skipped, not queued.** Trades that arrive while it is disabled are never sent to it later.
+- **A disabled notifier is skipped, not queued.** Trades that arrive while it is disabled are never sent to it later, and retries it had pending are dropped. Each skipped delivery is recorded.
 - **With no enabled notifier, the relay is in dry-run:** fills are still marked processed and are **not** delivered anywhere, exactly like an empty `NOTIFIERS` today. Deleting or disabling your last notifier silently stops delivery.
 - **A notifier's scope** is either all relays (including relays added later) or a list of relays.
 - **`DEBUG_WEBHOOK_PATH` still overrides every webhook destination.** The console shows a banner while it is set (the API reports it as `debugOverrideActive`).
+
+### Delivery records and retries
+
+With the console enabled, the relay writes one record per payload and notifier to a deliveries db (`deliveries.db`, next to the config store on the `relay-config` volume). A record is in one of four states:
+
+| State       | Meaning                                                                                                   |
+| ----------- | --------------------------------------------------------------------------------------------------------- |
+| `delivered` | The notifier accepted the payload                                                                         |
+| `retrying`  | It failed while another notifier succeeded; the relay sends it again on the schedule below                |
+| `failed`    | It failed and no retry is queued (see below)                                                                   |
+| `skipped`   | The notifier was paused, so nothing was sent                                                              |
+
+What this changes, and what it does not:
+
+- **With one notifier per relay, delivery behaves exactly as without the console.** A failed delivery leaves the fills unmarked and the poller or listener sends them again, as described in [Delivery semantics](#delivery-semantics). The record reads `failed` until a later attempt succeeds; if that attempt carries other fills as well it is a new delivery with its own record, and the first one stays as the record of a failed attempt.
+- **When every notifier of a relay fails, the same applies:** nothing is marked, and the relay re-sends to all of them.
+- **When one notifier fails and another succeeds**, the fills are marked processed and only the failed notifier is retried. Without the console that delivery was lost with only an alert email. The retry sends the same payload, with the same `deliveryId`, after each delay in `DELIVERY_RETRY_DELAYS_S` (default 1 min, 5 min, 15 min, 1 h, 6 h). It uses the notifier's settings at the time of the retry, so correcting a URL or a secret fixes the pending retries too.
+- **Only 5xx, timeouts and network errors are retried.** A 4xx is recorded as `failed` at once, as everywhere else in the relay.
+- **After the last retry** the record becomes `failed` and one "not delivered" alert email is sent per notifier (subject to `ALERT_COOLDOWN_MINUTES`). The trades are already marked processed, so they are not sent to that notifier again.
+- **A notifier that already has a delivery is not sent it again** when the relay has to re-send the same payload (for example after a crash between the send and the mark). This holds only when the re-sent payload holds the same trades; if new fills joined it, it is a different delivery and can reach that notifier twice.
+- **A retried payload can arrive after newer ones.** Trades are in time order within one payload, not across payloads.
+- **Pausing a notifier drops its pending retries** (recorded as `skipped`); deleting it ends them as `failed`.
+- A payload waiting for a retry is stored in the deliveries db until it is delivered or given up on, then removed. Records are kept `DELIVERY_RETENTION_DAYS` (default 30). The file is owner-readable only.
+- `poll --replay`, test deliveries and the listener's preliminary (no-commission) sends are not recorded.
+
+If the deliveries db itself cannot be written, deliveries still go out. The one exception: when a notifier fails while another succeeds and the retry cannot be stored, the fills are left unmarked and the relay re-sends them, so the notifier that succeeded can receive the payload twice.
 
 ### Authentication
 
@@ -870,7 +899,7 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | `POST`   | `/session`              | Log in (`{"password": "..."}`)                                          |
 | `GET`    | `/session`              | Current session and its expiry                                          |
 | `DELETE` | `/session`              | Log out                                                                 |
-| `GET`    | `/notifiers`            | List notifiers                                                          |
+| `GET`    | `/notifiers`            | List notifiers, with each one's delivery summary (`deliverySummaries`)  |
 | `POST`   | `/notifiers`            | Create a notifier                                                       |
 | `GET`    | `/notifiers/{id}`       | Read one notifier                                                       |
 | `PATCH`  | `/notifiers/{id}`       | Update a notifier (omitted fields are kept)                             |
@@ -880,6 +909,8 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | `GET`    | `/relays`               | Relays this instance runs                                               |
 
 **Secrets are write-only.** Responses never contain a secret — only `{"isSet": true, "hint": "ab12"}` (the last four characters, and only for secrets of 16+ characters). On `PATCH`, an omitted secret is kept, a string replaces it, and an explicit `null` clears it (the signing secret is required and cannot be cleared).
+
+**`deliverySummaries`** maps a notifier id to `{"lastState": "delivered"|"retrying"|"failed"|null, "lastAt": "<ISO-8601 UTC>"|null, "retryingCount": 0, "notDeliveredLast24hCount": 0}`. `notDeliveredLast24hCount` counts the deliveries the relay gave up on (the trades are marked processed and the notifier never accepted them); a failure the relay is still going to send again is not counted. A notifier with no recorded delivery has no entry. The whole field is `null` when the deliveries db could not be read.
 
 **A test delivery** is a real, signed request to the destination, sent once with no retries and no alert email. Its payload has the normal shape with `"data": []` and one entry in `errors` saying it is a test, so a receiver that books trades has nothing to book. The response is always `200` with `{"ok": true|false, "detail": "...", "durationMs": 21}`.
 

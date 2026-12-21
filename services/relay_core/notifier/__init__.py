@@ -2,16 +2,24 @@
 
 import logging
 import time
+from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 
 import httpx
 from pydantic import BaseModel
 
 from relay_core.alerter import send_alert
+from relay_core.deliveries.recorder import (
+    DeliveryRecorder,
+    PausedNotifier,
+    open_delivery_recorder,
+)
 from relay_core.env import get_env, get_env_int
 
 from .audit import log_payload
 from .base import BaseNotifier
+from .models import WebhookPayloadTrades
 from .webhook import WebhookNotifier
 
 log = logging.getLogger("notifier")
@@ -176,7 +184,7 @@ def load_retry_config(prefix: str = "", suffix: str = "") -> tuple[int, int]:
     return retries, delay_ms
 
 
-def _is_retryable(exc: Exception) -> bool:
+def is_retryable_error(exc: Exception) -> bool:
     """Return True if the exception is worth retrying (5xx, timeout, network)."""
     if isinstance(exc, httpx.HTTPStatusError):
         return exc.response.status_code >= 500
@@ -196,12 +204,16 @@ def is_transient_failure(exc: Exception) -> bool:
     receiver judged the payload, so it counts as transient.
     """
     if isinstance(exc, NotificationError):
-        return any(_is_retryable(failure) for _, failure in exc.failures)
+        return any(is_retryable_error(failure) for _, failure in exc.failures)
     return True
 
 
-def _short_reason(exc: Exception) -> str:
-    """Return a brief, subject-line-friendly reason from an exception."""
+def short_failure_reason(exc: Exception) -> str:
+    """Return a brief, subject-line-friendly reason from an exception.
+
+    Safe to store and display: an HTTP status or the exception type, never
+    the exception message (a transport error's message embeds the URL).
+    """
     if isinstance(exc, httpx.HTTPStatusError):
         return f"HTTP {exc.response.status_code}"
     return type(exc).__name__
@@ -211,7 +223,7 @@ def _format_alert_subject(
     notifier_name: str, exc: Exception, relay_name: str | None,
 ) -> str:
     relay_part = f" ({relay_name})" if relay_name else ""
-    return f"[relayport] {notifier_name}{relay_part} failed: {_short_reason(exc)}"
+    return f"[relayport] {notifier_name}{relay_part} failed: {short_failure_reason(exc)}"
 
 
 def _format_alert_body(
@@ -253,6 +265,71 @@ def _format_alert_body(
     )
 
 
+def _send_with_retries(
+    notifier: BaseNotifier,
+    payload: BaseModel,
+    *,
+    retries: int,
+    retry_delay_ms: int,
+) -> tuple[Exception | None, int]:
+    """Send to one notifier, retrying a retryable failure up to *retries* times.
+
+    Returns ``(error, attempts_made)``; the error is None on success.
+    """
+    last_exc: Exception | None = None
+    attempts_made = 0
+    for attempt in range(1 + retries):
+        attempts_made = attempt + 1
+        try:
+            notifier.send(payload)
+            return None, attempts_made
+        except Exception as exc:
+            last_exc = exc
+            if attempt < retries and is_retryable_error(exc):
+                delay_s = retry_delay_ms / 1000.0
+                log.warning(
+                    "Notifier %s attempt %d/%d failed: %s — retrying in %.1fs",
+                    type(notifier).__name__, attempts_made, 1 + retries,
+                    exc, delay_s,
+                )
+                time.sleep(delay_s)
+            else:
+                # Non-retryable (e.g. 4xx) or last attempt — stop retrying
+                break
+    return last_exc, attempts_made
+
+
+def _alert_failure(
+    notifier: BaseNotifier,
+    exc: Exception,
+    *,
+    relay_name: str | None,
+    attempts: int,
+) -> None:
+    """Email the operator about a failed notifier. Never raises."""
+    notifier_name = type(notifier).__name__
+    instance = notifier.instance_label or "-"
+    try:
+        send_alert(
+            subject=_format_alert_subject(notifier_name, exc, relay_name),
+            body=_format_alert_body(
+                notifier, exc,
+                relay_name=relay_name,
+                attempts=attempts,
+            ),
+            key=f"{notifier_name}:{relay_name or '-'}:{instance}",
+        )
+    except Exception:
+        log.exception(
+            "send_alert raised — suppressing to preserve notify contract",
+        )
+
+
+def _recorded_name(notifier: BaseNotifier) -> str:
+    """The name a notifier is recorded under in the deliveries db."""
+    return notifier.display_name or type(notifier).__name__
+
+
 def notify(
     notifiers: list[BaseNotifier],
     payload: BaseModel,
@@ -260,6 +337,8 @@ def notify(
     retries: int = 0,
     retry_delay_ms: int = 1000,
     relay_name: str | None = None,
+    record_deliveries: bool = False,
+    paused_notifiers: Sequence[PausedNotifier] = (),
 ) -> None:
     """Dispatch payload to all configured notifiers.
 
@@ -271,70 +350,160 @@ def notify(
     A failed backend (after retries exhausted) also triggers an operational
     email alert via :mod:`relay_core.alerter` — best-effort, throttled, and
     fully optional (silent no-op when alert env vars are unset).
+
+    ``record_deliveries`` (web console only) writes one deliveries db row
+    per notifier and changes two things:
+
+    * A notifier that fails with a retryable error while another succeeds
+      is queued in the deliveries db, and the delivery retry worker sends
+      it the payload
+      again. Returning normally then means "delivered, or durably queued",
+      so the caller still marks the fills.
+    * A notifier the deliveries db already holds this delivery for (delivered, or
+      queued for retry) is not sent it again.
+
+    Pass it only where the fills are marked afterwards. Sends that are
+    repeated on purpose or that share a ``deliveryId`` with a later real
+    delivery (replay, preliminary fills, test deliveries) must not record.
+    ``paused_notifiers`` get a ``skipped`` row and are never sent.
+
+    Raises:
+        NotificationError: Every backend failed.
+        RetryNotQueuedError: ``record_deliveries`` only — a retry could not
+            be queued. The caller must NOT mark fills.
     """
     log_payload(relay_name, payload)
 
+    if not record_deliveries:
+        _dispatch(
+            notifiers, payload,
+            retries=retries, retry_delay_ms=retry_delay_ms, relay_name=relay_name,
+            recorder=None, served_ids=frozenset(),
+        )
+        return
+
+    if not isinstance(payload, WebhookPayloadTrades):
+        raise RuntimeError(
+            f"Cannot record the delivery of a {type(payload).__name__}: only "
+            "payloads with a deliveryId can be recorded"
+        )
+    with open_delivery_recorder(
+        delivery_id=payload.deliveryId, relay=payload.relay,
+    ) as recorder:
+        for paused in paused_notifiers:
+            recorder.record_skipped(paused)
+        # Only a payload with trades has an id derived from broker
+        # identifiers. An errors-only payload hashes its error text, and
+        # the same text can legitimately be reported twice.
+        served_ids = recorder.find_served_notifier_ids() if payload.data else set()
+        _dispatch(
+            notifiers, payload,
+            retries=retries, retry_delay_ms=retry_delay_ms, relay_name=relay_name,
+            recorder=recorder, served_ids=served_ids,
+        )
+
+
+def _dispatch(
+    notifiers: list[BaseNotifier],
+    payload: BaseModel,
+    *,
+    retries: int,
+    retry_delay_ms: int,
+    relay_name: str | None,
+    recorder: DeliveryRecorder | None,
+    served_ids: AbstractSet[str],
+) -> None:
+    """Send *payload* to each notifier and settle the outcome (see ``notify``)."""
     if not notifiers:
         log.info("No notifiers configured — skipping notification")
         return
 
     succeeded = 0
-    failures: list[tuple[str, Exception]] = []
+    failed: list[tuple[BaseNotifier, Exception, int]] = []
 
     for notifier in notifiers:
-        last_exc: Exception | None = None
-        attempts_made = 0
-        for attempt in range(1 + retries):
-            attempts_made = attempt + 1
-            try:
-                notifier.send(payload)
-                succeeded += 1
-                last_exc = None
-                break
-            except Exception as exc:
-                last_exc = exc
-                if attempt < retries and _is_retryable(exc):
-                    delay_s = retry_delay_ms / 1000.0
-                    log.warning(
-                        "Notifier %s attempt %d/%d failed: %s — retrying in %.1fs",
-                        type(notifier).__name__, attempts_made, 1 + retries,
-                        exc, delay_s,
-                    )
-                    time.sleep(delay_s)
-                else:
-                    # Non-retryable (e.g. 4xx) or last attempt — stop retrying
-                    break
-
-        if last_exc is not None:
-            notifier_name = type(notifier).__name__
-            log.error(
-                "Notifier %s failed after %d attempt(s): %s",
-                notifier_name, attempts_made, last_exc,
+        if notifier.instance_label in served_ids:
+            # Reached only when an earlier dispatch of this delivery got
+            # this far and the fills were then left unmarked (a crash, or
+            # a failed mark).
+            log.info(
+                "Notifier %s already has this delivery (or a retry of it "
+                "is queued) — not sent again",
+                type(notifier).__name__,
             )
-            failures.append((notifier_name, last_exc))
-            instance = notifier.instance_label or "-"
-            try:
-                send_alert(
-                    subject=_format_alert_subject(notifier_name, last_exc, relay_name),
-                    body=_format_alert_body(
-                        notifier, last_exc,
-                        relay_name=relay_name,
-                        attempts=attempts_made,
-                    ),
-                    key=f"{notifier_name}:{relay_name or '-'}:{instance}",
+            succeeded += 1
+            continue
+
+        last_exc, attempts_made = _send_with_retries(
+            notifier, payload, retries=retries, retry_delay_ms=retry_delay_ms,
+        )
+        if last_exc is None:
+            succeeded += 1
+            if recorder is not None:
+                # Written at once, not after the loop: if the process dies
+                # before the fills are marked, the re-send skips this notifier.
+                recorder.record_delivered(
+                    notifier.instance_label, _recorded_name(notifier),
+                    attempts=attempts_made,
                 )
-            except Exception:
-                log.exception(
-                    "send_alert raised — suppressing to preserve notify contract",
-                )
+            continue
+
+        log.error(
+            "Notifier %s failed after %d attempt(s): %s",
+            type(notifier).__name__, attempts_made, last_exc,
+        )
+        failed.append((notifier, last_exc, attempts_made))
+        _alert_failure(
+            notifier, last_exc, relay_name=relay_name, attempts=attempts_made,
+        )
+
+    failures = [(type(notifier).__name__, exc) for notifier, exc, _ in failed]
 
     if succeeded == 0:
+        if recorder is not None:
+            # Nothing is marked, so the engine sends these fills again;
+            # no retry is queued as well.
+            for notifier, exc, attempts_made in failed:
+                recorder.record_failed(
+                    notifier.instance_label, _recorded_name(notifier),
+                    attempts=attempts_made, error=short_failure_reason(exc),
+                    engine_resends=True,
+                )
         raise NotificationError(failures)
 
-    if failures:
-        names = ", ".join(name for name, _ in failures)
+    if not failed:
+        return
+
+    names = ", ".join(name for name, _ in failures)
+    if recorder is None:
         log.warning(
             "%d/%d notifier(s) failed: %s — fills will be marked processed"
             " (partial success)",
-            len(failures), len(notifiers), names,
+            len(failed), len(notifiers), names,
         )
+        return
+
+    # Partial success: the fills are about to be marked, so the engine will
+    # not send them again. Every retryable failure must be committed to the
+    # deliveries db before this returns — queue_retry raises if it cannot be.
+    queued = 0
+    payload_json = payload.model_dump_json()
+    for notifier, exc, attempts_made in failed:
+        notifier_id = notifier.instance_label
+        if not is_retryable_error(exc):
+            recorder.record_failed(
+                notifier_id, _recorded_name(notifier),
+                attempts=attempts_made, error=short_failure_reason(exc),
+                engine_resends=False,
+            )
+        elif recorder.queue_retry(
+            notifier_id, _recorded_name(notifier),
+            attempts=attempts_made, error=short_failure_reason(exc),
+            payload_json=payload_json,
+        ):
+            queued += 1
+    log.warning(
+        "%d/%d notifier(s) failed: %s — fills will be marked processed;"
+        " %d queued for retry in the deliveries db, %d not retried",
+        len(failed), len(notifiers), names, queued, len(failed) - queued,
+    )

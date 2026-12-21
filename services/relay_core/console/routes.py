@@ -5,7 +5,8 @@ Routes (all under ``CONSOLE_API_PREFIX``; all but the login need a session):
     POST   /session                 — log in
     GET    /session                 — current session
     DELETE /session                 — log out
-    GET    /notifiers               — list (no secrets)
+    GET    /notifiers               — list (no secrets), with each notifier's
+                                      delivery summary from the deliveries db
     POST   /notifiers               — create
     POST   /notifiers/test          — test delivery with unsaved values
     GET    /notifiers/{id}          — read one
@@ -22,6 +23,7 @@ running relays — no restart.
 import asyncio
 import functools
 import logging
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -31,6 +33,8 @@ from typing import TYPE_CHECKING, TypeVar, get_args
 from aiohttp import web
 from pydantic import BaseModel, TypeAdapter, ValidationError
 
+from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.store import count_deliveries_by_notifier
 from relay_core.notifier.webhook import debug_webhook_url
 from shared import RelayName
 
@@ -52,6 +56,7 @@ from .auth import (
 from .models import (
     LoginRequest,
     NotifierCreate,
+    NotifierDeliverySummary,
     NotifierListResponse,
     NotifierPatch,
     NotifierTestResult,
@@ -233,6 +238,32 @@ def _list_sync() -> list[NotifierRecord]:
         return load_records(list_notifiers(conn))
 
 
+def _summarise_deliveries_sync(
+    notifier_ids: set[str],
+) -> dict[str, NotifierDeliverySummary] | None:
+    """Summarise the deliveries db for the given notifiers.
+
+    Returns None when the deliveries db cannot be read: the notifier list must
+    still load, with the delivery status shown as unknown.
+    """
+    try:
+        with connect_deliveries_db() as conn:
+            counts = count_deliveries_by_notifier(conn, int(time.time()))
+    except (sqlite3.Error, OSError):
+        log.exception("Console: cannot read the deliveries db")
+        return None
+    return {
+        notifier_id: NotifierDeliverySummary(
+            lastState=count.last_state,
+            lastAt=None if count.last_at is None else _iso(count.last_at),
+            retryingCount=count.retrying_count,
+            notDeliveredLast24hCount=count.recent_not_delivered_count,
+        )
+        for notifier_id, count in counts.items()
+        if notifier_id in notifier_ids
+    }
+
+
 def _get_sync(notifier_id: str) -> NotifierRecord | None:
     with connect() as conn:
         row = get_notifier(conn, notifier_id)
@@ -356,8 +387,12 @@ async def handle_logout(request: web.Request) -> web.StreamResponse:
 async def handle_list_notifiers(request: web.Request) -> web.StreamResponse:
     """GET /notifiers"""
     records = await asyncio.to_thread(_list_sync)
+    summaries = await asyncio.to_thread(
+        _summarise_deliveries_sync, {record.id for record in records},
+    )
     return _json(NotifierListResponse(
         notifiers=[to_view(record) for record in records],
+        deliverySummaries=summaries,
         debugOverrideActive=bool(debug_webhook_url()),
     ))
 

@@ -4,6 +4,7 @@ import { API_BASE, CSRF_HEADER } from "../api/client";
 import type {
   Notifier,
   NotifierCreate,
+  NotifierListResponse,
   NotifierPatch,
   NotifierTestResult,
   RelayName,
@@ -68,6 +69,8 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
 export class FakeApi {
   notifiers: Notifier[];
   relays: RelayName[];
+  /** Notifier id → delivery summary; null = the delivery records are unreadable. */
+  deliverySummaries: NotifierListResponse["deliverySummaries"] = {};
   debugOverrideActive = false;
   signedIn: boolean;
   /** When true every request fails at the network level. */
@@ -147,10 +150,12 @@ export class FakeApi {
     }
     if (path === "/notifiers") {
       if (method === "GET") {
-        return json(200, {
+        const list: NotifierListResponse = {
           notifiers: this.notifiers,
+          deliverySummaries: this.deliverySummaries,
           debugOverrideActive: this.debugOverrideActive,
-        });
+        };
+        return json(200, list);
       }
       const created = this.create(body as NotifierCreate);
       this.notifiers = [...this.notifiers, created];

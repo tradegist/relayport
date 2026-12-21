@@ -77,6 +77,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - **Mark-after-notify, never before.** `mark_processed_batch()` runs ONLY AFTER `notify()` succeeds. A crash between mark and notify silently drops fills permanently. Run them sequentially in the same execution context (same thread or same `asyncio.to_thread` call).
 - **Never separate mark from notify with an `await` boundary.** Keep atomic inside one synchronous block.
 - **Replay mode is the exception.** `poll --replay N` intentionally skips dedup — by design for debugging.
+- **With the deliveries db (web console on), "notify succeeds" means delivered or durably queued.** When one notifier fails while another succeeds, `notify()` commits a `retrying` row holding the payload to the deliveries db *before* it returns, and only then are the fills marked. A retry that cannot be committed raises `RetryNotQueuedError` and nothing is marked. Never mark on a partial failure without that committed row, and never queue a retry when every notifier failed. Details in `relay_core.instructions.md`.
 - **SQLite commits must be explicit.** After any `INSERT`/`UPDATE`, call `conn.commit()` immediately.
 
 ## Concurrency Safety (MANDATORY)

@@ -1,0 +1,66 @@
+import { Group, Stack, Text } from "@mantine/core";
+import {
+  IconAlertTriangle,
+  IconCircleCheck,
+  IconCircleDashed,
+  IconPlayerPause,
+  IconQuestionMark,
+  IconRefresh,
+} from "@tabler/icons-react";
+import type { ComponentType } from "react";
+
+import { relativeAge } from "../components/status/Freshness";
+import {
+  type DeliveryStatus,
+  type DeliveryStatusKind,
+  deliveryStatusLabel,
+  describeDeliveryStatus,
+  describeNotDelivered,
+} from "./deliveryStatus";
+
+interface Appearance {
+  icon: ComponentType<{ size?: number; color?: string; "aria-hidden"?: boolean }>;
+  /** Mantine colour of the icon. Grey is the default; red means "needs you". */
+  color: string;
+}
+
+// A Record over the status kinds: a new kind fails the typecheck here until
+// it is given an icon. The word next to the icon carries the state.
+const APPEARANCE: Record<DeliveryStatusKind, Appearance> = {
+  unknown: { icon: IconQuestionMark, color: "gray" },
+  paused: { icon: IconPlayerPause, color: "gray" },
+  noDeliveries: { icon: IconCircleDashed, color: "gray" },
+  retrying: { icon: IconRefresh, color: "yellow" },
+  failing: { icon: IconAlertTriangle, color: "red" },
+  healthy: { icon: IconCircleCheck, color: "green" },
+};
+
+interface DeliveryStatusCellProps {
+  status: DeliveryStatus;
+  /** Current time in ms, from one clock shared by the whole list. */
+  now: number;
+}
+
+export function DeliveryStatusCell({ status, now }: DeliveryStatusCellProps) {
+  const { icon: Icon, color } = APPEARANCE[status.kind];
+  const lastAgo = "lastAt" in status ? relativeAge(Date.parse(status.lastAt), now) : "";
+  const notDelivered = describeNotDelivered(status);
+  return (
+    <Stack gap={0}>
+      <Group gap={6} wrap="nowrap">
+        <Icon size={16} color={`var(--mantine-color-${color}-6)`} aria-hidden />
+        <Text size="sm" fw={600}>
+          {deliveryStatusLabel(status.kind)}
+        </Text>
+      </Group>
+      <Text size="xs" c="dimmed">
+        {describeDeliveryStatus(status, lastAgo)}
+      </Text>
+      {notDelivered !== null && (
+        <Text size="xs" c="red">
+          {notDelivered}
+        </Text>
+      )}
+    </Stack>
+  );
+}

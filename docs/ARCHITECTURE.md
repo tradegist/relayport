@@ -64,6 +64,7 @@ services/                  # Business-logic services
     dedup/                 # SQLite dedup library
     notifier/              # Pluggable notification backends (BaseNotifier, webhook.py)
     console/                 # Web console backend (opt-in): config store, session auth, /console/api
+    deliveries/              # Deliveries db (web console only): per-notifier records, retry worker
     routes/                # HTTP API (handle_health, handle_poll, auth middleware)
     tests/e2e/             # E2E tests (smoke + listener) + conftest with two-tier preflight
   relays/                  # Broker adapters (one package per broker)
@@ -151,6 +152,7 @@ Each adapter is a small package that wires broker-specific logic into the generi
 Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and phases: [console-plan.md](console-plan.md).
 
 - **Config store** — SQLite at `/data/config/console.db` on the `relay-config` volume. Holds the notifiers, the login sessions, and a marker recording that the one-time env import ran.
+- **Deliveries db** — `services/relay_core/deliveries/`, SQLite at `/data/config/deliveries.db` on the same volume. One row per payload (`deliveryId`) and notifier: `delivered`, `retrying`, `failed` or `skipped`. `notify()` writes it while it dispatches (only from the two call sites that mark fills afterwards). When one notifier fails with a retryable error while another succeeds, its row is committed as `retrying` with the payload before the fills are marked, and a background worker (`deliveries/retries.py`, started by `main.py`) re-sends it on `DELIVERY_RETRY_DELAYS_S`. When every notifier fails, nothing is queued: the fills stay unmarked and the engines retry as they do without the console. Exists only with the console on, because its rows are keyed on the store's notifier ids.
 - **Source of truth** — with the flag on, the registry loads notifiers from the store. The first boot imports the env-defined notifiers once; after that the store wins and notifier env vars are ignored.
 - **Live reload** — a change made through the API is written to the store, then each relay's `notifiers` list is replaced with a newly built one. The engines read that list per dispatch, so the next delivery uses it. No restart.
 - **API** — `/console/api/*` in the `relays` process (it is the only process that can swap notifier instances and run a real test delivery). Session-cookie auth with a `CONSOLE_PASSWORD` login, a required custom header on state-changing requests, and a per-client login throttle.

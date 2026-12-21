@@ -242,7 +242,11 @@ def _send_and_mark(
     ``errors`` field so consumers know a fill was skipped and why.
 
     If all notifiers fail, ``NotificationError`` propagates — fills stay
-    unprocessed and will be retried on the next event or reconnect.
+    unprocessed and will be retried on the next event or reconnect. With
+    delivery recording on (``relay.records_deliveries``), a notifier that
+    fails while another succeeds is queued in the deliveries db for retry and the
+    fills are marked; if that retry cannot be queued, ``RetryNotQueuedError``
+    propagates and the fills stay unprocessed.
     """
     relay = get_relay(relay_name)
     alias_fn = relay.dedup_aliases
@@ -349,6 +353,8 @@ def _send_and_mark(
                 retries=relay.notify_retries,
                 retry_delay_ms=relay.notify_retry_delay_ms,
                 relay_name=relay_name,
+                record_deliveries=relay.records_deliveries,
+                paused_notifiers=relay.paused_notifiers,
             )
 
             # Mark processed AFTER notify (relay-prefixed keys + orderId).
@@ -411,6 +417,9 @@ def _send_no_mark(
     # Notifier-dispatch contract: chronological order regardless of source order.
     trades.sort(key=lambda t: t.timestamp)
 
+    # Not recorded in the deliveries db: nothing is marked here, and the
+    # final fills for the same executions produce the same deliveryId — a
+    # recorded preliminary send would hold the real one back.
     notify(
         relay.notifiers,
         WebhookPayloadTrades(relay=relay_name, data=trades, errors=all_errors),

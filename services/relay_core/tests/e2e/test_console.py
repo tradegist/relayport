@@ -89,6 +89,20 @@ def test_env_notifier_was_imported_into_the_store(console_api: httpx.Client) -> 
     assert imported[0]["secrets"]["secret"]["isSet"] is True
 
 
+def test_deliveries_db_is_readable_in_the_container(console_api: httpx.Client) -> None:
+    """A null would mean the deliveries db file could not be opened on its volume.
+
+    The stack has no trade source, so no delivery is recorded here: the
+    summaries are present and hold only notifiers that exist.
+    """
+    resp = console_api.get(f"{CONSOLE_API}/notifiers")
+    assert resp.status_code == 200
+    body = resp.json()
+    summaries = body["deliverySummaries"]
+    assert isinstance(summaries, dict), body
+    assert set(summaries) <= {n["id"] for n in body["notifiers"]}
+
+
 def test_relays_are_listed(console_api: httpx.Client) -> None:
     resp = console_api.get(f"{CONSOLE_API}/relays")
     assert resp.status_code == 200

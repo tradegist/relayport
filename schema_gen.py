@@ -210,6 +210,7 @@ SCHEMA_MODELS: dict[str, list[str]] = {
         "WebhookNotifierPatch",
         "WebhookNotifierView",
         "NotifierListResponse",
+        "NotifierDeliverySummary",
         "NotifierTestResult",
         "LoginRequest",
         "SessionResponse",

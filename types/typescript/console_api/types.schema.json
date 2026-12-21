@@ -275,6 +275,51 @@
         }
       ]
     },
+    "NotifierDeliverySummary": {
+      "additionalProperties": false,
+      "description": "What the deliveries db holds for one notifier.\n\nCounts cover the deliveries db's retention period (``DELIVERY_RETENTION_DAYS``)\nunless stated otherwise.",
+      "properties": {
+        "lastState": {
+          "anyOf": [
+            {
+              "enum": [
+                "delivered",
+                "retrying",
+                "failed"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lastAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "retryingCount": {
+          "type": "integer"
+        },
+        "notDeliveredLast24hCount": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "lastState",
+        "lastAt",
+        "retryingCount",
+        "notDeliveredLast24hCount"
+      ],
+      "title": "NotifierDeliverySummary",
+      "type": "object"
+    },
     "NotifierListResponse": {
       "additionalProperties": false,
       "properties": {
@@ -284,12 +329,26 @@
           },
           "type": "array"
         },
+        "deliverySummaries": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/NotifierDeliverySummary"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "debugOverrideActive": {
           "type": "boolean"
         }
       },
       "required": [
         "notifiers",
+        "deliverySummaries",
         "debugOverrideActive"
       ],
       "title": "NotifierListResponse",
@@ -438,6 +497,9 @@
     },
     {
       "$ref": "#/$defs/NotifierListResponse"
+    },
+    {
+      "$ref": "#/$defs/NotifierDeliverySummary"
     },
     {
       "$ref": "#/$defs/NotifierTestResult"

@@ -27,6 +27,7 @@ from relay_core.console.notifiers import (
     build_notifier,
     load_records_at_startup,
     notifiers_for_relay,
+    paused_notifiers_for_relay,
     record_from_create,
     record_from_row,
     records_from_env,
@@ -40,6 +41,7 @@ from relay_core.console.store import (
     connect,
     list_notifiers,
 )
+from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.notifier.webhook import WebhookNotifier
 from shared import RelayName
 
@@ -555,6 +557,23 @@ class TestNotifiersForRelay(unittest.TestCase):
         self.assertEqual([n.instance_label for n in built], ["a", "b"])
 
 
+class TestPausedNotifiersForRelay(unittest.TestCase):
+    def test_lists_only_disabled_notifiers_in_scope(self) -> None:
+        records = [
+            _record(id="on"),
+            _record(id="off-all", name="Sheet", enabled=False),
+            _record(id="off-kraken", enabled=False, relays=["kraken"]),
+        ]
+        self.assertEqual(
+            paused_notifiers_for_relay(records, "ibkr"),
+            [PausedNotifier(id="off-all", name="Sheet")],
+        )
+        self.assertEqual(
+            [p.id for p in paused_notifiers_for_relay(records, "kraken")],
+            ["off-all", "off-kraken"],
+        )
+
+
 def _relay(name: str) -> BrokerRelay:
     return BrokerRelay(name=cast(RelayName, name), notifiers=[])
 
@@ -577,6 +596,19 @@ class TestApplyNotifiers(unittest.TestCase):
         self.assertEqual(in_flight, [])
         self.assertIsNot(relay.notifiers, in_flight)
         self.assertEqual(len(relay.notifiers), 1)
+
+    def test_paused_notifiers_are_swapped_with_the_active_ones(self) -> None:
+        relay = _relay("ibkr")
+        in_flight = relay.paused_notifiers
+        records = [_record(id="on"), _record(id="off", name="Sheet", enabled=False)]
+        with _env({}):
+            apply_notifiers([relay], records)
+        self.assertEqual(relay.paused_notifiers, [PausedNotifier(id="off", name="Sheet")])
+        self.assertEqual(in_flight, [])
+        self.assertIsNot(relay.paused_notifiers, in_flight)
+        with _env({}):
+            apply_notifiers([relay], [_record(id="on")])
+        self.assertEqual(relay.paused_notifiers, [])
 
     def test_removing_every_notifier_empties_the_relay(self) -> None:
         relay = _relay("ibkr")

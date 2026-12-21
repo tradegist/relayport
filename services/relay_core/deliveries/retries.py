@@ -1,0 +1,238 @@
+"""Delivery retry worker.
+
+Re-sends the ``retrying`` rows: payloads that reached some of a relay's
+notifiers but not this one. The fills behind them are already marked
+processed, so the engines will not send them again — this worker is the
+only thing that still can.
+
+Each attempt uses the notifier's *current* stored configuration, so an
+operator who corrects a URL or a secret fixes the pending retries too.
+"""
+
+import asyncio
+import logging
+import sqlite3
+import time
+from collections.abc import Callable
+
+from pydantic import ValidationError
+
+from relay_core.alerter import send_alert
+from relay_core.console.notifiers import (
+    NotifierRecord,
+    applies_to_relay,
+    build_notifier,
+    load_records,
+)
+from relay_core.console.store import connect as connect_config_store
+from relay_core.console.store import list_notifiers
+from relay_core.notifier import is_retryable_error, short_failure_reason
+from relay_core.notifier.base import BaseNotifier
+from relay_core.notifier.models import WebhookPayloadTrades
+
+from .settings import get_delivery_retention_days, get_delivery_retry_delays_s
+from .store import DueRetry, connect, list_due_retries, prune, record_retry_outcome
+
+log = logging.getLogger("deliveries.retries")
+
+# Seconds between two looks at the deliveries db for due retries.
+RETRY_CHECK_INTERVAL_S = 30
+PRUNE_INTERVAL_S = 24 * 3600
+
+
+def _load_notifier_records() -> dict[str, NotifierRecord]:
+    with connect_config_store() as conn:
+        return {record.id: record for record in load_records(list_notifiers(conn))}
+
+
+def _alert_abandoned_delivery(
+    retry: DueRetry, notifier: BaseNotifier, *, reason: str, retries_made: int,
+) -> None:
+    """Email the operator that a delivery will not be retried again.
+
+    Explicit fields only — never the payload, which holds account data.
+    """
+    send_alert(
+        subject=(
+            f"[relayport] {retry.notifier_name} ({retry.relay}): "
+            f"delivery not delivered — {reason}"
+        ),
+        body=(
+            f"Notifier:    {retry.notifier_name}\n"
+            f"Relay:       {retry.relay}\n"
+            f"Destination: {notifier.destination}\n"
+            f"Delivery id: {retry.key.delivery_id}\n"
+            f"Retries:     {retries_made}\n"
+            f"Failure:     {reason}\n"
+            "\n"
+            "The other notifiers of this relay received this delivery; this "
+            "one did not, and RelayPort has stopped retrying it. The trades "
+            "are marked as processed, so they will not be sent again.\n"
+            "\n"
+            "Trade payload is intentionally omitted (may contain account data).\n"
+        ),
+        # One key per notifier: a run of abandoned deliveries produces one
+        # email per cooldown window, and each one is still logged.
+        key=f"delivery-abandoned:{retry.key.notifier_id}",
+    )
+
+
+def _retry_delivery(
+    conn: sqlite3.Connection,
+    retry: DueRetry,
+    record: NotifierRecord | None,
+    delays_s: tuple[int, ...],
+    clock: Callable[[], float],
+) -> None:
+    """Send one due delivery again and record what happened.
+
+    Logs name a notifier by its store id: its name is free text the
+    operator typed, which may hold a domain or an address.
+    """
+    delivery_id = retry.key.delivery_id
+
+    if record is None:
+        log.warning(
+            "Delivery %s: notifier %s was deleted — its retry is dropped",
+            delivery_id, retry.key.notifier_id,
+        )
+        record_retry_outcome(
+            conn, retry.key, state="failed", was_sent=False,
+            error="Notifier was deleted", now=int(clock()),
+        )
+        return
+
+    if not record.enabled or not applies_to_relay(record, retry.relay):
+        # Skipped, not queued: pausing a notifier stops its pending
+        # retries too, and turning it back on does not resume them.
+        log.warning(
+            "Delivery %s: notifier %s is paused or no longer applies to "
+            "relay %s — its retry is dropped",
+            delivery_id, record.id, retry.relay,
+        )
+        record_retry_outcome(
+            conn, retry.key, state="skipped", was_sent=False,
+            error=None, now=int(clock()),
+        )
+        return
+
+    notifier = build_notifier(record)
+    retries_made = retry.retry_count + 1
+    try:
+        # A validation error's text echoes the stored payload (account
+        # data), so it is neither logged nor chained.
+        try:
+            payload = WebhookPayloadTrades.model_validate_json(retry.payload_json)
+        except ValidationError:
+            raise RuntimeError("Stored payload is not a valid trades payload") from None
+        notifier.send(payload)
+    except Exception as exc:
+        # Reason only: an HTTP error's message embeds the destination URL.
+        reason = short_failure_reason(exc)
+        if is_retryable_error(exc) and retries_made < len(delays_s):
+            delay_s = delays_s[retries_made]
+            log.warning(
+                "Delivery %s: retry %d/%d to notifier %s failed (%s) — next "
+                "retry in %ds",
+                delivery_id, retries_made, len(delays_s), record.id, reason, delay_s,
+            )
+            now = int(clock())
+            record_retry_outcome(
+                conn, retry.key, state="retrying", was_sent=True,
+                error=reason, now=now, next_attempt_at=now + delay_s,
+            )
+            return
+        log.error(
+            "Delivery %s: notifier %s still failing after %d retry(ies) (%s) — "
+            "giving up; the trades are marked processed and will not be sent "
+            "to it again",
+            delivery_id, record.id, retries_made, reason,
+        )
+        record_retry_outcome(
+            conn, retry.key, state="failed", was_sent=True,
+            error=reason, now=int(clock()),
+        )
+        _alert_abandoned_delivery(
+            retry, notifier, reason=reason, retries_made=retries_made,
+        )
+        return
+
+    log.info(
+        "Delivery %s: delivered to notifier %s on retry %d",
+        delivery_id, record.id, retries_made,
+    )
+    record_retry_outcome(
+        conn, retry.key, state="delivered", was_sent=True,
+        error=None, now=int(clock()),
+    )
+
+
+def retry_due_deliveries(clock: Callable[[], float] = time.time) -> int:
+    """Send every due ``retrying`` delivery once. Returns how many were handled.
+
+    Blocking (SQLite and HTTP, up to the notifier's timeout per delivery)
+    — call from a worker thread. Opens its own connections. One failing
+    delivery does not stop the others.
+    """
+    with connect() as conn:
+        due = list_due_retries(conn, int(clock()))
+        if not due:
+            return 0
+        records = _load_notifier_records()
+        delays_s = get_delivery_retry_delays_s()
+        for retry in due:
+            try:
+                _retry_delivery(
+                    conn, retry, records.get(retry.key.notifier_id), delays_s, clock,
+                )
+            except Exception:
+                # The row stays due and is tried again on the next check.
+                log.exception(
+                    "Delivery %s: unexpected error while retrying it",
+                    retry.key.delivery_id,
+                )
+    return len(due)
+
+
+def prune_old_deliveries(clock: Callable[[], float] = time.time) -> int:
+    """Delete deliveries db rows past ``DELIVERY_RETENTION_DAYS``. Blocking."""
+    days = get_delivery_retention_days()
+    with connect() as conn:
+        deleted = prune(conn, days=days, now=int(clock()))
+    if deleted:
+        log.info("Deliveries db: pruned %d row(s) older than %d days", deleted, days)
+    return deleted
+
+
+def validate_delivery_settings() -> None:
+    """Read the delivery env vars so a bad value stops the relay at boot.
+
+    Raises:
+        SystemExit: When DELIVERY_RETENTION_DAYS or DELIVERY_RETRY_DELAYS_S
+            is invalid.
+    """
+    get_delivery_retention_days()
+    get_delivery_retry_delays_s()
+
+
+async def run_delivery_retries() -> None:
+    """Retry due deliveries forever, and prune the deliveries db once a day.
+
+    One iteration runs at a time, so two workers never send the same row.
+    """
+    last_prune_at: float | None = None
+    while True:
+        now = time.monotonic()
+        if last_prune_at is None or now - last_prune_at >= PRUNE_INTERVAL_S:
+            # Counted as done even when it fails: a deliveries db that cannot be
+            # pruned must not be hammered every cycle, nor block the retries.
+            last_prune_at = now
+            try:
+                await asyncio.to_thread(prune_old_deliveries)
+            except Exception:
+                log.exception("Deliveries db prune failed — next try in a day")
+        try:
+            await asyncio.to_thread(retry_due_deliveries)
+        except Exception:
+            log.exception("Delivery retry cycle failed — will try again")
+        await asyncio.sleep(RETRY_CHECK_INTERVAL_S)

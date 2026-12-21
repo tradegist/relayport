@@ -275,10 +275,38 @@ NotifierView = WebhookNotifierView
 # ── Notifier endpoints ───────────────────────────────────────────────
 
 
+class NotifierDeliverySummary(BaseModel):
+    """What the deliveries db holds for one notifier.
+
+    Counts cover the deliveries db's retention period (``DELIVERY_RETENTION_DAYS``)
+    unless stated otherwise.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Outcome of the most recently updated delivery. Deliveries skipped
+    # because the notifier was paused are left out; null when there is no
+    # other kind.
+    lastState: Literal["delivered", "retrying", "failed"] | None
+    # When that delivery was last updated, ISO-8601 UTC. Null with lastState.
+    lastAt: str | None
+    # Deliveries waiting for their next retry right now.
+    retryingCount: int
+    # Deliveries the relay gave up on in the last 24 hours: the trades are
+    # marked processed and this notifier never accepted them. A failure the
+    # relay is still going to send again is not counted.
+    notDeliveredLast24hCount: int
+
+
 class NotifierListResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     notifiers: list[NotifierView]
+    # Notifier id → its delivery summary. A notifier with no recorded
+    # delivery has no entry. Null when the deliveries db could not be
+    # read: the console must then show the delivery status as unknown, not
+    # as "no deliveries".
+    deliverySummaries: dict[str, NotifierDeliverySummary] | None
     # True while DEBUG_WEBHOOK_PATH routes every webhook to the debug
     # inbox — the configured destinations shown are not where trades go.
     debugOverrideActive: bool

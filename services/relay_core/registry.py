@@ -14,6 +14,7 @@ from relay_core.console.notifiers import (
     NotifierRecord,
     load_records_at_startup,
     notifiers_for_relay,
+    paused_notifiers_for_relay,
 )
 from relay_core.console.settings import is_web_console_enabled
 from relay_core.health import get_outage_alert_after_s
@@ -116,6 +117,11 @@ def load_relays() -> list[BrokerRelay]:
             )
         retries, retry_delay_ms = load_retry_config(prefix=prefix)
         relay = _load_adapter(name, notifiers)
+        if console_records is not None:
+            # Store-defined notifiers have a stable id, which is what the
+            # deliveries db keys its rows on.
+            relay.records_deliveries = True
+            relay.paused_notifiers = paused_notifiers_for_relay(console_records, name)
         relay.notify_retries = retries
         relay.notify_retry_delay_ms = retry_delay_ms
         relay.outage_alert_after_s = get_outage_alert_after_s(name)
