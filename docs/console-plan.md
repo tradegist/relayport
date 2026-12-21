@@ -314,6 +314,8 @@ How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-
 - Read-only status first: poller and listener health per relay.
 - Then add / edit / delete. Relay settings are read through env getters and the engines start once at boot, so the first version applies changes with a controlled restart ("Save and restart"), not a live reload.
 - Broker credentials move into the store here. Revisit encryption at rest before this ships.
+- First-time import is not designed. The natural choice is the notifier rule: import relays from env once, after which the store wins over `RELAYS` and the broker env vars.
+- The local stack needs a new off switch in the same change. Today `RELAYS=` in the `.env.local` template is what keeps a fresh local stack from polling real broker accounts; once the store wins over env, that line stops working. The switch must keep stored relays from starting (no polling, no listener) while the API and console still run, and the template (`env_examples/env.local`) must set it.
 
 ## Open questions
 
