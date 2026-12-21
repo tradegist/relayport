@@ -33,9 +33,11 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make ibkr-flex-refresh Request a fresh IBKR Flex report, then download it
   make test-webhook      Send sample trades to webhook endpoint
   make types             Regenerate TypeScript + Python types from Pydantic models
-  make test              Run unit tests (pytest)
-  make typecheck         Run mypy strict type checking
-  make lint              Run ruff linter (FIX=1 to auto-fix)
+  make test              Run unit tests (pytest + the web console's Vitest)
+  make typecheck         Run mypy strict type checking (+ tsc)
+  make lint              Run ruff linter (FIX=1 to auto-fix) + ESLint on the web console
+  make console-dev       Web console dev server with hot reload (API=http://localhost:15011)
+  make console-build     Build the web console bundle into services/console/dist/
   make e2e               Run E2E tests (starts/stops stack automatically)
   make e2e-up            Start E2E test stack (relays + debug)
   make e2e-run           Run E2E tests (stack must be up)
@@ -108,11 +110,14 @@ This runs a full pre-deploy pipeline before anything reaches the droplet:
 
 1. Verify you're on `main` (aborts on feature branches)
 2. Verify working tree is clean (aborts on uncommitted changes)
-3. `make typecheck` — mypy strict type checking
-4. `make test` — all unit tests
-5. `rsync` project files to the droplet (respects `.gitignore`, excludes `.env`, `.env.relays`, `.env.droplet`)
-6. Push `.env` + `.env.relays`
-7. `docker compose up -d --build --force-recreate`
+3. `make typecheck` — mypy strict type checking (and `tsc`)
+4. `make lint` — ruff and ESLint
+5. `make test` — all unit tests
+6. `make e2e` — E2E tests (skip with `SKIP_E2E=1`)
+7. Build the web console bundle (`npm ci` + `npm run build` in `services/console/`)
+8. `rsync` project files to the droplet (respects `.gitignore`, excludes `.env`, `.env.relays`, `.env.droplet`), then the built bundle
+9. Push `.env` + `.env.relays`
+10. `docker compose up -d --build --force-recreate`
 
 If any step fails, the deploy aborts — nothing reaches the droplet.
 
@@ -126,9 +131,9 @@ make sync LOCAL_FILES=1  # deploy to your droplet
 ## Testing
 
 ```bash
-make test        # run pytest (all unit tests)
-make typecheck   # strict mypy checking
-make lint        # run ruff linter
+make test        # run pytest and the web console's Vitest (all unit tests)
+make typecheck   # strict mypy checking, plus tsc
+make lint        # run ruff, plus ESLint on the web console
 ```
 
 ### E2E tests

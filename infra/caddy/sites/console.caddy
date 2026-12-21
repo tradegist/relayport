@@ -1,0 +1,13 @@
+# Web console (only answers when WEB_CONSOLE_ENABLED is on).
+#
+# Two upstreams under one prefix. Caddy sorts `handle` blocks by path
+# specificity, so /console/api/* always wins over /console/*, whatever the
+# order of the blocks and of the imported snippets.
+redir /console /console/ 308
+
+handle /console/api/* {
+    reverse_proxy relays:8000
+}
+handle /console/* {
+    reverse_proxy console:80
+}

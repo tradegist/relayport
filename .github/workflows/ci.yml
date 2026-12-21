@@ -19,6 +19,15 @@ jobs:
         with:
           python-version: "3.11"
 
+      # The web console (services/console) is linted, type-checked, tested and
+      # built with Node. `make lint` / `typecheck` / `test` run its npm scripts
+      # and install its dependencies (`npm ci`) on first use.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: services/console/package-lock.json
+
       - name: Install dependencies
         run: make deps PYTHON=python3 PIP=pip
 
@@ -39,3 +48,7 @@ jobs:
 
       - name: Run unit tests
         run: make test PYTHON=python3
+
+      # Proves the bundle the CLI ships at deploy time still builds.
+      - name: Build the web console bundle
+        run: make console-build

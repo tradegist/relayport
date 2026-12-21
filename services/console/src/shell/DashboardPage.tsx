@@ -1,0 +1,97 @@
+import { Alert, AppShell, Button, Container, Group, Stack, Text, Title } from "@mantine/core";
+import { IconBug, IconLogout, IconPlugConnectedX } from "@tabler/icons-react";
+import { Outlet, useLocation } from "react-router";
+
+import { useLogout, useNotifiers, useRelays } from "../api/queries";
+import { NotifiersSection } from "../notifiers/NotifiersSection";
+import { Freshness, relativeAge, useNow } from "./Freshness";
+
+function StaleBanner({ updatedAt }: { updatedAt: number }) {
+  const now = useNow();
+  return (
+    <Alert color="red" icon={<IconPlugConnectedX />} title="Can't reach RelayPort">
+      What you see was loaded {relativeAge(updatedAt, now)} and may be out of date. The console
+      keeps retrying.
+    </Alert>
+  );
+}
+
+/**
+ * The single dashboard page. Phase 1 holds the notifiers only; later phases
+ * add status, alerts and trades above them.
+ */
+export function DashboardPage() {
+  const location = useLocation();
+  // A drawer route is open: stop refreshing so a refetch cannot move the
+  // data under the form the operator is filling in.
+  const formOpen = location.pathname !== "/";
+
+  const notifiers = useNotifiers({ paused: formOpen });
+  const relays = useRelays();
+  const logout = useLogout();
+
+  // Two failed fetches in a row (the query retries once) while older data is
+  // still on screen: say so, since that data can no longer be trusted.
+  const isStale = notifiers.isError && notifiers.data !== undefined;
+
+  const refresh = () => {
+    void notifiers.refetch();
+    void relays.refetch();
+  };
+
+  return (
+    <AppShell header={{ height: 56 }} padding="md">
+      <AppShell.Header>
+        <Container size="lg" h="100%">
+          <Group h="100%" justify="space-between" wrap="nowrap">
+            <Title order={1} size="h4">
+              RelayPort
+            </Title>
+            <Group gap="sm" wrap="nowrap">
+              <Freshness
+                updatedAt={notifiers.dataUpdatedAt}
+                isFetching={notifiers.isFetching}
+                onRefresh={refresh}
+              />
+              <Button
+                variant="default"
+                size="xs"
+                leftSection={<IconLogout size={16} />}
+                loading={logout.isPending}
+                onClick={() => {
+                  logout.mutate();
+                }}
+              >
+                Log out
+              </Button>
+            </Group>
+          </Group>
+        </Container>
+      </AppShell.Header>
+
+      <AppShell.Main>
+        <Container size="lg" px={0}>
+          <Stack gap="md">
+            {isStale && <StaleBanner updatedAt={notifiers.dataUpdatedAt} />}
+            {notifiers.data?.debugOverrideActive === true && (
+              <Alert color="yellow" icon={<IconBug />} title="Debug mode is on" role="note">
+                <Text size="sm">
+                  <code>DEBUG_WEBHOOK_PATH</code> is set on the server, so every webhook goes to the
+                  debug inbox instead of the destinations shown below.
+                </Text>
+              </Alert>
+            )}
+            <NotifiersSection
+              notifiers={notifiers}
+              relays={relays.data?.relays.map((relay) => relay.name) ?? null}
+              isStale={isStale}
+            />
+          </Stack>
+        </Container>
+      </AppShell.Main>
+
+      {/* The drawer routes render here, over the dashboard. */}
+      <Outlet />
+    </AppShell>
+  );
+}

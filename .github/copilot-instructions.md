@@ -35,7 +35,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 ## Type Safety (MANDATORY)
 
 - **Python >= 3.11.** Uses `X | None` natively (no `from __future__ import annotations`). Docker uses `python:3.11-slim`.
-- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass.
+- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. All three also cover the web console UI in `services/console/` (tsc, Vitest, ESLint), which needs Node.js and installs its npm dependencies on first use.
 - **Run E2E tests after modifying any E2E test OR infrastructure file** (`docker-compose*.yml`, `Dockerfile`, `Caddyfile`, anything under `infra/`). Workflow: `make e2e-up` → `make e2e-run` → fix → repeat → `make e2e-down` only after pass.
 - **Every Python file must be covered by `make typecheck`.** New module → add to the mypy invocation in Makefile. Files inside an existing whole-directory target (`cli/`, `services/relay_core/`) are covered automatically.
 - **Register new modules in `pyproject.toml`** (`testpaths`, `tool.ruff.src`, `known-first-party`, Makefile `lint:`/`typecheck:`). Exception: `cli/` is already whole-directory.

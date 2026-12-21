@@ -16,6 +16,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 | `services/relays/kraken/` | [services/relays/kraken/CLAUDE.md](services/relays/kraken/CLAUDE.md) |
 | `services/market_data/` | [services/market_data/CLAUDE.md](services/market_data/CLAUDE.md) — Yahoo client, error hierarchy |
 | `services/debug/` | [services/debug/CLAUDE.md](services/debug/CLAUDE.md) |
+| `services/console/` | [services/console/CLAUDE.md](services/console/CLAUDE.md) — web console UI (React): generated API types, write-only secrets, tests, image |
 | `services/shared/` | [services/shared/CLAUDE.md](services/shared/CLAUDE.md) |
 | `infra/` | [infra/CLAUDE.md](infra/CLAUDE.md) — Caddy snippets, `route_prefixes` |
 | `types/` | [types/CLAUDE.md](types/CLAUDE.md) — TS + Python types regeneration |
@@ -57,7 +58,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 ## Type Safety (MANDATORY)
 
 - **Python >= 3.11.** Uses `X | None` union syntax natively (no `from __future__ import annotations`). Docker images use `python:3.11-slim`.
-- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. `make typecheck` also runs `tsc --noEmit` on `types/typescript/`.
+- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. `make typecheck` also runs `tsc --noEmit` on `types/typescript/`. All three also cover the web console UI in `services/console/` (tsc, Vitest, ESLint), which needs Node.js and installs its npm dependencies on first use.
 - **Run E2E tests after modifying any E2E test OR infrastructure file** (`docker-compose*.yml`, `Dockerfile`, `Caddyfile`, anything under `infra/`). Workflow:
   1. `make e2e-up` — start the stack (idempotent).
   2. `make e2e-run` — run tests.

@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phase 0 implemented** (backend foundations, behind `WEB_CONSOLE_ENABLED`); phases 1–5 not started. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`); phases 2–5 not started. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -71,7 +71,30 @@ Implementation choices made while building the backend. They are in the code; ch
 | Test payload | The normal trades payload with `data: []` and a marker in `errors` | A receiver that books trades has nothing to book; no contract change |
 | Type export | New `ConsoleApi` TypeScript namespace; not in the Python types package | The console API is a UI contract, not the public webhook contract |
 | Import scoping | A relay with any relay-prefixed notifier var gets its own notifier; the rest share the generic one | Mirrors how the registry resolves env today |
-| Routing | No Caddy snippet yet | The API stays off the public internet until the UI ships in phase 1 |
+| Routing | No Caddy snippet in phase 0 | The API stayed off the public internet until the UI shipped (phase 1 added `console.caddy`) |
+
+### Chosen during phase 1
+
+Implementation choices made while building the UI and its delivery. Where one departs from a row above, this table is what the code does.
+
+| Topic | Choice | Reason |
+| --- | --- | --- |
+| Versions | React 19.3, Mantine 9.9, React Router 8, TanStack Query 5, Vite 8, Vitest 5, TypeScript 6.0 | Current at the time. Mantine 9 does require React 19.2+ (checked against the registry). TypeScript stays on 6.0 because typescript-eslint does not support 7 yet |
+| When the bundle is built | As the last pre-deploy check (`_run_checks`), not inside `_sync_local_files` | A standalone `make deploy` runs Terraform between the checks and the rsync; building first means a failed build leaves nothing half-provisioned |
+| Hook shape | `CoreConfig.build_artifacts_fn` (build) plus `CoreConfig.artifact_dirs` (what to ship) | The build can fail and belongs with the checks; shipping is a fixed list and belongs with the rsync |
+| Bundle on every deploy | Built and shipped on every file-syncing deploy, whether or not the flag is on | Turning the flag on later then needs only `make sync`. It is also required: see the rsync note under "Build and deploy" |
+| Build environment | `npm ci` and `npm run build` run with only `PATH`, `HOME`, locale, proxy and npm settings | The CLI's environment holds every secret in `.env`. None belongs in third-party build tooling, and Vite embeds any `VITE_*` variable in the public bundle |
+| npm lifecycle scripts | Off (`ignore-scripts=true` in `services/console/.npmrc`) | No dependency needs one; a compromised package then cannot run code at install time |
+| Flag-off container | A Compose **profile**, not a replica count | Compose builds a scale-zero service on `up --build`, which would fail without a bundle in the E2E and local stacks. A service behind an inactive profile is not built |
+| Local UI development | Vite dev server proxying `/console/api`; the proxy drops `Secure` from the session cookie | Safari refuses a `Secure` cookie on `http://localhost`. The switch lives in the dev server only: the backend is unchanged |
+| Checks | The UI's lint, typecheck and tests are part of `make lint`, `make typecheck` and `make test` | One set of commands for the whole repo, and the CLI's pre-deploy checks cover the UI with no core change |
+| Table columns | Name, Type, Destination, Applies to, Status. No "Last delivery" column yet | A column that reads "no deliveries recorded yet" on every row is noise. It arrives with the delivery ledger (phase 2) |
+| Type picker | None while Webhook is the only type | A one-option picker is a wasted step. It arrives with the Google Sheet notifier |
+| Destination in the list | Host only; the full URL is shown in the edit drawer | Webhook URLs often carry a token in the path or query |
+| Delivery gaps | A banner whenever a relay has no enabled notifier, and a confirmation before a pause or delete that opens one | Generalises "deleting the last enabled notifier": with scoped notifiers a single relay can lose delivery while others keep it |
+| "Pause instead" | Offered when deleting an enabled notifier, with wording that it does not keep trades flowing | Pausing keeps the settings but opens the same gap as deleting |
+| Session end | Any API `401` drops the session client-side and shows the login; a deep link is restored after signing in | One rule covers expiry, logout elsewhere and a changed password |
+| Security headers | The console container sends a Content-Security-Policy that allows only its own origin (inline styles excepted, which Mantine needs) | The page handles secrets; nothing it loads should come from elsewhere |
 
 ## Architecture
 
@@ -143,28 +166,31 @@ Request and response models are registered in `SCHEMA_MODELS` so `make types` ex
 
 ### Frontend
 
+Implemented in phase 1, in `services/console/`. Rules for working on it are in [services/console/CLAUDE.md](../services/console/CLAUDE.md).
+
 - Vite, React, TypeScript strict, Mantine, TanStack Query for server state, React Router for the drawer routes, Vitest and Testing Library for tests.
-- The UX consultation reported Mantine v9.9.1 as current and that Mantine 9 requires React 19.2 or later. **Verify both when scaffolding**; they were read from mantine.dev by a sub-agent, not checked a second time.
-- Local development: the Vite dev server proxies `/console/api` to the local `relays` container.
+- API types come from the generated `ConsoleApi` namespace through a `tsconfig` path (`@relayport/types`). They are type-only imports, so nothing from `types/` is bundled.
+- Local development: `make console-dev` runs the Vite dev server, which proxies `/console/api` to a backend (`API=`, default the local `relays` container).
+- Tests run the whole app against an in-memory fake of the console API (`src/test/fakeApi.ts`) that enforces the rules the UI depends on: session, CSRF header, write-only secrets, patch semantics.
 
 ## Build and deploy
 
-The droplet never runs Node.
+Implemented in phase 1. The droplet never runs Node.
 
-1. `make sync LOCAL_FILES=1` and `make deploy` keep their guards (on `main`, clean tree) and their checks, which now include the UI's lint, typecheck and tests.
-2. The CLI then runs `npm ci` and `npm run build` in `services/console/`, producing a gitignored `dist/`. It stops with a clear message if `npm` is missing.
-3. The existing rsync is unchanged. It already skips `dist/` and `node_modules/` because both are gitignored.
+1. `make sync LOCAL_FILES=1` and `make deploy` keep their guards (on `main`, clean tree) and their checks. `make typecheck`, `make lint` and `make test` now include the UI's.
+2. As the last check, the CLI runs `npm ci` and `npm run build` in `services/console/`, producing a gitignored `dist/`. It stops with a clear message if `npm` is missing or a step fails. Nothing has been transferred or provisioned at that point.
+3. The existing rsync is unchanged. It skips `dist/` and `node_modules/` because both are gitignored.
 4. A second rsync ships `dist/` only.
 5. `docker compose up --build` copies `dist/` into the console image. That "build" is a file copy.
 
 Notes:
 
-- The main rsync uses `--delete` but does not remove the shipped bundle, because rsync does not delete excluded paths on the receiver. `.deployed-sha` survives the same way.
-- [cli/CLAUDE.md](../cli/CLAUDE.md) states that the project directory holds only source files. The shipped bundle becomes a second documented exception alongside `.deployed-sha`.
-- Plain `make sync` (env files and restart only) does not rebuild or ship the bundle; the bundle is already in the image.
-- The console container should not run when the flag is off. The debug service already does this through a replica count set in `_compose_env()`.
-- **Sibling project.** The hook changes `cli/core/sync.py` and `CoreConfig`, so the same change must be mirrored in `ibkr_bridge`, where it stays unused.
-- CI builds the bundle to prove it compiles. It does not deploy.
+- **The bundle must be shipped on every file-syncing deploy.** The main rsync uses `--delete`, and whether it removes the previous `dist/` on the droplet depends on the rsync implementation: macOS's `openrsync` removes it (checked), because the `.gitignore` filter rules are not applied on the receiving side. `.deployed-sha` survives only because it has its own `--exclude`. An earlier version of this plan assumed the bundle would survive; it does not.
+- [cli/CLAUDE.md](../cli/CLAUDE.md) states that the project directory holds only source files. The shipped bundle is a second documented exception alongside `.deployed-sha`.
+- Plain `make sync` (env files and restart only) does not rebuild or ship the bundle; the bundle is already in the image. If the `console` image does not exist yet (the flag was just turned on), Compose builds it from the `dist/` an earlier file-syncing deploy left on the droplet.
+- The console container does not run when the flag is off: it sits behind the `console` Compose profile, which `_compose_profiles()` in `cli/__init__.py` activates. Turning the flag off afterwards stops the API at once, but `docker compose up` does not remove a container whose profile is no longer active; `docker compose rm -sf console` does.
+- **Sibling project.** The hook changed `cli/core/sync.py` and `CoreConfig`. The same change is mirrored in `ibkr_bridge`, where it is unused.
+- CI lints, typechecks, tests and builds the bundle. It does not deploy, and it does not build the image.
 
 ## UX guidelines
 
@@ -190,7 +216,7 @@ Order the page by urgency, not by setup: status first, then what needs attention
 +------------------------------------+-------------------------------------+
 ```
 
-Phase 1 shows only the header, one notifiers tile and the notifiers table at full width:
+Phase 1 shows only the header, one notifiers tile and the notifiers table at full width (as built, the table has no "Last delivery" column yet — see "Chosen during phase 1"):
 
 ```
 +--------------------------------------------------------------------------+
@@ -255,12 +281,16 @@ Done when: with the flag off, existing behaviour and tests are unchanged; with t
 
 ### Phase 1 — Console shell and notifiers UI
 
-- Scaffold `services/console/` and its Dockerfile.
+**Implemented.** Code: `services/console/` (UI, image), `infra/caddy/sites/console.caddy`, the `console` service in `docker-compose.yml`, and the build-and-ship hook in `cli/`.
+
+- `services/console/` and its Dockerfile.
 - Compose service, Caddy snippet, and the routed-service checklist (see "Repo checklist").
 - The CLI build-and-ship hook, mirrored in `ibkr_bridge`.
 - Login screen, header-only shell, notifiers table, and the drawer with add / edit / delete / enable / test-send for Webhook.
 
 Done when: an operator can log in on the public domain and manage webhook notifiers end to end, on desktop and on a phone.
+
+How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-browser run of the whole flow (sign in, add with a test delivery, edit, pause, delete, log out, at desktop and phone widths) against the real image behind a real Caddy loaded with the repo's snippets. **Not checked: a deploy to a droplet.** The first one should confirm the login over HTTPS on the public domain and, in shared mode, that the host project's Caddy picks up `console.caddy`.
 
 ### Phase 2 — Delivery ledger and Google Sheet notifier
 
@@ -291,10 +321,13 @@ Done when: an operator can log in on the public domain and manage webhook notifi
 - **Google Sheet idempotency.** Appending is not idempotent, so a retry after a lost response writes a duplicate row. The row probably needs the delivery id or exec ids as a key. Not designed.
 - **Retry model for one failed notifier.** Today a retry re-sends to every notifier. The ledger makes per-notifier retries possible; the exact policy is not designed.
 - **Disabled-notifier semantics.** "Skipped, not queued" is proposed, not confirmed.
-- **Caddy `handle` ordering.** `/console/api/*` must win over `/console/*`, including in shared mode where another project's Caddy imports the snippet. Believed to work through Caddy's path-specificity sorting, but not tested. The E2E stack has no Caddy, so this needs a check on the first deploy.
+- **Shared-mode routing on a real host.** `/console/api/*` winning over `/console/*` was confirmed with a real Caddy and the repo's own Caddyfile (the adapted config orders the API route first). It has not been run inside another project's Caddy, where the snippet is imported next to that project's routes. Check on the first shared deploy.
+- **No Caddy or browser in CI.** The routing and the browser run above were done by hand. The E2E stack still has no Caddy and no console container.
+- **Flag turned off.** The `console` container keeps serving the static UI until it is removed by hand (see "Build and deploy"). The CLI could remove it; not done.
+- **`make deploy` does not validate the console env.** `_pre_sync_hook` (which checks `CONSOLE_PASSWORD`) runs on `make sync` only. A first `make deploy` with the flag on and no password starts a relay that exits at boot.
+- **Session expiry under an open form.** A `401` on save sends the operator to the login and the unsaved form is lost. Acceptable with a 24-hour session; revisit if forms grow.
 - **Test payload type.** A test delivery reuses the trades payload with no trades and a marker in `errors`. A dedicated `type: "test"` payload would be cleaner, but it changes the public webhook contract that receivers parse. Not decided.
 - **Login throttle is in memory.** A relay restart clears it. Acceptable for one operator; revisit if the console ever gets more users.
-- **Safari and local development.** The session cookie is always `Secure`. Chrome and Firefox accept that on `http://localhost`; Safari does not. Phase 1 needs a decision for local UI development (an HTTPS dev proxy, or a dev-only switch).
 - **httpx logs full request URLs.** The `httpx` logger writes each request's URL at INFO, so a webhook URL that embeds a token reaches the container logs. This predates the console, but the console makes it easier to add such destinations. Not addressed.
 - **Version display.** Stamping the bundle with the commit SHA would let the console show its version and detect a UI and API mismatch. Not decided.
 

@@ -1,0 +1,53 @@
+# Static file server for the web console bundle (inside the `console` container).
+#
+# The public Caddy (infra/caddy/sites/console.caddy) forwards /console/* here
+# with the path unchanged. /console/api/* never reaches this container: it is
+# routed to the relays service.
+{
+	admin off
+	auto_https off
+}
+
+:80 {
+	header {
+		# The bundle loads nothing from another origin. Mantine sets inline
+		# style attributes, hence 'unsafe-inline' for styles only.
+		Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	handle_path /console/* {
+		root * /srv/console
+
+		# Hashed build output: cache forever — but only a file that exists,
+		# so a 404 is never cached. A missing file stays a 404 instead of
+		# falling back to the HTML: a stale tab asking for an old hash must
+		# not receive index.html as a script.
+		@hashed {
+			path /assets/*
+			file
+		}
+		header @hashed Cache-Control "public, max-age=31536000, immutable"
+
+		@assets path /assets/*
+		handle @assets {
+			file_server
+		}
+
+		# Everything else is the single-page app: serve the file if it
+		# exists, otherwise index.html so a deep link such as
+		# /console/notifiers/<id> loads the app, which then routes it.
+		handle {
+			header Cache-Control "no-cache"
+			try_files {path} /index.html
+			file_server
+		}
+	}
+
+	handle {
+		respond 404
+	}
+}

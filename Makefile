@@ -1,4 +1,4 @@
-.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down local-up local-down logs stats ssh help
+.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down local-up local-down logs stats ssh help console-deps console-lint console-typecheck console-test console-build console-dev
 
 PROJECT = relayport
 PYTHON ?= .venv/bin/python3
@@ -8,6 +8,11 @@ JSON2TS_VERSION = 15.0.4
 TYPESCRIPT_VERSION = 5.6.3
 JSON2TS = npx --yes -p json-schema-to-typescript@$(JSON2TS_VERSION) json2ts
 TSC = npx --yes -p typescript@$(TYPESCRIPT_VERSION) tsc
+# Web console UI (React). Its npm scripts are wrapped by the console-* targets.
+CONSOLE_DIR = services/console
+# npm rewrites this file on every install, so it is newer than the lockfile
+# exactly when node_modules matches it.
+CONSOLE_DEPS = $(CONSOLE_DIR)/node_modules/.package-lock.json
 E2E_ENV = .env.test
 # SITE_DOMAIN / API_TOKEN / MD_API_TOKEN live in $(E2E_ENV) (see env_examples/env.test):
 # the base compose ${VAR:?...} guards are satisfied via --env-file, so no inline exports.
@@ -137,10 +142,10 @@ types: ## Regenerate TypeScript + Python types from Pydantic models
 	$(PYTHON) gen_python_types.py
 	$(PYTHON) -m ruff check types/python/relayport_types/ --fix --quiet
 
-test: ## Run unit tests
+test: console-test ## Run unit tests (Python + web console)
 	PYTHONPATH=.:services:services/relay_core:services/debug $(PYTHON) -m pytest -v
 
-typecheck: ## Run mypy strict type checking
+typecheck: console-typecheck ## Run mypy strict type checking (+ tsc on the types package and the web console)
 	MYPYPATH=services/relay_core:services $(PYTHON) -m mypy cli/
 	MYPYPATH=services $(PYTHON) -m mypy services/shared/
 	MYPYPATH=services $(PYTHON) -m mypy services/relay_core/
@@ -153,9 +158,31 @@ typecheck: ## Run mypy strict type checking
 	$(PYTHON) -m mypy types/python/relayport_types/
 	$(TSC) --noEmit -p types/typescript/
 
-lint: ## Run ruff linter (use FIX=1 to auto-fix)
+lint: console-lint ## Run ruff linter (use FIX=1 to auto-fix) + ESLint on the web console
 	$(PYTHON) -m ruff check services/shared/ services/relay_core/ services/relays/ services/debug/ services/market_data/ cli/ schema_gen.py gen_python_types.py gen_ts_barrels.py types/python/relayport_types/ $(if $(FIX),--fix)
-	@if grep -rn '__all__' services/ types/ cli/ --include='*.py'; then echo "ERROR: __all__ is banned — use explicit re-exports"; exit 1; fi
+	@if grep -rn '__all__' services/ types/ cli/ --include='*.py' --exclude-dir=node_modules; then echo "ERROR: __all__ is banned — use explicit re-exports"; exit 1; fi
+
+$(CONSOLE_DEPS): $(CONSOLE_DIR)/package.json $(CONSOLE_DIR)/package-lock.json
+	@command -v npm >/dev/null 2>&1 || { echo "ERROR: npm not found — the web console needs Node.js 20.19+ or 22.12+ (https://nodejs.org)"; exit 1; }
+	cd $(CONSOLE_DIR) && npm ci
+	@touch $@
+
+console-deps: $(CONSOLE_DEPS) ## Install the web console's npm dependencies (only when the lockfile changed)
+
+console-lint: $(CONSOLE_DEPS) ## Lint the web console (ESLint)
+	cd $(CONSOLE_DIR) && npm run --silent lint
+
+console-typecheck: $(CONSOLE_DEPS) ## Type-check the web console (tsc)
+	cd $(CONSOLE_DIR) && npm run --silent typecheck
+
+console-test: $(CONSOLE_DEPS) ## Run the web console's unit tests (Vitest)
+	cd $(CONSOLE_DIR) && npm run --silent test
+
+console-build: $(CONSOLE_DEPS) ## Build the web console bundle into services/console/dist/
+	cd $(CONSOLE_DIR) && npm run --silent build
+
+console-dev: $(CONSOLE_DEPS) ## Run the web console dev server on :5173 (API=http://localhost:15011 to pick the backend)
+	cd $(CONSOLE_DIR) && $(if $(API),CONSOLE_API_TARGET=$(API)) npm run dev
 
 local-up: ## Start full stack locally (no TLS, direct port access)
 	@$(auto_debug_replicas) && $(LOCAL_COMPOSE) up -d --build
