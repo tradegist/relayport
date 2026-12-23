@@ -359,7 +359,7 @@ How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-
 
 ### Phase 2 — Deliveries db and Google Sheet notifier
 
-**Part 1, the deliveries db: implemented** on the `console-deliveries-db` branch (not committed, merged or deployed when this was written). Code: `services/relay_core/deliveries/`, the recording in `services/relay_core/notifier/__init__.py`, and the "Last delivery" column in `services/console/src/notifiers/`.
+**Part 1, the deliveries db: implemented** on the `console-deliveries-db` branch (committed and pushed on 2026-12-23; not merged or deployed). Code: `services/relay_core/deliveries/`, the recording in `services/relay_core/notifier/__init__.py`, and the "Last delivery" column in `services/console/src/notifiers/`.
 
 - A per-notifier delivery record (delivery id, notifier, state, attempts, error, time).
 - Per-notifier retries built on that record: a retry goes only to the notifier that failed.
@@ -369,7 +369,7 @@ Decisions are in "Chosen during phase 2, part 1"; the design is under "Deliverie
 
 What was checked:
 
-- `make lint`, `make typecheck` and `make test` pass (1420 Python tests, 95 UI tests). The new tests cover the store, the recording in `notify()`, the retry worker, both engines against a real dedup database and a real deliveries db file, the console API and the UI column.
+- `make lint`, `make typecheck` and `make test` pass (1429 Python tests, 95 UI tests). The new tests cover the store, the recording in `notify()`, the retry worker, both engines against a real dedup database and a real deliveries db file, the console API and the UI column.
 - Type safety was checked by breaking it: mypy rejected a `skipped` state where the API allows only sent states, and `tsc` rejected a list response without `deliverySummaries`.
 - The E2E suite passes (14 passed; the 2 listener tests are skipped as usual, they need a running `ibkr_bridge`). Three tests were added: the deliveries db file opens on its volume inside the container; the fake-fill route needs the API token; and a real partial failure (below).
 - **A real partial failure, end to end**, as an E2E test: a made-up fill is sent through the relay's dispatch path with two notifiers, one of which the debug inbox rejects with 503. The healthy one receives the trade (a sell, with its negative volume), the other is recorded as `retrying`, the fill is marked, and sending it again is dropped by dedup. This uses the development tooling described under "Trying it by hand" below.
