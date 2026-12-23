@@ -20,7 +20,7 @@ from relay_core.env import get_env, get_env_int
 from .audit import log_payload
 from .base import BaseNotifier
 from .models import WebhookPayloadTrades
-from .webhook import WebhookNotifier
+from .webhook import WebhookNotifier, debug_webhook_url
 
 log = logging.getLogger("notifier")
 
@@ -378,7 +378,7 @@ def notify(
         _dispatch(
             notifiers, payload,
             retries=retries, retry_delay_ms=retry_delay_ms, relay_name=relay_name,
-            recorder=None, served_ids=frozenset(),
+            recorder=None, delivered_or_queued_ids=frozenset(),
         )
         return
 
@@ -395,11 +395,13 @@ def notify(
         # Only a payload with trades has an id derived from broker
         # identifiers. An errors-only payload hashes its error text, and
         # the same text can legitimately be reported twice.
-        served_ids = recorder.find_served_notifier_ids() if payload.data else set()
+        delivered_or_queued_ids = (
+            recorder.find_delivered_or_queued_notifier_ids() if payload.data else set()
+        )
         _dispatch(
             notifiers, payload,
             retries=retries, retry_delay_ms=retry_delay_ms, relay_name=relay_name,
-            recorder=recorder, served_ids=served_ids,
+            recorder=recorder, delivered_or_queued_ids=delivered_or_queued_ids,
         )
 
 
@@ -411,7 +413,7 @@ def _dispatch(
     retry_delay_ms: int,
     relay_name: str | None,
     recorder: DeliveryRecorder | None,
-    served_ids: AbstractSet[str],
+    delivered_or_queued_ids: AbstractSet[str],
 ) -> None:
     """Send *payload* to each notifier and settle the outcome (see ``notify``)."""
     if not notifiers:
@@ -422,7 +424,7 @@ def _dispatch(
     failed: list[tuple[BaseNotifier, Exception, int]] = []
 
     for notifier in notifiers:
-        if notifier.instance_label in served_ids:
+        if notifier.instance_label in delivered_or_queued_ids:
             # Reached only when an earlier dispatch of this delivery got
             # this far and the fills were then left unmarked (a crash, or
             # a failed mark).
@@ -467,7 +469,7 @@ def _dispatch(
                 recorder.record_failed(
                     notifier.instance_label, _recorded_name(notifier),
                     attempts=attempts_made, error=short_failure_reason(exc),
-                    engine_resends=True,
+                    is_resent_by_engine=True,
                 )
         raise NotificationError(failures)
 
@@ -488,18 +490,21 @@ def _dispatch(
     # deliveries db before this returns — queue_retry raises if it cannot be.
     queued = 0
     payload_json = payload.model_dump_json()
+    # Recorded on the retry: a payload sent to the debug inbox (possibly a
+    # made-up fill) must never reach the notifier's own destination later.
+    has_debug_override = bool(debug_webhook_url())
     for notifier, exc, attempts_made in failed:
         notifier_id = notifier.instance_label
         if not is_retryable_error(exc):
             recorder.record_failed(
                 notifier_id, _recorded_name(notifier),
                 attempts=attempts_made, error=short_failure_reason(exc),
-                engine_resends=False,
+                is_resent_by_engine=False,
             )
         elif recorder.queue_retry(
             notifier_id, _recorded_name(notifier),
             attempts=attempts_made, error=short_failure_reason(exc),
-            payload_json=payload_json,
+            payload_json=payload_json, has_debug_override=has_debug_override,
         ):
             queued += 1
     log.warning(

@@ -46,6 +46,15 @@ describe("findDeliveryStatus", () => {
     expect(status).toEqual({ kind: "retrying", retryingCount: 2, notDeliveredLast24hCount: 0 });
   });
 
+  it("is retrying, never healthy, when the last delivery is retrying but the count missed it", () => {
+    // The backend reads the count and the last state separately: a delivery
+    // that starts retrying between the two reads shows up in the last state only.
+    const status = findDeliveryStatus(notifier, {
+      n1: summary({ lastState: "retrying", retryingCount: 0 }),
+    });
+    expect(status).toEqual({ kind: "retrying", retryingCount: 1, notDeliveredLast24hCount: 0 });
+  });
+
   it("has no deliveries when the notifier has no summary", () => {
     expect(findDeliveryStatus(notifier, {})).toEqual({ kind: "noDeliveries" });
     expect(findDeliveryStatus(notifier, { other: summary() })).toEqual({ kind: "noDeliveries" });

@@ -147,7 +147,9 @@ class TestRecordedOutcomes(_RecordingTestCase):
         self.assertEqual({k: r["state"] for k, r in rows.items()}, {"a": "failed", "b": "failed"})
         self.assertEqual(rows["a"]["last_error"], "HTTP 503")
         self.assertEqual(rows["b"]["last_error"], "ConnectTimeout")
-        self.assertEqual((rows["a"]["engine_resends"], rows["b"]["engine_resends"]), (1, 1))
+        self.assertEqual(
+            (rows["a"]["is_resent_by_engine"], rows["b"]["is_resent_by_engine"]), (1, 1),
+        )
         self.assertIsNone(rows["a"]["payload"])
         self.assertIsNone(rows["a"]["next_attempt_at"])
 
@@ -188,8 +190,24 @@ class TestRecordedOutcomes(_RecordingTestCase):
         row = self._rows()["b"]
         self.assertEqual((row["state"], row["last_error"]), ("failed", "HTTP 400"))
         # The fills are marked: nobody sends this notifier the payload again.
-        self.assertEqual(row["engine_resends"], 0)
+        self.assertEqual(row["is_resent_by_engine"], 0)
         self.assertIsNone(row["payload"])
+
+    def test_retry_queued_for_the_debug_inbox_says_so(self) -> None:
+        a = _FakeNotifier("a")
+        b = _FakeNotifier("b", errors=[_http_error(503)])
+        with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"}):
+            self._notify([a, b], _payload())
+        row = self._rows()["b"]
+        self.assertEqual((row["state"], row["has_debug_override"]), ("retrying", 1))
+
+    def test_retry_queued_for_the_real_destination_says_so(self) -> None:
+        a = _FakeNotifier("a")
+        b = _FakeNotifier("b", errors=[_http_error(503)])
+        with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": ""}):
+            self._notify([a, b], _payload())
+        row = self._rows()["b"]
+        self.assertEqual((row["state"], row["has_debug_override"]), ("retrying", 0))
 
     def test_stored_error_never_holds_the_exception_message(self) -> None:
         a = _FakeNotifier("a")
@@ -208,7 +226,7 @@ class TestRetriesTurnedOff(_RecordingTestCase):
         b = _FakeNotifier("b", errors=[_http_error(503)])
         self._notify([a, b], _payload())
         row = self._rows()["b"]
-        self.assertEqual((row["state"], row["engine_resends"]), ("failed", 0))
+        self.assertEqual((row["state"], row["is_resent_by_engine"]), ("failed", 0))
         self.assertIsNone(row["payload"])
 
 

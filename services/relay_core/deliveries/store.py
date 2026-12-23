@@ -8,7 +8,7 @@ that notifier:
     retrying  — it failed while another notifier succeeded. The row holds
                 the payload and the delivery retry worker sends it again.
     failed    — it failed and no retry is queued. Two cases,
-                told apart by ``engine_resends``:
+                told apart by ``is_resent_by_engine``:
                   0 — the relay gave up: the error was not retryable or
                       the retries ran out. The fills are marked processed,
                       so this notifier never gets the payload.
@@ -18,6 +18,11 @@ that notifier:
                       joined it, it is a new delivery and this row stays
                       as the record of a failed attempt.
     skipped   — the notifier was paused, so nothing was sent.
+
+A ``retrying`` row also records whether ``DEBUG_WEBHOOK_PATH`` sent its
+dispatch to the debug inbox (``has_debug_override``). Such a payload may
+hold a made-up fill, so the retry worker never sends it to the notifier's
+own destination.
 
 The file lives next to the console config store on the ``relay-config``
 volume. A ``retrying`` row holds a trade payload (account data), so the
@@ -47,7 +52,8 @@ _SENT_STATES: tuple[SentDeliveryState, ...] = get_args(SentDeliveryState)
 # Columns added by ALTER TABLE to a deliveries db created before they existed
 # (name → declaration). A new column goes both here and in CREATE TABLE.
 _MIGRATED_COLUMNS = {
-    "engine_resends": "INTEGER NOT NULL DEFAULT 0",
+    "is_resent_by_engine": "INTEGER NOT NULL DEFAULT 0",
+    "has_debug_override": "INTEGER NOT NULL DEFAULT 0",
 }
 
 # The summary counts the deliveries the relay gave up on over this window.
@@ -72,6 +78,9 @@ class DueRetry:
     # Retries the delivery retry worker already made (the first send is not one).
     retry_count: int
     payload_json: str
+    # True when the retry was queued while DEBUG_WEBHOOK_PATH sent every
+    # webhook to the debug inbox.
+    has_debug_override: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +93,7 @@ class NotifierDeliveryCounts:
     last_at: int | None
     retrying_count: int
     # Deliveries the relay gave up on within RECENT_NOT_DELIVERED_WINDOW_S:
-    # failed rows the engine does not send again (``engine_resends`` = 0).
+    # failed rows the engine does not send again (``is_resent_by_engine`` = 0).
     recent_not_delivered_count: int
 
 
@@ -127,7 +136,8 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         "  state TEXT NOT NULL,"
         "  attempts INTEGER NOT NULL,"
         "  retry_count INTEGER NOT NULL,"
-        "  engine_resends INTEGER NOT NULL,"
+        "  is_resent_by_engine INTEGER NOT NULL,"
+        "  has_debug_override INTEGER NOT NULL,"
         "  last_error TEXT,"
         "  payload TEXT,"
         "  created_at INTEGER NOT NULL,"
@@ -195,8 +205,9 @@ def record_skipped(
     """
     conn.execute(
         "INSERT OR IGNORE INTO deliveries (delivery_id, notifier_id, notifier_name,"
-        " relay, state, attempts, retry_count, engine_resends, created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, 'skipped', 0, 0, 0, ?, ?)",
+        " relay, state, attempts, retry_count, is_resent_by_engine, has_debug_override,"
+        " created_at, updated_at)"
+        " VALUES (?, ?, ?, ?, 'skipped', 0, 0, 0, 0, ?, ?)",
         (key.delivery_id, key.notifier_id, notifier_name, relay, now, now),
     )
     conn.commit()
@@ -214,43 +225,49 @@ def record_send_outcome(
     now: int,
     payload_json: str | None = None,
     next_attempt_at: int | None = None,
-    engine_resends: bool = False,
+    is_resent_by_engine: bool = False,
+    has_debug_override: bool = False,
 ) -> None:
     """Record the outcome of the sends an engine dispatch just made.
 
     A row that already exists (the engine sent the same delivery before)
     is updated: its attempts add up and it starts a fresh retry schedule.
     ``payload_json`` and ``next_attempt_at`` are required for ``retrying``
-    and must be omitted otherwise. ``engine_resends`` is for ``failed``
+    and must be omitted otherwise. ``is_resent_by_engine`` is for ``failed``
     only: True when every notifier failed, so the fills stay unmarked and
-    the engine sends them again.
+    the engine sends them again. ``has_debug_override`` is for ``retrying``
+    only: True when the dispatch went to the debug inbox
+    (``DEBUG_WEBHOOK_PATH``).
     """
     if (state == "retrying") != (payload_json is not None and next_attempt_at is not None):
         raise RuntimeError(
             "A retrying delivery needs its payload and next attempt time; "
             "no other state may carry them"
         )
-    if engine_resends and state != "failed":
+    if is_resent_by_engine and state != "failed":
         raise RuntimeError("Only a failed delivery can be left to the engine to send again")
+    if has_debug_override and state != "retrying":
+        raise RuntimeError("Only a retrying delivery records the debug override")
     conn.execute(
         "INSERT INTO deliveries (delivery_id, notifier_id, notifier_name, relay,"
-        " state, attempts, retry_count, engine_resends, last_error, payload,"
-        " created_at, updated_at, next_attempt_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)"
+        " state, attempts, retry_count, is_resent_by_engine, has_debug_override, last_error,"
+        " payload, created_at, updated_at, next_attempt_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)"
         " ON CONFLICT (delivery_id, notifier_id) DO UPDATE SET"
         "  notifier_name = excluded.notifier_name,"
         "  state = excluded.state,"
         "  attempts = deliveries.attempts + excluded.attempts,"
         "  retry_count = 0,"
-        "  engine_resends = excluded.engine_resends,"
+        "  is_resent_by_engine = excluded.is_resent_by_engine,"
+        "  has_debug_override = excluded.has_debug_override,"
         "  last_error = excluded.last_error,"
         "  payload = excluded.payload,"
         "  updated_at = excluded.updated_at,"
         "  next_attempt_at = excluded.next_attempt_at",
         (
             key.delivery_id, key.notifier_id, notifier_name, relay, state,
-            attempts, int(engine_resends), error, payload_json, now, now,
-            next_attempt_at,
+            attempts, int(is_resent_by_engine), int(has_debug_override), error,
+            payload_json, now, now, next_attempt_at,
         ),
     )
     conn.commit()
@@ -262,7 +279,8 @@ def record_send_outcome(
 def list_due_retries(conn: sqlite3.Connection, now: int) -> list[DueRetry]:
     """Return the ``retrying`` rows whose next attempt is due, oldest first."""
     cursor = conn.execute(
-        "SELECT delivery_id, notifier_id, notifier_name, relay, retry_count, payload"
+        "SELECT delivery_id, notifier_id, notifier_name, relay, retry_count, payload,"
+        "  has_debug_override"
         " FROM deliveries"
         " WHERE state = 'retrying' AND next_attempt_at <= ? AND payload IS NOT NULL"
         " ORDER BY created_at, rowid",
@@ -275,8 +293,12 @@ def list_due_retries(conn: sqlite3.Connection, now: int) -> list[DueRetry]:
             relay=relay,
             retry_count=retry_count,
             payload_json=payload,
+            has_debug_override=bool(has_debug_override),
         )
-        for delivery_id, notifier_id, notifier_name, relay, retry_count, payload in cursor
+        for (
+            delivery_id, notifier_id, notifier_name, relay, retry_count, payload,
+            has_debug_override,
+        ) in cursor
     ]
 
 
@@ -292,11 +314,12 @@ def record_retry_outcome(
 ) -> bool:
     """Record what the retry worker did with one ``retrying`` row.
 
-    ``was_sent`` is False when the worker resolved the row without sending
-    (the notifier was paused or deleted). The payload is dropped as soon as
-    the row leaves ``retrying``. Returns False when the row is no longer
-    ``retrying`` — an engine dispatch updated it meanwhile — and nothing
-    was written.
+    ``was_sent`` is False when the worker resolved the row without sending:
+    the notifier was paused, moved out of the relay's scope or deleted, or
+    the row was queued for the debug inbox, which is now off. The payload
+    is dropped as soon as the row leaves ``retrying``. Returns False when
+    the row is no longer ``retrying`` — an engine dispatch updated it
+    meanwhile — and nothing was written.
     """
     if (state == "retrying") != (next_attempt_at is not None):
         raise RuntimeError(
@@ -337,7 +360,7 @@ def count_deliveries_by_notifier(
         for notifier_id, retrying, recent_not_delivered in conn.execute(
             "SELECT notifier_id,"
             "  SUM(state = 'retrying'),"
-            "  SUM(state = 'failed' AND engine_resends = 0 AND updated_at >= ?)"
+            "  SUM(state = 'failed' AND is_resent_by_engine = 0 AND updated_at >= ?)"
             " FROM deliveries GROUP BY notifier_id",
             (now - RECENT_NOT_DELIVERED_WINDOW_S,),
         )

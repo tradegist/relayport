@@ -6,7 +6,9 @@ processed, so the engines will not send them again — this worker is the
 only thing that still can.
 
 Each attempt uses the notifier's *current* stored configuration, so an
-operator who corrects a URL or a secret fixes the pending retries too.
+operator who corrects a URL or a secret fixes the pending retries too. One
+exception: a retry queued while ``DEBUG_WEBHOOK_PATH`` sent every webhook
+to the debug inbox is dropped, never sent, once the relay runs without it.
 """
 
 import asyncio
@@ -29,6 +31,7 @@ from relay_core.console.store import list_notifiers
 from relay_core.notifier import is_retryable_error, short_failure_reason
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.webhook import debug_webhook_url
 
 from .settings import get_delivery_retention_days, get_delivery_retry_delays_s
 from .store import DueRetry, connect, list_due_retries, prune, record_retry_outcome
@@ -91,6 +94,23 @@ def _retry_delivery(
     """
     delivery_id = retry.key.delivery_id
 
+    if retry.has_debug_override and not debug_webhook_url():
+        # The payload was meant for the debug inbox and may hold a made-up
+        # fill (make fake-fill): the notifier's own destination must never
+        # receive it.
+        log.warning(
+            "Delivery %s: the retry to notifier %s was queued for the debug "
+            "inbox and DEBUG_WEBHOOK_PATH is now unset — dropped, not sent to "
+            "the notifier's own destination",
+            delivery_id, retry.key.notifier_id,
+        )
+        record_retry_outcome(
+            conn, retry.key, state="failed", was_sent=False,
+            error="Queued for the debug inbox; DEBUG_WEBHOOK_PATH is now unset",
+            now=int(clock()),
+        )
+        return
+
     if record is None:
         log.warning(
             "Delivery %s: notifier %s was deleted — its retry is dropped",
@@ -103,8 +123,9 @@ def _retry_delivery(
         return
 
     if not record.enabled or not applies_to_relay(record, retry.relay):
-        # Skipped, not queued: pausing a notifier stops its pending
-        # retries too, and turning it back on does not resume them.
+        # Skipped, not queued: a retry that comes due while its notifier
+        # is paused (or out of the relay's scope) is dropped. Turning the
+        # notifier back on before then lets the retry go ahead.
         log.warning(
             "Delivery %s: notifier %s is paused or no longer applies to "
             "relay %s — its retry is dropped",

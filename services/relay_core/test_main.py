@@ -1,13 +1,14 @@
-"""Unit tests for relay_core.main — poll loop outage reporting."""
+"""Unit tests for relay_core.main — poll loop outage reporting, startup."""
 
 import asyncio
+import os
 import unittest
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from relay_core import BrokerRelay, FetchConfigError, FetchError, PollerConfig
 from relay_core.deliveries.recorder import RetryNotQueuedError
 from relay_core.health import OutageAlert
-from relay_core.main import NEEDS_ACTION_PAUSE_S, _poll_loop
+from relay_core.main import NEEDS_ACTION_PAUSE_S, _poll_loop, amain
 from relay_core.notifier import NotificationError
 
 
@@ -158,3 +159,44 @@ class TestPollLoopOutageReporting(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await _poll_loop(_relay(pollers=2), 1)
         self.assertEqual(mock_tracker_cls.call_args, call("ibkr", "poller 2", 900))
+
+
+@patch("relay_core.main.start_api_server", new_callable=AsyncMock)
+@patch("relay_core.main.init_relays")
+@patch("relay_core.main.load_relays", return_value=[])
+@patch("relay_core.main.configure_logging")
+class TestDeliveryRetryWorkerStartup(unittest.IsolatedAsyncioTestCase):
+    """The delivery retry worker runs only with the web console on.
+
+    With the flag off nothing of the deliveries db may run: the worker would
+    create deliveries.db, and a bad delivery setting would stop a relay that
+    does not use it.
+    """
+
+    async def _start(self, web_console_enabled: str) -> tuple[MagicMock, AsyncMock]:
+        """Run amain() until it waits forever, then stop it."""
+        with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": web_console_enabled}), \
+             patch("relay_core.main.validate_delivery_settings") as validate, \
+             patch("relay_core.main.run_delivery_retries", new_callable=AsyncMock) as worker:
+            task = asyncio.get_running_loop().create_task(amain())
+            # Everything amain awaits before its final wait is mocked, so a
+            # few loop turns reach that wait and run the tasks it started.
+            for _ in range(3):
+                await asyncio.sleep(0)
+            self.assertFalse(task.done())
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        return validate, worker
+
+    async def test_worker_starts_with_the_web_console_on(self, *_mocks: MagicMock) -> None:
+        validate, worker = await self._start("true")
+        validate.assert_called_once_with()
+        worker.assert_awaited_once_with()
+
+    async def test_worker_does_not_start_with_the_web_console_off(
+        self, *_mocks: MagicMock,
+    ) -> None:
+        validate, worker = await self._start("false")
+        validate.assert_not_called()
+        worker.assert_not_called()

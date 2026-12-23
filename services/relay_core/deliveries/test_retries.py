@@ -15,7 +15,7 @@ import httpx
 from relay_core.console.models import WebhookSecrets, WebhookSettings
 from relay_core.console.notifiers import WebhookRecord, build_notifier, row_from_record
 from relay_core.console.store import connect as connect_config_store
-from relay_core.console.store import insert_notifier
+from relay_core.console.store import insert_notifier, update_notifier
 from relay_core.deliveries import retries as retries_module
 from relay_core.deliveries.retries import (
     prune_old_deliveries,
@@ -95,12 +95,19 @@ class _RetryTestCase(unittest.TestCase):
         with connect_config_store() as conn:
             insert_notifier(conn, row_from_record(record))
 
-    def _queue(self, key: DeliveryKey = _KEY, *, next_attempt_at: int = _NOW) -> None:
+    def _queue(
+        self,
+        key: DeliveryKey = _KEY,
+        *,
+        next_attempt_at: int = _NOW,
+        has_debug_override: bool = False,
+    ) -> None:
         with connect() as conn:
             record_send_outcome(
                 conn, key, notifier_name="Prod hook", relay="ibkr", state="retrying",
                 attempts=1, error="HTTP 503", now=_NOW - 60,
                 payload_json=_PAYLOAD.model_dump_json(), next_attempt_at=next_attempt_at,
+                has_debug_override=has_debug_override,
             )
 
     def _row(self, key: DeliveryKey = _KEY) -> dict[str, Any]:
@@ -235,12 +242,53 @@ class TestRetryDueDeliveries(_RetryTestCase):
         self.assertIsNone(row["payload"])
         self.mock_send.assert_not_called()
 
+    def test_notifier_turned_back_on_before_the_retry_is_due_gets_it(self) -> None:
+        """Only a retry that comes due while its notifier is paused is dropped."""
+        self._store_notifier(enabled=False)
+        self._queue(next_attempt_at=_NOW + 300)
+        self.assertEqual(self._run(_NOW), 0)  # paused, not due yet: left alone
+        self.assertEqual(self._row()["state"], "retrying")
+
+        with connect_config_store() as conn:
+            update_notifier(conn, row_from_record(dataclasses.replace(_RECORD, enabled=True)))
+        self._run(_NOW + 300)
+
+        self.mock_send.assert_called_once_with(_PAYLOAD)
+        self.assertEqual(self._row()["state"], "delivered")
+
     def test_notifier_moved_to_another_relay_ends_the_retry_as_skipped(self) -> None:
         self._store_notifier(relays=["kraken"])
         self._queue()
         self._run()
         self.assertEqual(self._row()["state"], "skipped")
         self.mock_send.assert_not_called()
+
+    def test_retry_queued_for_the_debug_inbox_is_dropped_once_it_is_off(self) -> None:
+        """A made-up fill queued under DEBUG_WEBHOOK_PATH never reaches the real URL."""
+        self._store_notifier()
+        self._queue(has_debug_override=True)  # DEBUG_WEBHOOK_PATH is unset (setUp)
+        with self.assertLogs("deliveries.retries", level="WARNING") as captured:
+            self.assertEqual(self._run(), 1)
+
+        self.mock_send.assert_not_called()
+        row = self._row()
+        self.assertEqual(
+            (row["state"], row["last_error"]),
+            ("failed", "Queued for the debug inbox; DEBUG_WEBHOOK_PATH is now unset"),
+        )
+        self.assertEqual((row["attempts"], row["retry_count"]), (1, 0))
+        self.assertIsNone(row["payload"])
+        self.assertIsNone(row["next_attempt_at"])
+        self.mock_alert.assert_not_called()
+        self.assertNotIn("do-not-log", "\n".join(captured.output))
+
+    def test_retry_queued_for_the_debug_inbox_is_sent_while_it_is_on(self) -> None:
+        self._store_notifier()
+        self._queue(has_debug_override=True)
+        with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"}):
+            self._run()
+        self.mock_send.assert_called_once_with(_PAYLOAD)
+        self.assertEqual(self._row()["state"], "delivered")
 
     def test_unreadable_stored_payload_fails_without_echoing_it(self) -> None:
         self._store_notifier()

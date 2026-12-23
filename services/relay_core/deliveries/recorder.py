@@ -68,13 +68,14 @@ class DeliveryRecorder:
     def _key(self, notifier_id: str) -> DeliveryKey:
         return DeliveryKey(delivery_id=self._delivery_id, notifier_id=notifier_id)
 
-    def find_served_notifier_ids(self) -> set[str]:
-        """Ids of the notifiers that must not be sent this delivery again.
+    def find_delivered_or_queued_notifier_ids(self) -> set[str]:
+        """Ids of the notifiers this delivery was delivered to or queued for.
 
-        A ``delivered`` row means the notifier already has the payload; a
-        ``retrying`` row means the delivery retry worker owns sending it.
-        Returns an empty set when the deliveries db cannot be read: a duplicate
-        beats a lost delivery.
+        That is, the notifiers whose row is ``delivered`` or ``retrying``.
+        Neither must be sent this delivery again: a ``delivered`` notifier
+        already has the payload, and the delivery retry worker owns sending
+        it to a ``retrying`` one. Returns an empty set when the deliveries db
+        cannot be read: a duplicate beats a lost delivery.
         """
         if self._conn is None:
             return set()
@@ -131,11 +132,11 @@ class DeliveryRecorder:
         *,
         attempts: int,
         error: str,
-        engine_resends: bool,
+        is_resent_by_engine: bool,
     ) -> None:
         """Record a failure for which no retry is queued.
 
-        ``engine_resends`` is True when every notifier failed: the caller
+        ``is_resent_by_engine`` is True when every notifier failed: the caller
         leaves the fills unmarked, so the engine sends them again. False
         means the relay gave up on this notifier for this delivery.
         """
@@ -146,7 +147,7 @@ class DeliveryRecorder:
                 self._conn, self._key(notifier_id),
                 notifier_name=notifier_name, relay=self._relay,
                 state="failed", attempts=attempts, error=error,
-                now=int(self._clock()), engine_resends=engine_resends,
+                now=int(self._clock()), is_resent_by_engine=is_resent_by_engine,
             )
         except sqlite3.Error:
             log.exception(
@@ -162,8 +163,13 @@ class DeliveryRecorder:
         attempts: int,
         error: str,
         payload_json: str,
+        has_debug_override: bool,
     ) -> bool:
         """Hand a failed delivery over to the delivery retry worker.
+
+        ``has_debug_override`` is True when ``DEBUG_WEBHOOK_PATH`` sent this
+        dispatch to the debug inbox; the retry worker then never sends the
+        payload to the notifier's own destination.
 
         Returns False when retries are turned off
         (``DELIVERY_RETRY_DELAYS_S=none``): the failure is then recorded as
@@ -178,7 +184,7 @@ class DeliveryRecorder:
         if not delays_s:
             self.record_failed(
                 notifier_id, notifier_name, attempts=attempts, error=error,
-                engine_resends=False,
+                is_resent_by_engine=False,
             )
             return False
         if self._conn is None:
@@ -194,6 +200,7 @@ class DeliveryRecorder:
                 notifier_name=notifier_name, relay=self._relay,
                 state="retrying", attempts=attempts, error=error, now=now,
                 payload_json=payload_json, next_attempt_at=now + delays_s[0],
+                has_debug_override=has_debug_override,
             )
         except sqlite3.Error as exc:
             raise RetryNotQueuedError(

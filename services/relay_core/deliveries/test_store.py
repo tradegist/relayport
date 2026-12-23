@@ -54,7 +54,8 @@ class _StoreTestCase(unittest.TestCase):
         error: str | None = None,
         now: int = _NOW,
         next_attempt_at: int | None = None,
-        engine_resends: bool = False,
+        is_resent_by_engine: bool = False,
+        has_debug_override: bool = False,
     ) -> None:
         retrying = state == "retrying"
         record_send_outcome(
@@ -63,7 +64,8 @@ class _StoreTestCase(unittest.TestCase):
             attempts=attempts, error=error, now=now,
             payload_json='{"p":1}' if retrying else None,
             next_attempt_at=(next_attempt_at or now + 60) if retrying else None,
-            engine_resends=engine_resends,
+            is_resent_by_engine=is_resent_by_engine,
+            has_debug_override=has_debug_override,
         )
 
 
@@ -92,13 +94,17 @@ class TestInitDb(_StoreTestCase):
         with connect(path) as conn:
             record_send_outcome(
                 conn, DeliveryKey("d1", "n1"), notifier_name="n", relay="ibkr",
-                state="failed", attempts=1, error="HTTP 503", now=_NOW, engine_resends=True,
+                state="failed", attempts=1, error="HTTP 503", now=_NOW, is_resent_by_engine=True,
             )
             counts = count_deliveries_by_notifier(conn, _NOW)["n1"]
         # The old row counts as given up on; the new one is left to the engine.
         self.assertEqual(counts.recent_not_delivered_count, 1)
         with connect(path) as conn:  # a second open finds nothing to migrate
             self.assertEqual(len(get_delivery_states(conn, "d0")), 1)
+            old_row = conn.execute(
+                "SELECT has_debug_override FROM deliveries WHERE delivery_id = 'd0'",
+            ).fetchone()
+        self.assertEqual(old_row, (0,))
 
     def test_reopening_keeps_rows(self) -> None:
         self._record()
@@ -153,7 +159,16 @@ class TestRecordSendOutcome(_StoreTestCase):
 
     def test_only_a_failed_delivery_can_be_left_to_the_engine(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "Only a failed delivery"):
-            self._record(state="delivered", engine_resends=True)
+            self._record(state="delivered", is_resent_by_engine=True)
+
+    def test_only_a_retrying_delivery_records_has_debug_override(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "Only a retrying delivery"):
+            self._record(state="delivered", has_debug_override=True)
+
+    def test_engine_resend_clears_has_debug_override(self) -> None:
+        self._record(state="retrying", error="HTTP 503", has_debug_override=True)
+        self._record(state="delivered", now=_NOW + 600)
+        self.assertEqual(self._row()["has_debug_override"], 0)
 
     def test_rows_of_one_delivery_are_per_notifier(self) -> None:
         self._record()
@@ -195,6 +210,12 @@ class TestRetries(_StoreTestCase):
         self.assertEqual(due[0].retry_count, 0)
         self.assertEqual(due[0].relay, "ibkr")
         self.assertEqual(due[0].notifier_name, "Prod hook")
+        self.assertFalse(due[0].has_debug_override)
+
+    def test_due_retry_says_whether_it_was_queued_for_the_debug_inbox(self) -> None:
+        self._record(state="retrying", error="HTTP 503", has_debug_override=True)
+        [due] = list_due_retries(self.conn, _NOW + 60)
+        self.assertTrue(due.has_debug_override)
 
     def test_failed_retry_is_rescheduled_and_keeps_the_payload(self) -> None:
         self._record(state="retrying", error="HTTP 503")
@@ -295,16 +316,16 @@ class TestCountByNotifier(_StoreTestCase):
         self.assertEqual(counts["n2"].retrying_count, 0)
         self.assertEqual(counts["n2"].recent_not_delivered_count, 0)
 
-    def test_failure_the_engine_resends_is_not_counted_as_not_delivered(self) -> None:
+    def test_failure_resent_by_the_engine_is_not_counted_as_not_delivered(self) -> None:
         """Its trades may be delivered later under another delivery id."""
         self._record(DeliveryKey("d1", "n1"), state="failed", error="HTTP 503",
-                     now=_NOW - 5, engine_resends=True)
+                     now=_NOW - 5, is_resent_by_engine=True)
         counts = count_deliveries_by_notifier(self.conn, _NOW)["n1"]
         self.assertEqual(counts.last_state, "failed")
         self.assertEqual(counts.recent_not_delivered_count, 0)
 
     def test_engine_resend_that_ends_up_abandoned_is_counted(self) -> None:
-        self._record(state="failed", error="HTTP 503", now=_NOW - 50, engine_resends=True)
+        self._record(state="failed", error="HTTP 503", now=_NOW - 50, is_resent_by_engine=True)
         self._record(state="failed", error="HTTP 400", now=_NOW - 5)
         counts = count_deliveries_by_notifier(self.conn, _NOW)["n1"]
         self.assertEqual(counts.recent_not_delivered_count, 1)

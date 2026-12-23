@@ -415,6 +415,8 @@ The template (`env_examples/env.local`) sets:
 | `DELIVERY_RETRY_DELAYS_S` | `30,60,120,300`      | Short retry delays: the first retry within a minute, the last about 9 minutes after the failure  |
 | `RESEND_API_KEY`      | empty                    | No alert emails from the local stack                                                             |
 
+Remove `FAKE_FILL_RELAYS` as well when you remove `DEBUG_WEBHOOK_PATH`, or when the relays you connect include the one it names: it needs the debug inbox, and a relay cannot be in both `RELAYS` and `FAKE_FILL_RELAYS`. Otherwise the `relays` container exits at startup.
+
 The local stack keeps its data (console notifiers and sessions, dedup, watermarks, audit log) in Docker volumes, which survive `make local-down` and Ctrl-C in `make dev`. One consequence: the console imports notifiers from the env vars only on its first boot, so relay-prefixed notifier vars are not imported if that first boot ran with `RELAYS` empty — add those notifiers in the console.
 
 ### `.env.relays` — Relay-prefixed vars
@@ -779,7 +781,7 @@ To disable, remove or comment out `DEBUG_WEBHOOK_PATH` and run `make sync`. The 
 
 ### Trying notifiers with fake fills
 
-While `DEBUG_WEBHOOK_PATH` is set, the relay accepts made-up fills and sends them through the real path: dedup, the notifiers, the delivery records, then marking. The route does not exist otherwise, so a made-up trade cannot reach a real destination.
+While `DEBUG_WEBHOOK_PATH` is set, the relay accepts made-up fills and sends them through the real path: dedup, the notifiers, the delivery records, then marking. The route does not exist otherwise, so a made-up trade cannot reach a real destination. A retry still pending when you remove `DEBUG_WEBHOOK_PATH` is dropped, not sent to the notifier's real URL.
 
 ```bash
 make fake-fill                                 # a buy of 1 FAKE at 100, relay ibkr
@@ -886,7 +888,7 @@ Sign in with `CONSOLE_PASSWORD`. The page lists the notifiers; a row opens a sid
 
 ### What to know before changing notifiers
 
-- **A disabled notifier is skipped, not queued.** Trades that arrive while it is disabled are never sent to it later, and retries it had pending are dropped. Each skipped delivery is recorded.
+- **A disabled notifier is skipped, not queued.** Trades that arrive while it is disabled are never sent to it later, and a pending retry that comes due while it is disabled is dropped. Each skipped delivery is recorded.
 - **With no enabled notifier, the relay is in dry-run:** fills are still marked processed and are **not** delivered anywhere, exactly like an empty `NOTIFIERS` today. Deleting or disabling your last notifier silently stops delivery.
 - **A notifier's scope** is either all relays (including relays added later) or a list of relays.
 - **`DEBUG_WEBHOOK_PATH` still overrides every webhook destination.** The console shows a banner while it is set (the API reports it as `debugOverrideActive`).
@@ -911,7 +913,8 @@ What this changes, and what it does not:
 - **After the last retry** the record becomes `failed` and one "not delivered" alert email is sent per notifier (subject to `ALERT_COOLDOWN_MINUTES`). The trades are already marked processed, so they are not sent to that notifier again.
 - **A notifier that already has a delivery is not sent it again** when the relay has to re-send the same payload (for example after a crash between the send and the mark). This holds only when the re-sent payload holds the same trades; if new fills joined it, it is a different delivery and can reach that notifier twice.
 - **A retried payload can arrive after newer ones.** Trades are in time order within one payload, not across payloads.
-- **Pausing a notifier drops its pending retries** (recorded as `skipped`); deleting it ends them as `failed`.
+- **A retry that comes due while its notifier is paused is dropped** (recorded as `skipped`). Turning the notifier back on before then lets the retry go ahead. Deleting a notifier ends its pending retries as `failed`.
+- **A retry queued while `DEBUG_WEBHOOK_PATH` is set only ever goes to the debug inbox.** If the relay runs without it by the time the retry is due, the record ends as `failed` and nothing is sent.
 - A payload waiting for a retry is stored in the deliveries db until it is delivered or given up on, then removed. Records are kept `DELIVERY_RETENTION_DAYS` (default 30). The file is owner-readable only.
 - `poll --replay`, test deliveries and the listener's preliminary (no-commission) sends are not recorded.
 
@@ -992,7 +995,7 @@ Then open `http://localhost:5173/console/` and sign in with the `CONSOLE_PASSWOR
 
 `make dev` runs three things in one terminal:
 
-- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on, **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. One relay is loaded without its broker adapter so that [fake fills](#trying-notifiers-with-fake-fills) have somewhere to go. Remove a line from `.env.local` to switch that part back on: `RELAYS=` to connect your brokers, `DEBUG_WEBHOOK_PATH` to deliver to the real targets as the droplet does.
+- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on, **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. One relay is loaded without its broker adapter so that [fake fills](#trying-notifiers-with-fake-fills) have somewhere to go. Remove a line from `.env.local` to switch that part back on: `RELAYS=` to connect your brokers, `DEBUG_WEBHOOK_PATH` to deliver to the real targets as the droplet does. Remove `FAKE_FILL_RELAYS` too when you remove `DEBUG_WEBHOOK_PATH` or connect the relay it names; otherwise the `relays` container exits at startup.
 - **`docker compose watch`**, which restarts a service a few seconds after one of its Python files changes (test files are ignored). Read the server's output with `make logs ENV=local`.
 - **The Vite dev server**, with hot reload, proxying `/console/api` to the local `relays` container.
 

@@ -36,8 +36,18 @@ export function findDeliveryStatus(
   if (retryingCount > 0) return { kind: "retrying", retryingCount, notDeliveredLast24hCount };
   // Only skipped deliveries on record: nothing was ever sent.
   if (lastState === null || lastAt === null) return { kind: "noDeliveries" };
-  if (lastState === "failed") return { kind: "failing", lastAt, notDeliveredLast24hCount };
-  return { kind: "healthy", lastAt, notDeliveredLast24hCount };
+  // Every state is listed, so a new one fails the typecheck here instead of
+  // being shown as healthy.
+  switch (lastState) {
+    case "delivered":
+      return { kind: "healthy", lastAt, notDeliveredLast24hCount };
+    case "failed":
+      return { kind: "failing", lastAt, notDeliveredLast24hCount };
+    case "retrying":
+      // The count and the last state come from two reads: a delivery that
+      // started retrying between them is in the last state only.
+      return { kind: "retrying", retryingCount: 1, notDeliveredLast24hCount };
+  }
 }
 
 const STATUS_LABELS: Record<DeliveryStatusKind, string> = {
