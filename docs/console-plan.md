@@ -376,12 +376,12 @@ What was checked:
 - A live walk-through in the E2E stack, by script: fail with 503, remove the failing header in the console, and the pending retry delivered with the new settings; then every notifier failing (`502`, fill unmarked, row `failed`), and the same fill sent again with one notifier answering 400 (recorded as not delivered, no retry).
 - One live run in the E2E stack: a `retrying` row was inserted for a notifier created through the API; the running worker delivered it to the debug inbox within its 30-second check, with the same `deliveryId` and a sell's negative volume intact, and the API summary went from `retrying` to `delivered`.
 - A deliveries db file created with the schema of an earlier build of this branch was migrated in the container (the `engine_resends` column).
+- **By hand in a browser, on the local stack** (2026-12-23, with `make fake-fill`): the fail, fix, retry sequence and a delivery whose retries ran out; the "Last delivery" column showed the right status each time. Its layout was looked at at desktop and phone widths.
 
 What was not checked:
 
 - **No fill from a real broker.** The end-to-end checks use made-up fills, which enter at the listener's dispatch step. The poller path with the deliveries db on is covered by unit tests only (real SQLite files, mocked sends).
 - **Retries running out, live.** Giving up after the last retry and its alert email are covered by unit tests with an injected clock, not by a live run.
-- **The "Last delivery" column was seen in a browser at desktop width only.** On 2026-12-23 the fail, fix, retry sequence and a delivery whose retries ran out were run by hand on the local stack with `make fake-fill`, and the column showed the right status each time. Its layout at phone width, including the card layout below 760 px, was not looked at.
 - **Not deployed to a droplet.** The existing `relay-config` volume is reused, so no infrastructure change is expected.
 - **The default retry schedule was not run in real time.** The delays are tested with an injected clock; the live run waited for one 60-second retry.
 - **Two relay processes on one deliveries db** (a restart overlapping the previous process) were not tested. Updates are guarded on the row still being `retrying`, but a send in flight in the old process can be repeated by the new one.

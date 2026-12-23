@@ -150,6 +150,22 @@ describe("turning a notifier on and off", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("does not open the drawer when the switch's label is clicked", async () => {
+    // A click on the visible track or label lands on the <label>, not on
+    // the input, and used to reach the row's own click handler.
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/");
+
+    const row = (await screen.findByText("Backup hook")).closest("tr");
+    if (row === null) throw new Error("the notifier is not in a table row");
+    await user.click(within(row).getByText("On"));
+
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({ enabled: false });
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
   it("asks first when pausing leaves trades with nowhere to go", async () => {
     const api = installFakeApi({ notifiers: [prod] });
     const { user } = renderConsole("/");

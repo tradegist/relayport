@@ -10,6 +10,7 @@ import {
   Table,
   Text,
 } from "@mantine/core";
+import type { MouseEvent } from "react";
 import { useElementSize } from "@mantine/hooks";
 import { IconDots, IconPencil, IconTrash } from "@tabler/icons-react";
 import { Link, useNavigate } from "react-router";
@@ -43,6 +44,11 @@ function RowDeliveryStatus({ notifier, deliverySummaries, now }: RowProps & { no
 
 function editPath(notifier: Notifier): string {
   return `/notifiers/${encodeURIComponent(notifier.id)}`;
+}
+
+/** Keeps a click inside a table cell from reaching the row, which opens the drawer. */
+function stopRowClick(event: MouseEvent) {
+  event.stopPropagation();
 }
 
 function EnabledSwitch({ notifier, busyId, onToggle }: RowProps) {
@@ -155,10 +161,13 @@ function NotifierTable({ notifiers, now, ...rowProps }: ListLayoutProps) {
             <Table.Td>
               <RowDeliveryStatus notifier={notifier} now={now} {...rowProps} />
             </Table.Td>
-            <Table.Td>
+            {/* The cells holding controls never open the drawer. The stop is
+                on the cell, not the control: a click on the switch's track or
+                label lands on its <label>, outside the input's own handler. */}
+            <Table.Td onClick={stopRowClick}>
               <EnabledSwitch notifier={notifier} {...rowProps} />
             </Table.Td>
-            <Table.Td>
+            <Table.Td onClick={stopRowClick}>
               <Group justify="flex-end">
                 <RowMenu notifier={notifier} {...rowProps} />
               </Group>
