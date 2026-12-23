@@ -9,10 +9,13 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 from relay_core import BrokerRelay
+from relay_core.console.store import connect
+from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.notifier.webhook import WebhookNotifier
 from relay_core.registry import (
     _VALID_RELAY_NAMES,
     _load_adapter,
+    get_fake_fill_relay_names,
     get_relay_names,
     load_relays,
 )
@@ -172,6 +175,59 @@ class TestLoadRelays(unittest.TestCase):
         mock_load.assert_called_once_with(prefix="IBKR_")
 
 
+class TestFakeFillRelays(unittest.TestCase):
+    """FAKE_FILL_RELAYS loads a relay without its broker adapter (development only)."""
+
+    def _env(self, **values: str) -> "unittest.mock._patch_dict":
+        return patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev", **values})
+
+    def test_unset_means_none(self) -> None:
+        with patch.dict(os.environ, {"FAKE_FILL_RELAYS": " "}):
+            self.assertEqual(get_fake_fill_relay_names(["ibkr"]), [])
+
+    def test_names_are_parsed_once_each(self) -> None:
+        with self._env(FAKE_FILL_RELAYS="Kraken, ibkr,kraken,"):
+            self.assertEqual(get_fake_fill_relay_names([]), ["kraken", "ibkr"])
+
+    def test_unknown_name_fails_fast(self) -> None:
+        with self._env(FAKE_FILL_RELAYS="binance"), \
+             self.assertRaisesRegex(SystemExit, "Unknown relay 'binance' in FAKE_FILL_RELAYS"):
+            get_fake_fill_relay_names([])
+
+    def test_relay_cannot_be_real_and_fake(self) -> None:
+        with self._env(FAKE_FILL_RELAYS="ibkr"), \
+             self.assertRaisesRegex(SystemExit, "both RELAYS and FAKE_FILL_RELAYS"):
+            get_fake_fill_relay_names(["ibkr"])
+
+    def test_requires_the_debug_inbox(self) -> None:
+        """Without it a made-up trade would be sent to the real destinations."""
+        with patch.dict(os.environ, {"FAKE_FILL_RELAYS": "kraken"}):
+            os.environ.pop("DEBUG_WEBHOOK_PATH", None)
+            with self.assertRaisesRegex(SystemExit, "DEBUG_WEBHOOK_PATH is not"):
+                get_fake_fill_relay_names([])
+
+    @patch("relay_core.registry._load_adapter")
+    @patch("relay_core.registry.load_notifiers", return_value=[])
+    def test_relay_is_loaded_without_its_adapter(
+        self, mock_notifiers: MagicMock, mock_adapter: MagicMock,
+    ) -> None:
+        with self._env(RELAYS="", FAKE_FILL_RELAYS="kraken"):
+            relays = load_relays()
+        mock_adapter.assert_not_called()
+        self.assertEqual([relay.name for relay in relays], ["kraken"])
+        self.assertEqual(relays[0].poller_configs, [])
+        self.assertIsNone(relays[0].listener_config)
+        mock_notifiers.assert_called_once_with(prefix="KRAKEN_")
+
+    @patch("relay_core.registry.load_notifiers", return_value=[])
+    def test_loaded_after_the_real_relays(self, _mock: MagicMock) -> None:
+        with self._env(FAKE_FILL_RELAYS="kraken"):
+            relays = load_relays()
+        self.assertEqual([relay.name for relay in relays], ["ibkr", "kraken"])
+        self.assertGreaterEqual(len(relays[0].poller_configs), 1)
+        self.assertEqual(relays[1].poller_configs, [])
+
+
 class TestLoadRelaysWithWebConsole(unittest.TestCase):
     """With WEB_CONSOLE_ENABLED on, notifiers come from the config store."""
 
@@ -212,9 +268,35 @@ class TestLoadRelaysWithWebConsole(unittest.TestCase):
         notifier = cast(WebhookNotifier, relays[0].notifiers[0])
         self.assertEqual(notifier._url, "https://example.com/from-env")
 
+    def test_relays_record_deliveries_and_know_their_paused_notifiers(self) -> None:
+        relay = load_relays()[0]
+        self.assertTrue(relay.records_deliveries)
+        self.assertEqual(relay.paused_notifiers, [])
+
+        notifier_id = relay.notifiers[0].instance_label
+        with connect(self.db_path) as conn:
+            conn.execute("UPDATE notifiers SET enabled = 0 WHERE id = ?", (notifier_id,))
+            conn.commit()
+        relay = load_relays()[0]
+        self.assertEqual(relay.notifiers, [])
+        self.assertEqual(
+            relay.paused_notifiers, [PausedNotifier(id=notifier_id, name="Webhook")],
+        )
+
+    def test_fake_fill_relay_gets_store_notifiers_and_records_deliveries(self) -> None:
+        with patch.dict(os.environ, {
+            "RELAYS": "", "FAKE_FILL_RELAYS": "kraken", "DEBUG_WEBHOOK_PATH": "local-dev",
+        }):
+            relay = load_relays()[0]
+        self.assertEqual(relay.name, "kraken")
+        self.assertTrue(relay.records_deliveries)
+        # The env webhook was imported for the fake-fill relay too.
+        self.assertEqual(len(relay.notifiers), 1)
+
     def test_flag_off_never_touches_the_store(self) -> None:
         with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "false"}):
             relays = load_relays()
+        self.assertFalse(relays[0].records_deliveries)
         self.assertEqual(len(relays[0].notifiers), 1)
         self.assertEqual(relays[0].notifiers[0].display_name, "")
         self.assertFalse(Path(self.db_path).exists())

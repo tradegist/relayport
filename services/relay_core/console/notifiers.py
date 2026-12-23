@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 import httpx
 from pydantic import TypeAdapter, ValidationError
 
+from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.env import get_env
 from relay_core.notifier import REGISTRY, configured_notifier_names
 from relay_core.notifier.base import BaseNotifier
@@ -253,6 +254,11 @@ def build_notifier(record: NotifierRecord) -> BaseNotifier:
     )
 
 
+def applies_to_relay(record: NotifierRecord, relay_name: str) -> bool:
+    """True when *relay_name* is in the notifier's scope (enabled or not)."""
+    return record.relays is None or relay_name in record.relays
+
+
 def notifiers_for_relay(
     records: Iterable[NotifierRecord], relay_name: RelayName,
 ) -> list[BaseNotifier]:
@@ -260,7 +266,21 @@ def notifiers_for_relay(
     return [
         build_notifier(record)
         for record in records
-        if record.enabled and (record.relays is None or relay_name in record.relays)
+        if record.enabled and applies_to_relay(record, relay_name)
+    ]
+
+
+def paused_notifiers_for_relay(
+    records: Iterable[NotifierRecord], relay_name: RelayName,
+) -> list[PausedNotifier]:
+    """List the notifiers in a relay's scope that are turned off.
+
+    The deliveries db records them as skipped for each delivery.
+    """
+    return [
+        PausedNotifier(id=record.id, name=record.name)
+        for record in records
+        if not record.enabled and applies_to_relay(record, relay_name)
     ]
 
 
@@ -273,14 +293,22 @@ def apply_notifiers(
     relays on their previous notifiers. Each relay gets a NEW list — the
     old one is never mutated, so a poll cycle or listener send that
     already took its reference finishes with the notifiers it started
-    with, and the next one sees the new set.
+    with, and the next one sees the new set. The same holds for
+    ``relay.paused_notifiers``.
 
     Must be called from the event-loop thread.
     """
     targets = list(relays)
-    built = [notifiers_for_relay(records, relay.name) for relay in targets]
-    for relay, notifiers in zip(targets, built, strict=True):
+    built = [
+        (
+            notifiers_for_relay(records, relay.name),
+            paused_notifiers_for_relay(records, relay.name),
+        )
+        for relay in targets
+    ]
+    for relay, (notifiers, paused) in zip(targets, built, strict=True):
         relay.notifiers = notifiers
+        relay.paused_notifiers = paused
 
 
 # ── One-time import from env ─────────────────────────────────────────

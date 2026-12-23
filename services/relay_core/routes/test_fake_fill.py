@@ -1,0 +1,226 @@
+"""Unit tests for the development-only fake-fill route."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, get_args
+from unittest.mock import MagicMock, patch
+
+import httpx
+from aiohttp import web
+from aiohttp.test_utils import AioHTTPTestCase
+
+from relay_core import BrokerRelay
+from relay_core.context import _reset, init_relays
+from relay_core.dedup import get_processed_ids, init_db
+from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.routes import create_app
+from relay_core.routes.fake_fill import FakeFillRequest, build_fake_fill
+from shared import BuySell, RelayName
+
+_TOKEN = "test-secret-token"
+_AUTH = {"Authorization": f"Bearer {_TOKEN}"}
+_URL = "/relays/ibkr/fake-fill"
+
+
+def _notifier(notifier_id: str, error: Exception | None = None) -> MagicMock:
+    """A console-built notifier stand-in: its store id is ``instance_label``."""
+    notifier = MagicMock()
+    notifier.instance_label = notifier_id
+    notifier.display_name = f"Notifier {notifier_id}"
+    notifier.send.side_effect = error
+    return notifier
+
+
+def _http_503() -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://example.com/hook")
+    return httpx.HTTPStatusError(
+        "HTTP 503", request=request, response=httpx.Response(503, request=request),
+    )
+
+
+class _FakeFillTestCase(AioHTTPTestCase):
+    """Debug mode on, console off, one relay loaded without an adapter."""
+
+    env: dict[str, str] = {"DEBUG_WEBHOOK_PATH": "local-dev"}  # noqa: RUF012 — read-only test config
+
+    async def asyncSetUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dedup_path = str(Path(tmp.name) / "dedup.db")
+        self.deliveries_db_path = str(Path(tmp.name) / "deliveries.db")
+        env_patcher = patch.dict(os.environ, {
+            "API_TOKEN": _TOKEN,
+            "FX_RATES_ENABLED": "false",
+            "WEB_CONSOLE_ENABLED": "false",
+            "DELIVERIES_DB_PATH": self.deliveries_db_path,
+            **self.env,
+        })
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        if "DEBUG_WEBHOOK_PATH" not in self.env:
+            os.environ.pop("DEBUG_WEBHOOK_PATH", None)
+        os.environ.pop("DELIVERY_RETRY_DELAYS_S", None)
+
+        from relay_core.fx import _reset_for_tests
+
+        _reset_for_tests()
+        self.addCleanup(_reset_for_tests)
+        for target in (
+            "relay_core.notifier.send_alert",
+            "relay_core.notifier.log_payload",
+            "relay_core.listener_engine.log_fills",
+        ):
+            patcher = patch(target)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # The route dispatches through the default dedup db path.
+        dedup_patcher = patch("relay_core.dedup.DEDUP_DB_PATH", self.dedup_path)
+        dedup_patcher.start()
+        self.addCleanup(dedup_patcher.stop)
+
+        self.relay = BrokerRelay(name="ibkr", notifiers=[])
+        _reset()
+        init_relays([self.relay])
+        self.addCleanup(_reset)
+        await super().asyncSetUp()
+
+    async def get_application(self) -> web.Application:
+        return create_app([self.relay])
+
+    async def _post(self, body: dict[str, Any], url: str = _URL) -> tuple[int, dict[str, Any]]:
+        resp = await self.client.post(url, json=body, headers=_AUTH)
+        data: dict[str, Any] = await resp.json()
+        return resp.status, data
+
+    def _is_marked(self, exec_id: str) -> bool:
+        conn = init_db(Path(self.dedup_path))
+        try:
+            return bool(get_processed_ids(conn, {f"ibkr:{exec_id}"}))
+        finally:
+            conn.close()
+
+
+class TestFakeFill(_FakeFillTestCase):
+    async def test_sell_reaches_the_notifier_signed_and_is_marked(self) -> None:
+        notifier = _notifier("a")
+        self.relay.notifiers = [notifier]
+
+        status, data = await self._post(
+            {"side": "sell", "symbol": "ACME", "volume": 3, "price": 50},
+        )
+
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["relay"], "ibkr")
+        payload: WebhookPayloadTrades = notifier.send.call_args.args[0]
+        trade = payload.data[0]
+        self.assertEqual((trade.symbol, trade.side), ("ACME", BuySell.SELL))
+        # The sign convention applies to a fake fill as to a real one.
+        self.assertEqual((trade.volume, trade.cost, trade.price), (-3.0, 150.0, 50.0))
+        self.assertEqual(trade.execIds, [data["execId"]])
+        self.assertTrue(self._is_marked(data["execId"]))
+
+    async def test_buy_is_signed_the_other_way(self) -> None:
+        notifier = _notifier("a")
+        self.relay.notifiers = [notifier]
+        await self._post({"side": "buy", "volume": 2, "price": 10})
+        trade = notifier.send.call_args.args[0].data[0]
+        self.assertEqual((trade.volume, trade.cost), (2.0, -20.0))
+
+    async def test_each_request_is_a_new_trade_unless_ids_are_given(self) -> None:
+        _, first = await self._post({"side": "buy"})
+        _, second = await self._post({"side": "buy"})
+        self.assertNotEqual(first["execId"], second["execId"])
+        self.assertNotEqual(first["orderId"], second["orderId"])
+
+    async def test_repeated_exec_id_is_dropped_by_dedup_once_processed(self) -> None:
+        notifier = _notifier("a")
+        self.relay.notifiers = [notifier]
+        body = {"side": "buy", "execId": "FAKE-1", "orderId": "ORD-1"}
+        await self._post(body)
+        status, _ = await self._post(body)
+        self.assertEqual(status, 200)
+        notifier.send.assert_called_once()
+
+    async def test_every_notifier_failing_leaves_the_fill_unmarked(self) -> None:
+        notifier = _notifier("a", _http_503())
+        self.relay.notifiers = [notifier]
+        body = {"side": "buy", "execId": "FAKE-2", "orderId": "ORD-2"}
+
+        status, data = await self._post(body)
+
+        self.assertEqual(status, 502)
+        self.assertIn("NOT marked processed", data["error"])
+        self.assertEqual(data["execId"], "FAKE-2")
+        self.assertFalse(self._is_marked("FAKE-2"))
+
+        # The same request sends it again, as an engine would.
+        notifier.send.side_effect = None
+        status, _ = await self._post(body)
+        self.assertEqual(status, 200)
+        self.assertEqual(notifier.send.call_count, 2)
+        self.assertTrue(self._is_marked("FAKE-2"))
+
+    async def test_partial_failure_is_recorded_and_queued(self) -> None:
+        self.relay.records_deliveries = True
+        self.relay.notifiers = [_notifier("a"), _notifier("b", _http_503())]
+
+        status, data = await self._post({"side": "sell"})
+
+        self.assertEqual(status, 200, data)
+        self.assertTrue(self._is_marked(data["execId"]))
+        with connect_deliveries_db(self.deliveries_db_path) as conn:
+            states = dict(conn.execute("SELECT notifier_id, state FROM deliveries"))
+        self.assertEqual(states, {"a": "delivered", "b": "retrying"})
+
+    async def test_unknown_relay_is_404(self) -> None:
+        status, data = await self._post({"side": "buy"}, url="/relays/kraken/fake-fill")
+        self.assertEqual(status, 404)
+        self.assertIn("FAKE_FILL_RELAYS", data["error"])
+
+    async def test_invalid_body_is_rejected_without_dispatching(self) -> None:
+        notifier = _notifier("a")
+        self.relay.notifiers = [notifier]
+        for body in (
+            {},
+            {"side": "hold"},
+            {"side": "buy", "volume": 0},
+            {"side": "buy", "price": -1},
+            {"side": "buy", "unknown": 1},
+            {"side": "buy", "execId": ""},
+        ):
+            status, data = await self._post(body)
+            self.assertEqual(status, 400, body)
+            self.assertIn("Invalid fake fill", data["error"])
+        notifier.send.assert_not_called()
+
+    async def test_body_must_be_json(self) -> None:
+        resp = await self.client.post(_URL, data="not json", headers=_AUTH)
+        self.assertEqual(resp.status, 400)
+
+    async def test_requires_the_api_token(self) -> None:
+        resp = await self.client.post(_URL, json={"side": "buy"})
+        self.assertEqual(resp.status, 401)
+
+
+class TestFakeFillOutsideDebugMode(_FakeFillTestCase):
+    env: dict[str, str] = {}  # noqa: RUF012 — DEBUG_WEBHOOK_PATH unset
+
+    async def test_route_does_not_exist(self) -> None:
+        """Without the debug inbox a made-up trade would reach real destinations."""
+        notifier = _notifier("a")
+        self.relay.notifiers = [notifier]
+        resp = await self.client.post(_URL, json={"side": "buy"}, headers=_AUTH)
+        self.assertEqual(resp.status, 404)
+        notifier.send.assert_not_called()
+
+
+class TestBuildFakeFill(unittest.TestCase):
+    def test_every_relay_has_a_source(self) -> None:
+        for name in get_args(RelayName):
+            fill = build_fake_fill(name, FakeFillRequest(side=BuySell.BUY))
+            self.assertTrue(fill.source)
+            self.assertEqual(fill.raw, {"fakeFill": True})
+            self.assertTrue(fill.execId.startswith("FAKE-EXEC-"))

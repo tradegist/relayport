@@ -6,7 +6,7 @@ import unittest
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
-from debug_app import create_app
+from debug_app import RESPOND_STATUS_HEADER, create_app
 
 _ORIG_ENV: dict[str, str | None] = {}
 _TEST_ENV = {
@@ -55,6 +55,41 @@ class TestDebugWebhookConfigured(AioHTTPTestCase):
         data = await resp.json()
         assert data["payload"] == payload
         assert "Content-Type" in data["headers"]
+
+    async def test_post_is_rejected_with_the_requested_status(self) -> None:
+        for status in (400, 503, 599):
+            resp = await self.client.request(
+                "POST", "/debug/webhook/secret-path",
+                json={"symbol": "TSLA"},
+                headers={RESPOND_STATUS_HEADER: str(status)},
+            )
+            assert resp.status == status
+            assert RESPOND_STATUS_HEADER in (await resp.json())["error"]
+
+    async def test_rejected_post_is_not_captured(self) -> None:
+        await self.client.request("DELETE", "/debug/webhook/secret-path")
+        await self.client.request(
+            "POST", "/debug/webhook/secret-path",
+            json={"symbol": "TSLA"}, headers={RESPOND_STATUS_HEADER: "503"},
+        )
+        resp = await self.client.request("GET", "/debug/webhook/secret-path")
+        assert (await resp.json())["count"] == 0
+
+    async def test_requested_status_must_be_a_failure_status(self) -> None:
+        for raw in ("200", "302", "600", "abc", "50x"):
+            resp = await self.client.request(
+                "POST", "/debug/webhook/secret-path",
+                json={"symbol": "TSLA"}, headers={RESPOND_STATUS_HEADER: raw},
+            )
+            assert resp.status == 400, raw
+            assert "must be an integer from 400 to 599" in await resp.text()
+
+    async def test_requested_status_does_not_open_a_wrong_path(self) -> None:
+        resp = await self.client.request(
+            "POST", "/debug/webhook/wrong-path",
+            json={}, headers={RESPOND_STATUS_HEADER: "503"},
+        )
+        assert resp.status == 404
 
     async def test_post_wrong_path_returns_404(self) -> None:
         resp = await self.client.request(

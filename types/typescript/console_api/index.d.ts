@@ -5,6 +5,7 @@ export type {
   ConsoleErrorResponse,
   LoginRequest,
   NotifierCreate,
+  NotifierDeliverySummary,
   NotifierListResponse,
   NotifierPatch,
   NotifierTestResult,

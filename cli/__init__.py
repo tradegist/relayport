@@ -159,25 +159,52 @@ def _pre_sync_hook() -> list[str]:
     return []
 
 
-_RELAY_URLS: dict[str, str] = {
-    "local": "http://localhost:15001",
-}
+_LOCAL_API_BASE_URL = "http://localhost:15001"
+_CLI_ENVS = ("local", "prod")
 
 
-def get_relay_env() -> str:
-    """Return 'local' or 'prod' based on RELAY_ENV / DEFAULT_CLI_ENV."""
-    return (
-        os.environ.get("RELAY_ENV")
-        or os.environ.get("DEFAULT_CLI_ENV")
-        or "prod"
-    )
+def validate_cli_env(value: str, source: str) -> str:
+    """Return *value* if it names a stack, exit otherwise. *source* is named in the error."""
+    if value not in _CLI_ENVS:
+        raise SystemExit(
+            f"Invalid {source}={value!r} — must be one of: {', '.join(_CLI_ENVS)}"
+        )
+    return value
 
 
-def relay_api(path: str, method: str = "POST", data: dict[str, object] | None = None) -> Any:
-    relay_env = get_relay_env()
-    base_url = _RELAY_URLS.get(relay_env)
-    if base_url:
-        url = f"{base_url}{path}"
+def get_cli_env() -> str:
+    """Return the stack a CLI command targets: ``local`` or ``prod``.
+
+    Read from CLI_ENV (set per command by ``make <target> ENV=...``), then
+    DEFAULT_CLI_ENV, then ``prod``. Any other value exits: a typo must not
+    send a command to the droplet.
+    """
+    for name in ("CLI_ENV", "DEFAULT_CLI_ENV"):
+        value = os.environ.get(name, "").strip()
+        if value:
+            return validate_cli_env(value, source=name)
+    return "prod"
+
+
+def call_relayport_api(
+    path: str,
+    method: str = "POST",
+    data: dict[str, object] | None = None,
+    not_found_hint: str | None = None,
+    cli_env: str | None = None,
+) -> Any:
+    """Call the RelayPort HTTP API and return the parsed JSON body, error bodies included.
+
+    *not_found_hint* replaces the generic message when the route itself does
+    not exist (a 404 without a JSON body). *cli_env* (``local`` or ``prod``)
+    picks the stack to call; left out, it comes from ``get_cli_env()``.
+    """
+    if cli_env is None:
+        cli_env = get_cli_env()
+    else:
+        validate_cli_env(cli_env, source="cli_env")
+    if cli_env == "local":
+        url = f"{_LOCAL_API_BASE_URL}{path}"
     else:
         domain = env("SITE_DOMAIN")
         url = f"https://{domain}{path}"
@@ -195,6 +222,8 @@ def relay_api(path: str, method: str = "POST", data: dict[str, object] | None = 
         try:
             return json.loads(content)
         except json.JSONDecodeError:
+            if e.code == 404 and not_found_hint:
+                die(not_found_hint)
             die(f"Request failed ({e.code}): {content}")
 
 

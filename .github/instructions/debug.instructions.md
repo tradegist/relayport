@@ -8,7 +8,7 @@ Standalone aiohttp container that captures webhook payloads for inspection durin
 
 ## Endpoints
 
-- `POST /debug/webhook/{path}` — captures a payload.
+- `POST /debug/webhook/{path}` — captures a payload. With an `X-Debug-Respond-Status: <400-599>` header it answers that status instead and captures nothing (`RESPOND_STATUS_HEADER`), so a developer can make one notifier fail by giving it that custom header. Any other value is a `400`. The check runs after the path check: the header never opens a wrong path.
 - `GET /debug/webhook/{path}` — returns all stored payloads.
 - `DELETE /debug/webhook/{path}` — clears the inbox.
 - `GET /health` — health check.

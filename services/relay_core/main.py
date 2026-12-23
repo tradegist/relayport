@@ -13,8 +13,11 @@ import sys
 
 from . import BrokerRelay, StartupContext
 from .alerter import send_alert
+from .console.settings import is_web_console_enabled
 from .context import init_relays
 from .dedup import get_retention_days
+from .deliveries.recorder import RetryNotQueuedError
+from .deliveries.retries import run_delivery_retries, validate_delivery_settings
 from .health import OutageAlert, OutageTracker, format_duration
 from .listener_engine import start_listener
 from .notifier import NotificationError
@@ -97,7 +100,7 @@ async def _poll_loop(
                 str(exc), needs_action=needs_action,
                 retry_in_s=delay if needs_action else None,
             )
-        except NotificationError:
+        except (NotificationError, RetryNotQueuedError):
             # The broker fetch worked — delivery failures are alerted by
             # the notifier itself, per destination.
             relay_log.exception("Poll cycle failed")
@@ -159,7 +162,21 @@ async def amain() -> None:
     for relay in relays:
         relay.poll_locks = [asyncio.Lock() for _ in relay.poller_configs]
 
+    # The deliveries db exists only with the web console: its rows are
+    # keyed on the notifier ids of the console's config store.
+    deliveries_db_enabled = is_web_console_enabled()
+    if deliveries_db_enabled:
+        validate_delivery_settings()
+
     await start_api_server(relays)
+
+    # Held for the life of the process so the task is not garbage-collected.
+    background_tasks: set[asyncio.Task[None]] = set()
+    if deliveries_db_enabled:
+        retries_task = asyncio.get_running_loop().create_task(run_delivery_retries())
+        background_tasks.add(retries_task)
+        retries_task.add_done_callback(background_tasks.discard)
+        log.info("Deliveries db enabled — retry worker started")
 
     # Start poll loops + listeners
     for relay in relays:

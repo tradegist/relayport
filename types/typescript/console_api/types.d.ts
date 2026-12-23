@@ -13,6 +13,7 @@ export type TypesSchema =
   | WebhookNotifierPatch
   | WebhookNotifierView
   | NotifierListResponse
+  | NotifierDeliverySummary
   | NotifierTestResult
   | LoginRequest
   | SessionResponse
@@ -96,7 +97,22 @@ export interface SecretStatus {
 }
 export interface NotifierListResponse {
   notifiers: WebhookNotifierView[];
+  deliverySummaries: {
+    [k: string]: NotifierDeliverySummary;
+  } | null;
   debugOverrideActive: boolean;
+}
+/**
+ * What the deliveries db holds for one notifier.
+ *
+ * Counts cover the deliveries db's retention period (``DELIVERY_RETENTION_DAYS``)
+ * unless stated otherwise.
+ */
+export interface NotifierDeliverySummary {
+  lastState: ("delivered" | "retrying" | "failed") | null;
+  lastAt: string | null;
+  retryingCount: number;
+  notDeliveredLast24hCount: number;
 }
 export interface NotifierTestResult {
   ok: boolean;

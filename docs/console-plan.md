@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`); phases 2–5 not started. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; not merged or deployed yet). The Google Sheet notifier and phases 3–5 are not started. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -22,7 +22,7 @@ These findings come from reading the code, and they are why the first phase is b
 - **Configuration is read from env once, at boot.** Nothing can change a notifier without a redeploy.
 - **Notifiers are built from env vars only.** [notifier/\_\_init\_\_.py](../services/relay_core/notifier/__init__.py) reads `NOTIFIERS` with a relay prefix, and [webhook.py](../services/relay_core/notifier/webhook.py) reads its own vars in the constructor. The result is at most one webhook per relay.
 - **Live reload is cheap.** Both engines read `relay.notifiers` when they dispatch, and the poller snapshots it at the start of a cycle. Replacing that list applies a change without a restart.
-- **A second notifier changes delivery semantics.** `notify()` lets fills be marked processed when any one backend succeeds. With a webhook plus a Google Sheet, a failed Sheet write is lost for good, with only an alert email. Per-notifier delivery tracking has to land with the Sheet notifier.
+- **A second notifier changes delivery semantics.** `notify()` lets fills be marked processed when any one backend succeeds. With a webhook plus a Google Sheet, a failed Sheet write was lost for good, with only an alert email. The deliveries db (first part of phase 2) closes this when the console is on: the failed notifier is queued and retried. With the flag off the behaviour is unchanged.
 - **Zero notifiers means trades are marked and never sent.** `notify()` returns normally when the list is empty. Deleting the last notifier needs an explicit warning.
 - **The `_2` notifier suffix is documented but never loaded.** `env_examples/env.relays` lists `IBKR_TARGET_WEBHOOK_URL_2`, but [registry.py](../services/relay_core/registry.py) calls `load_notifiers(prefix=...)` with no suffix. The import step can ignore suffixed notifier vars.
 
@@ -88,13 +88,43 @@ Implementation choices made while building the UI and its delivery. Where one de
 | Flag-off container        | A Compose **profile**, not a replica count                                                                                          | Compose builds a scale-zero service on `up --build`, which would fail without a bundle in the E2E and local stacks. A service behind an inactive profile is not built |
 | Local UI development      | Vite dev server proxying `/console/api`; the proxy drops `Secure` from the session cookie                                           | Safari refuses a `Secure` cookie on `http://localhost`. The switch lives in the dev server only: the backend is unchanged                                             |
 | Checks                    | The UI's lint, typecheck and tests are part of `make lint`, `make typecheck` and `make test`                                        | One set of commands for the whole repo, and the CLI's pre-deploy checks cover the UI with no core change                                                              |
-| Table columns             | Name, Type, Destination, Applies to, Status. No "Last delivery" column yet                                                          | A column that reads "no deliveries recorded yet" on every row is noise. It arrives with the delivery ledger (phase 2)                                                 |
+| Table columns             | Name, Type, Destination, Applies to, Status. No "Last delivery" column yet                                                          | A column that reads "no deliveries recorded yet" on every row is noise. It arrives with the deliveries db (phase 2)                                                   |
 | Type picker               | None while Webhook is the only type                                                                                                 | A one-option picker is a wasted step. It arrives with the Google Sheet notifier                                                                                       |
 | Destination in the list   | Host only; the full URL is shown in the edit drawer                                                                                 | Webhook URLs often carry a token in the path or query                                                                                                                 |
 | Relays without a notifier | A banner whenever a relay has no enabled notifier, and a confirmation before a pause or delete that leaves one in that state        | Generalises "deleting the last enabled notifier": with scoped notifiers a single relay can lose delivery while others keep it                                         |
 | "Pause instead"           | Offered when deleting an enabled notifier, with wording that it does not keep trades flowing                                        | Pausing keeps the settings but leaves the same relays without a notifier as deleting                                                                                  |
 | Session end               | Any API `401` drops the session client-side and shows the login; a deep link is restored after signing in                           | One rule covers expiry, logout elsewhere and a changed password                                                                                                       |
 | Security headers          | The console container sends a Content-Security-Policy that allows only its own origin (inline styles excepted, which Mantine needs) | The page handles secrets; nothing it loads should come from elsewhere                                                                                                 |
+
+### Chosen during phase 2, part 1 (deliveries db)
+
+The five design points were proposed and agreed by the project owner on 2026-12-21 before any code was written. The rows marked "implementation" were chosen while building; change them deliberately.
+
+| Topic                                   | Choice                                                                                                                                                                                                                  | Reason                                                                                                                                                                               |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Storage                                 | Its own SQLite file, `/data/config/deliveries.db`, on the existing `relay-config` volume (`DELIVERIES_DB_PATH`). Code in `relay_core/deliveries/`                                                                       | Keeps high-churn rows out of the file that holds secrets; no Compose change                                                                                                          |
+| When active                             | Only with `WEB_CONSOLE_ENABLED` on                                                                                                                                                                                      | Rows are keyed on the store's notifier ids; env-built notifiers have none, and there is at most one per relay, so a partial failure cannot happen                                    |
+| Record                                  | One row per payload (`deliveryId`) and notifier: state, attempts, last error, times, and a snapshot of the notifier's name                                                                                              | The `deliveryId` already exists, is content-derived and stays the same across retries                                                                                                |
+| States                                  | `delivered`, `retrying`, `failed`, `skipped`                                                                                                                                                                            | Match the "Delivery" row of the status table under "UX guidelines"                                                                                                                   |
+| Retention                               | 30 days (`DELIVERY_RETENTION_DAYS`), pruned at startup and daily; a `retrying` row is never pruned                                                                                                                      | Same as the fill audit log                                                                                                                                                           |
+| Trade content                           | A payload is stored only while its row is `retrying`, and dropped when the row resolves                                                                                                                                 | Keeping it for every delivery puts account data in a second place; that decision belongs to phase 3, which needs it                                                                  |
+| Mark-after-notify                       | Fills are marked only after every notifier either received the payload or has a committed `retrying` row holding it. A retry that cannot be committed raises and nothing is marked                                      | The row is the only place the payload lives once the fills are marked                                                                                                                |
+| Every notifier fails                    | Unchanged: nothing is marked, the engines retry as before (listener backoff, next poll cycle). Rows are written as `failed`, with `is_resent_by_engine` set                                                             | With a single notifier, which is every deployment today, delivery behaves exactly as before and deliveries are only recorded                                                         |
+| One fails, another succeeds             | The failed one is queued as `retrying`, the fills are marked, and only the delivery retry worker sends it again                                                                                                         | This is the case that used to lose a delivery                                                                                                                                        |
+| Alternative not taken                   | Letting the delivery retry worker own every retry, the all-fail case included                                                                                                                                           | More uniform and restart-proof, but it replaces the listener's retry and drop logic and removes the poller as a safety net                                                           |
+| Re-send of the same delivery            | A notifier whose row is `delivered` or `retrying` is not sent it again. Only for payloads with trades                                                                                                                   | Covers a crash or failed mark after a partial send. An errors-only payload hashes its error text, which can repeat                                                                   |
+| Retry schedule                          | `DELIVERY_RETRY_DELAYS_S`, default `60,300,900,3600,21600` (5 retries, giving up about 7 h 20 min after the first failure); `none` disables. A worker looks for due rows every 30 s                                     | Long enough to cover an outage the operator fixes the same day; one global setting, no per-relay override                                                                            |
+| What is retried                         | 5xx, timeouts and network errors. A 4xx is `failed` at once                                                                                                                                                             | Same rule as the in-call retries and the listener backoff                                                                                                                            |
+| Configuration used by a retry           | The notifier's current stored configuration, by id                                                                                                                                                                      | Correcting a URL or a secret fixes the pending retries too                                                                                                                           |
+| Alerts                                  | The first failure emails as before. Retries are silent. Giving up sends one "not delivered" email per notifier, subject to the cooldown                                                                                 | One email when it starts, one when data is lost                                                                                                                                      |
+| Disabled notifier                       | Skipped, not queued, and recorded: a paused notifier in the relay's scope gets a `skipped` row per delivery; an out-of-scope one gets no row. A retry due while paused ends as `skipped`; deleting ends it as `failed`  | The row is what lets the console answer "why did this trade not reach my sheet"                                                                                                      |
+| Not recorded                            | `poll --replay`, test deliveries, and the listener's preliminary (no-commission) sends                                                                                                                                  | They re-send on purpose or share a `deliveryId` with the real delivery, which a recorded row would hold back                                                                         |
+| Console in this part                    | One thing: the "Last delivery" column, from a per-notifier summary on `GET /notifiers` (`deliverySummaries`). No delivery list, detail or Resend                                                                        | Those are phase 3                                                                                                                                                                    |
+| Deliveries db failures (implementation) | Recording a final outcome is best-effort: an unreadable or unwritable deliveries db never stops a delivery. Only an uncommitted retry raises                                                                            | The deliveries db is secondary to delivering trades                                                                                                                                  |
+| `is_resent_by_engine` (implementation)  | A `failed` row says whether the engine sends the fills again (every notifier failed) or the relay gave up. Only the second kind is counted as "not delivered"                                                           | A re-send that picked up other fills has a new `deliveryId`, so the first kind can stay `failed` after its trades were delivered; counting it would state a loss that did not happen |
+| Status when unreadable (implementation) | `deliverySummaries` is `null` when the deliveries db cannot be read, and the column shows "Unknown"                                                                                                                     | "No deliveries yet" would claim something the console does not know                                                                                                                  |
+| Stored and logged text (implementation) | The stored error is an HTTP status or an exception type, never a message. Logs name a notifier by id, not by name                                                                                                       | Transport error messages embed the destination URL; a notifier's name is free text                                                                                                   |
+| Column header (implementation)          | The on/off switch column is now headed "On"; the list switches to cards below 760 px instead of 620 px                                                                                                                  | "Status" now belongs to the delivery column; six columns need more room                                                                                                              |
 
 ### Google Sheet notifier
 
@@ -104,8 +134,8 @@ Decided by the project owner on 2026-12-21, before any design work. These say wh
 - **Layout: one row per trade**, not per fill.
 - **Columns are defined by the operator in JavaScript.** The form shows the trade fields a notifier can send. The operator writes code that reads those fields, transforms them if needed (`const tick = ticker.toLowerCase()`) and returns an array (`return [tick, volume]`). Each element of the array is one cell, so that example writes rows of two columns.
 - **No duplicate handling in the notifier.** Deduplication happens upstream. Once the notifier is called, it writes the row. This relies on per-notifier retries (next point).
-- **Retries are per notifier.** When one notifier fails and the others succeed, only the failed one is retried. A notifier that already received a trade is not sent it again. Today a retry re-sends to every notifier, which would write a second row in the sheet. The delivery ledger of phase 2 is what makes this possible, so it is part of the ledger work, not of the Google Sheet work.
-- **Failures are handled like any other notifier's**: the error is logged, an alert email is sent when alerts are enabled, and the failure is stored so the console can show it, with a retention limit. The store is the delivery ledger of phase 2.
+- **Retries are per notifier.** When one notifier fails and the others succeed, only the failed one is retried. A notifier that already received a trade is not sent it again. Built in the first part of phase 2 (see "Deliveries db" under "Architecture"); the limits are listed under "Open questions".
+- **Failures are handled like any other notifier's**: the error is logged, an alert email is sent when alerts are enabled, and the failure is stored so the console can show it, with a retention limit. The store is the deliveries db (built in the first part of phase 2).
 - **The form asks for two things**: the file, chosen while connecting the Google account, and the sheet (tab) to write to, chosen from a dropdown listing the file's sheet names.
 
 ## Architecture
@@ -148,6 +178,16 @@ Caddy ──── /console/api/* ───▶ relays:8000          (aiohttp, ex
 - On every change the API builds the new notifier instances, validates all of them, then assigns a **new** list to `relay.notifiers`. It never mutates the list in place.
 - A poll cycle already in progress keeps the list it started with. The next cycle and the next listener send see the new one.
 
+### Deliveries db
+
+Implemented in the first part of phase 2, in `services/relay_core/deliveries/`. Rules for working on it are in [services/relay_core/CLAUDE.md](../services/relay_core/CLAUDE.md); operator-facing behaviour is in the README's "Delivery records and retries".
+
+- `store.py` — SQLite, one row per `(delivery_id, notifier_id)`. `recorder.py` — what `notify()` writes while it dispatches. `retries.py` — the worker. `settings.py` — env getters.
+- `notify()` takes `record_deliveries` and `paused_notifiers`. Only the two call sites that mark fills afterwards pass them (`poll_once`'s main send and the listener's `_send_and_mark`), from `BrokerRelay.records_deliveries` and `BrokerRelay.paused_notifiers`, which the registry and `apply_notifiers()` set.
+- A `delivered` row is committed right after each send; a `retrying` row (with the payload) is committed before `notify()` returns, which is before the fills are marked.
+- The worker is one task started by `main.py`. Each cycle runs in one worker thread with its own connections, so two attempts at the same row never overlap. Its updates only touch rows still in `retrying`.
+- `GET /notifiers` adds `deliverySummaries`: per notifier, the last state and time, the number of deliveries waiting for a retry, and the number the relay gave up on in the last 24 hours.
+
 ### Auth
 
 - `CONSOLE_PASSWORD` is read by a single getter that fails fast when the flag is on and the value is empty. The login handler rejects an empty configured password before any comparison, for the same reason the token middleware does.
@@ -165,7 +205,7 @@ Implemented in phase 0. All under `/console/api`, all returning structured JSON 
 | `POST /session`             | Log in                                                                                   |
 | `GET /session`              | Check the current session                                                                |
 | `DELETE /session`           | Log out                                                                                  |
-| `GET /notifiers`            | List notifiers, without secrets                                                          |
+| `GET /notifiers`            | List notifiers, without secrets, with each one's delivery summary (phase 2)              |
 | `POST /notifiers`           | Create a notifier                                                                        |
 | `GET /notifiers/{id}`       | Read one notifier                                                                        |
 | `PATCH /notifiers/{id}`     | Update; an omitted secret is kept, an explicit null clears it                            |
@@ -241,7 +281,7 @@ Order the page by urgency, not by setup: status first, then what needs attention
 +------------------------------------+-------------------------------------+
 ```
 
-Phase 1 shows only the header, one notifiers tile and the notifiers table at full width (as built, the table has no "Last delivery" column yet — see "Chosen during phase 1"):
+Phase 1 shows only the header, one notifiers tile and the notifiers table at full width (the "Last delivery" column was added with the deliveries db, in the first part of phase 2):
 
 ```
 +--------------------------------------------------------------------------+
@@ -317,15 +357,46 @@ Done when: an operator can log in on the public domain and manage webhook notifi
 
 How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-browser run of the whole flow (sign in, add with a test delivery, edit, pause, delete, log out, at desktop and phone widths) against the real image behind a real Caddy loaded with the repo's snippets. A deploy to a droplet was not part of those checks; the project owner did it on 2026-12-21 with the steps in "First rollout to a droplet" under "Build and deploy", and it worked as expected.
 
-### Phase 2 — Delivery ledger and Google Sheet notifier
+### Phase 2 — Deliveries db and Google Sheet notifier
 
-- A per-notifier delivery record (delivery id, notifier, state, attempts, error, time). This comes first: it is what makes a second notifier trustworthy.
-- Per-notifier retries built on that record: a retry goes only to the notifiers that failed (decided; see "Google Sheet notifier" under "Decisions"). The retry policy itself (how many attempts, how far apart) is still to design.
-- The Google Sheet backend and its form. What it does is decided (see "Google Sheet notifier" under "Decisions"); how it is built is not (see "Open questions").
+**Part 1, the deliveries db: implemented** on the `console-deliveries-db` branch (committed and pushed on 2026-12-23; not merged or deployed). Code: `services/relay_core/deliveries/`, the recording in `services/relay_core/notifier/__init__.py`, and the "Last delivery" column in `services/console/src/notifiers/`.
+
+- A per-notifier delivery record (delivery id, notifier, state, attempts, error, time).
+- Per-notifier retries built on that record: a retry goes only to the notifier that failed.
+- The "Last delivery" column in the notifiers table.
+
+Decisions are in "Chosen during phase 2, part 1"; the design is under "Deliveries db" in "Architecture".
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass (1429 Python tests, 95 UI tests). The new tests cover the store, the recording in `notify()`, the retry worker, both engines against a real dedup database and a real deliveries db file, the console API and the UI column.
+- Type safety was checked by breaking it: mypy rejected a `skipped` state where the API allows only sent states, and `tsc` rejected a list response without `deliverySummaries`.
+- The E2E suite passes (14 passed; the 2 listener tests are skipped as usual, they need a running `ibkr_bridge`). Three tests were added: the deliveries db file opens on its volume inside the container; the fake-fill route needs the API token; and a real partial failure (below).
+- **A real partial failure, end to end**, as an E2E test: a made-up fill is sent through the relay's dispatch path with two notifiers, one of which the debug inbox rejects with 503. The healthy one receives the trade (a sell, with its negative volume), the other is recorded as `retrying`, the fill is marked, and sending it again is dropped by dedup. This uses the development tooling described under "Trying it by hand" below.
+- A live walk-through in the E2E stack, by script: fail with 503, remove the failing header in the console, and the pending retry delivered with the new settings; then every notifier failing (`502`, fill unmarked, row `failed`), and the same fill sent again with one notifier answering 400 (recorded as not delivered, no retry).
+- One live run in the E2E stack: a `retrying` row was inserted for a notifier created through the API; the running worker delivered it to the debug inbox within its 30-second check, with the same `deliveryId` and a sell's negative volume intact, and the API summary went from `retrying` to `delivered`.
+- A deliveries db file created with the schema of an earlier build of this branch was migrated in the container (the column now named `is_resent_by_engine`).
+- **By hand in a browser, on the local stack** (2026-12-23, with `make fake-fill`): the fail, fix, retry sequence and a delivery whose retries ran out; the "Last delivery" column showed the right status each time. Its layout was looked at at desktop and phone widths.
+
+What was not checked:
+
+- **No fill from a real broker.** The end-to-end checks use made-up fills, which enter at the listener's dispatch step. The poller path with the deliveries db on is covered by unit tests only (real SQLite files, mocked sends).
+- **Retries running out, live.** Giving up after the last retry and its alert email are covered by unit tests with an injected clock, not by a live run.
+- **Not deployed to a droplet.** The existing `relay-config` volume is reused, so no infrastructure change is expected.
+- **The default retry schedule was not run in real time.** The delays are tested with an injected clock; the live run waited for one 60-second retry.
+- **Two relay processes on one deliveries db** (a restart overlapping the previous process) were not tested. Updates are guarded on the row still being `retrying`, but a send in flight in the old process can be repeated by the new one.
+
+Trying it by hand (added with part 1, development only; usage is in the README's "Trying notifiers with fake fills"):
+
+- `make fake-fill` sends a made-up fill through the listener's real dispatch path. Its route, `POST /relays/{relay}/fake-fill`, is registered only while `DEBUG_WEBHOOK_PATH` is set.
+- `FAKE_FILL_RELAYS` loads a relay without its broker adapter, so the local stack has a relay to send through while `RELAYS` stays empty. The `.env.local` template sets it.
+- The debug inbox rejects a request that carries an `X-Debug-Respond-Status` header, which a webhook notifier can send as its custom header. That is how one notifier is made to fail while the others succeed.
+
+**Part 2, the Google Sheet notifier: not started.** What it does is decided (see "Google Sheet notifier" under "Decisions"); how it is built is not (see "Open questions"). Adding a second notifier type also adds the type picker left out in phase 1.
 
 ### Phase 3 — Trades history
 
-- Table of the latest trades and a detail drawer reading the ledger, with one outcome per notifier.
+- Table of the latest trades and a detail drawer reading the deliveries db, with one outcome per notifier.
 - A "Resend" action per delivery, with a confirmation when the delivery already succeeded.
 - Account identifiers masked by default.
 
@@ -341,7 +412,7 @@ How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-
 - Then add / edit / delete. Relay settings are read through env getters and the engines start once at boot, so the first version applies changes with a controlled restart ("Save and restart"), not a live reload.
 - Broker credentials move into the store here. Revisit encryption at rest before this ships.
 - First-time import is not designed. The natural choice is the notifier rule: import relays from env once, after which the store wins over `RELAYS` and the broker env vars.
-- The local stack needs a new off switch in the same change. Today `RELAYS=` in the `.env.local` template is what keeps a fresh local stack from polling real broker accounts; once the store wins over env, that line stops working. The switch must keep stored relays from starting (no polling, no listener) while the API and console still run, and the template (`env_examples/env.local`) must set it.
+- The local stack needs a new off switch in the same change (`FAKE_FILL_RELAYS`, added in phase 2, already loads a relay with no poller and no listener and may be the model for it). Today `RELAYS=` in the `.env.local` template is what keeps a fresh local stack from polling real broker accounts; once the store wins over env, that line stops working. The switch must keep stored relays from starting (no polling, no listener) while the API and console still run, and the template (`env_examples/env.local`) must set it.
 
 ## Open questions
 
@@ -349,9 +420,17 @@ How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-
 - **Google sign-in and the Content-Security-Policy.** The console page allows only its own origin. A Google file picker loads scripts and frames from Google, so the policy has to be widened for it, or the flow done by redirect only. Not designed.
 - **Where the operator's JavaScript runs.** The relay is Python. Running the mapping code at delivery time needs a JavaScript engine in the relay container, with limits on time and memory and no access to the network, files or environment. Anyone who gets the console password could otherwise run code on the droplet. Engine, limits and how a preview of the result is shown in the form: not designed. Also open: what happens to a trade when the code throws or returns something that is not an array.
 - **Google Sheet duplicate row after a lost response.** A write that reached Google but whose response was lost is retried and written twice. The notifier does not deduplicate (decided), and per-notifier retries do not cover this case. Deferred by the project owner on 2026-12-21 as too rare to design for now.
-- **Retry policy for one failed notifier.** Decided: only the failed notifier is retried, using the ledger. Not designed: how many attempts, how far apart, and how this fits the mark-after-notify rule, where a fill is marked processed only after notifying succeeds.
-- **Disabled-notifier semantics.** "Skipped, not queued" is proposed, not confirmed.
+- **A re-send that picked up other fills can reach a notifier twice.** A notifier that already has a delivery is skipped only when the re-sent payload has the same `deliveryId`. After a crash or a failed mark, the listener or the poller can rebuild the payload with more fills; that is a new delivery, and the notifier that already has the earlier trades is sent them again. A webhook receiver deduplicating on `deliveryId` does not catch it either (the README's "known gap"). For the Google Sheet notifier this is a duplicate row. Closing it needs a record per fill or per trade, not per payload. Not designed.
+- **`failed` rows left behind by a re-send.** When every notifier fails and the next attempt carries other fills, the first delivery's rows stay `failed` (`is_resent_by_engine` set) although their trades were delivered. They are not counted as lost, but phase 3 must show them as failed attempts, not as lost trades.
+- **Fills the listener drops are not counted as "not delivered".** When every notifier fails and the listener runs out of retries, it drops the fills and emails, as before. The deliveries db row stays `failed` with `is_resent_by_engine` set, so the console shows "Failing" but does not count the loss. The poller may still deliver those fills later.
+- **No way to resend from the console yet.** A delivery that ended as `failed` (a 4xx, or the retries ran out) can only be recovered outside the console until phase 3 adds "Resend". The payload is no longer stored at that point, so phase 3 has to decide where trade content is kept and for how long. **To discuss:** a hand test on 2026-12-23 hit this directly (the retries ran out seconds before the notifier was fixed, and nothing in the console could send the payload again). Points to settle: whether "Resend" should come before phase 3; whether a `failed` row keeps its payload, and for how long (today trade content is at rest only while a row is `retrying`); whether a resend reuses the same `deliveryId`; and whether fixing a notifier should offer to resend what it missed.
+- **Retried payloads arrive out of order.** A payload retried hours later lands after newer ones. Acceptable for a webhook; for the Google Sheet notifier it means rows out of time order. Not designed.
+- **A 4xx is never retried.** For a webhook that is the existing rule. For Google, a `401`/`403` from an expired grant or a `429` rate limit is fixable and would deserve a retry. Decide with the Google Sheet notifier, which must also raise an `httpx.HTTPError` for the failures it wants retried.
+- **The "not delivered" alert is throttled per notifier.** Several deliveries given up on within `ALERT_COOLDOWN_MINUTES` produce one email; the others are only in the logs and the deliveries db.
+- **A retry in flight when the relay stops is sent again.** The row is still `retrying` after a restart. If the first send had reached the receiver, it gets the payload twice (same `deliveryId`). Same class as the lost-response case below.
+- **Deliveries db down during a partial failure.** If the retry cannot be stored, the fills stay unmarked and the engine re-sends them, so the notifier that succeeded gets the payload again on every attempt while the deliveries db stays unreadable. Chosen over losing the failed notifier's delivery.
 - **Shared-mode routing on a real host.** `/console/api/*` winning over `/console/*` was confirmed with a real Caddy and the repo's own Caddyfile (the adapted config orders the API route first). It has not been run inside another project's Caddy, where the snippet is imported next to that project's routes. Check on the first shared deploy.
+- **The fake-fill route and a future non-webhook notifier.** The route exists only while `DEBUG_WEBHOOK_PATH` is set, because that setting sends every webhook to the debug inbox. A Google Sheet notifier is not a webhook, so a made-up trade would be written to a real sheet unless the debug setting covers it too. Decide with the Google Sheet notifier.
 - **No Caddy or browser in CI.** The routing and the browser run above were done by hand. The E2E stack still has no Caddy and no console container.
 - **Flag turned off.** The `console` container keeps serving the static UI until it is removed by hand (see "Build and deploy"). The CLI could remove it; not done.
 - **`make deploy` does not validate the console env.** `_pre_sync_hook` (which checks `CONSOLE_PASSWORD`) runs on `make sync` only. A first `make deploy` with the flag on and no password starts a relay that exits at boot.

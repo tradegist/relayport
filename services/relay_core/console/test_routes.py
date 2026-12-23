@@ -6,7 +6,9 @@ import hmac
 import json
 import os
 import tempfile
+import time
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
@@ -23,6 +25,13 @@ from relay_core.console.auth import (
     SESSION_COOKIE,
 )
 from relay_core.console.store import connect, list_notifiers
+from relay_core.deliveries.recorder import PausedNotifier
+from relay_core.deliveries.store import (
+    DeliveryKey,
+    SentDeliveryState,
+    record_send_outcome,
+)
+from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier import notify
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.webhook import WebhookNotifier
@@ -68,10 +77,12 @@ class _ConsoleTestCase(AioHTTPTestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db_path = str(Path(tmp.name) / "console.db")
+        self.deliveries_db_path = str(Path(tmp.name) / "deliveries.db")
         env = {
             "WEB_CONSOLE_ENABLED": "true",
             "CONSOLE_PASSWORD": _PASSWORD,
             "CONSOLE_DB_PATH": self.db_path,
+            "DELIVERIES_DB_PATH": self.deliveries_db_path,
             "API_TOKEN": "test-token",
             **self.extra_env,
         }
@@ -298,7 +309,10 @@ class TestNotifierCrud(_ConsoleTestCase):
         auth = await self._login()
         resp = await self.client.get(_NOTIFIERS, headers=auth)
         self.assertEqual(resp.status, 200)
-        self.assertEqual(await resp.json(), {"notifiers": [], "debugOverrideActive": False})
+        self.assertEqual(
+            await resp.json(),
+            {"notifiers": [], "deliverySummaries": {}, "debugOverrideActive": False},
+        )
 
     async def test_create_returns_view_without_secrets(self) -> None:
         auth = await self._login()
@@ -845,6 +859,89 @@ class TestSendTestRoutes(_ConsoleTestCase):
         auth = await self._login()
         resp = await self.client.post(f"{_NOTIFIERS}/nope/test", headers=auth)
         self.assertEqual(resp.status, 404)
+
+
+class TestDeliverySummaries(_ConsoleTestCase):
+    def _record_delivery(
+        self, delivery_id: str, notifier_id: str, state: SentDeliveryState, *, age_s: int,
+    ) -> int:
+        now = int(time.time()) - age_s
+        retrying = state == "retrying"
+        with connect_deliveries_db(self.deliveries_db_path) as conn:
+            record_send_outcome(
+                conn, DeliveryKey(delivery_id=delivery_id, notifier_id=notifier_id),
+                notifier_name="Prod hook", relay="ibkr", state=state, attempts=1,
+                error=None if state == "delivered" else "HTTP 503", now=now,
+                payload_json="{}" if retrying else None,
+                next_attempt_at=now + 60 if retrying else None,
+            )
+        return now
+
+    async def _summaries(self, auth: dict[str, str]) -> Any:
+        resp = await self.client.get(_NOTIFIERS, headers=auth)
+        self.assertEqual(resp.status, 200, await resp.text())
+        return (await resp.json())["deliverySummaries"]
+
+    async def test_notifier_without_deliveries_has_no_entry(self) -> None:
+        auth = await self._login()
+        await self._create(auth)
+        self.assertEqual(await self._summaries(auth), {})
+
+    async def test_summary_of_a_notifier(self) -> None:
+        auth = await self._login()
+        notifier_id = (await self._create(auth))["id"]
+        self._record_delivery("d1", notifier_id, "failed", age_s=3600)
+        self._record_delivery("d2", notifier_id, "retrying", age_s=120)
+        last_at = self._record_delivery("d3", notifier_id, "delivered", age_s=30)
+
+        summary = (await self._summaries(auth))[notifier_id]
+        self.assertEqual(summary, {
+            "lastState": "delivered",
+            "lastAt": datetime.fromtimestamp(last_at, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "retryingCount": 1,
+            "notDeliveredLast24hCount": 1,
+        })
+
+    async def test_deleted_notifier_is_left_out(self) -> None:
+        auth = await self._login()
+        notifier_id = (await self._create(auth))["id"]
+        self._record_delivery("d1", notifier_id, "delivered", age_s=30)
+        self._record_delivery("d1", "deleted-notifier", "delivered", age_s=30)
+        self.assertEqual(list(await self._summaries(auth)), [notifier_id])
+
+    async def test_unreadable_deliveries_db_gives_null_and_the_list_still_loads(self) -> None:
+        auth = await self._login()
+        await self._create(auth)
+        blocker = Path(self.deliveries_db_path).parent / "not-a-directory"
+        blocker.write_text("x")
+        with patch.dict(os.environ, {"DELIVERIES_DB_PATH": str(blocker / "deliveries.db")}), \
+             self.assertLogs("console.routes", level="ERROR"):
+            resp = await self.client.get(_NOTIFIERS, headers=auth)
+        self.assertEqual(resp.status, 200)
+        body = await resp.json()
+        self.assertIsNone(body["deliverySummaries"])
+        self.assertEqual(len(body["notifiers"]), 1)
+
+
+class TestLiveReloadOfPausedNotifiers(_ConsoleTestCase):
+    async def test_pausing_moves_the_notifier_to_the_paused_list(self) -> None:
+        auth = await self._login()
+        notifier_id = (await self._create(auth))["id"]
+        self.assertEqual(self.relays["ibkr"].paused_notifiers, [])
+
+        resp = await self.client.patch(
+            f"{_NOTIFIERS}/{notifier_id}", json={"enabled": False}, headers=auth,
+        )
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertEqual(self.relays["ibkr"].notifiers, [])
+        self.assertEqual(
+            self.relays["ibkr"].paused_notifiers,
+            [PausedNotifier(id=notifier_id, name="Prod hook")],
+        )
+
+        resp = await self.client.delete(f"{_NOTIFIERS}/{notifier_id}", headers=auth)
+        self.assertEqual(resp.status, 204)
+        self.assertEqual(self.relays["ibkr"].paused_notifiers, [])
 
 
 class TestDebugOverride(_ConsoleTestCase):

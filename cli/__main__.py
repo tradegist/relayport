@@ -8,6 +8,7 @@ from cli.core import CORE_MODULES, register_parsers
 
 # Project-specific command → module mapping
 _PROJECT_MODULES: dict[str, str] = {
+    "fake-fill": "cli.fake_fill",
     "poll": "cli.poll",
     "reset-db": "cli.reset_db",
     "test-webhook": "cli.test_webhook",
@@ -34,6 +35,21 @@ def main() -> None:
                    help="Stream container logs alongside the poll")
     p.add_argument("--replay", type=int, metavar="N",
                    help="Resend N trades even if already processed (for testing)")
+
+    p = sub.add_parser(
+        "fake-fill",
+        help="Send a made-up fill through a relay's notifiers (debug mode only)",
+    )
+    p.add_argument("--relay", default="ibkr", help="Relay name (default: ibkr)")
+    p.add_argument("--side", default="buy", choices=["buy", "sell"],
+                   help="Trade direction (default: buy)")
+    p.add_argument("--symbol", help="Symbol (default: FAKE)")
+    p.add_argument("--volume", type=float, help="Quantity, unsigned (default: 1)")
+    p.add_argument("--price", type=float, help="Unit price (default: 100)")
+    p.add_argument("--exec-id", help="Execution id — repeat one to send the same fill again")
+    p.add_argument("--order-id", help="Order id (default: generated)")
+    p.add_argument("--env", default="local", choices=["local", "prod"],
+                   help="Stack to send to (default: local, whatever DEFAULT_CLI_ENV says)")
 
     p = sub.add_parser("reset-db", help="Drop dedup and metadata tables (fresh state)")
     p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")

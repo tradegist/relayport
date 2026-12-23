@@ -9,6 +9,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.notifier.base import BaseNotifier as BaseNotifier
 from shared import Fill, RelayName
 
@@ -66,6 +67,14 @@ class BrokerRelay:
 
     name: RelayName
     notifiers: list[BaseNotifier]
+    # Web console only (both set by the registry, never by an adapter).
+    # True makes the engines record every marked delivery in the
+    # deliveries db; it stays False when notifiers come from env.
+    records_deliveries: bool = False
+    # Notifiers that apply to this relay but are turned off: the deliveries db
+    # records them as skipped. Replaced together with ``notifiers`` on a
+    # live reload — read once per dispatch, never mutate.
+    paused_notifiers: list[PausedNotifier] = field(default_factory=list)
     notify_retries: int = 0
     notify_retry_delay_ms: int = 1000
     # Seconds a poller/listener may keep failing before the operator is

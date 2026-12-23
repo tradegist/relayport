@@ -4,7 +4,7 @@ import subprocess
 import sys
 import time
 
-from cli import REMOTE_DIR, get_relay_env, relay_api
+from cli import REMOTE_DIR, call_relayport_api, get_cli_env
 from cli.core import die, env, load_env, ssh_key_path
 
 
@@ -40,8 +40,8 @@ def run(args: argparse.Namespace) -> None:
         die(f"Invalid poll index: {poll_idx!r} — must be a positive integer")
 
     endpoint = f"/relays/{relay}/poll/{poll_idx}"
-    relay_env = get_relay_env()
-    is_local = relay_env == "local"
+    cli_env = get_cli_env()
+    is_local = cli_env == "local"
 
     label = f"{relay}"
     if idx_int > 1:
@@ -56,7 +56,7 @@ def run(args: argparse.Namespace) -> None:
             time.sleep(0.5)
 
         body = {"replay": replay} if replay is not None else None
-        data = relay_api(endpoint, data=body)
+        data = call_relayport_api(endpoint, data=body)
 
         if verbose:
             time.sleep(1)

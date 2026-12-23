@@ -304,6 +304,9 @@ def poll_once(
     Raises:
         FetchError: The broker fetch failed — nothing was parsed or sent.
         NotificationError: Every notifier failed — nothing was marked.
+        RetryNotQueuedError: A notifier failed, another succeeded, and the
+            retry could not be queued in the deliveries db — nothing was
+            marked.
     """
     close_dedup = dedup_conn is None
     close_meta = meta_conn is None
@@ -315,6 +318,7 @@ def poll_once(
     relay = get_relay(relay_name)
     config = relay.poller_configs[poller_index]
     notifiers = relay.notifiers
+    paused_notifiers = relay.paused_notifiers
     notify_retries = relay.notify_retries
     notify_retry_delay_ms = relay.notify_retry_delay_ms
 
@@ -479,6 +483,9 @@ def poll_once(
                 # Notifier-dispatch contract: chronological order regardless
                 # of source grouping (e.g. IBKR Flex groups by symbol).
                 trades.sort(key=lambda t: t.timestamp)
+                # Not recorded in the deliveries db: a replay re-sends on
+                # purpose, and a recorded row would hold back a notifier that
+                # already has this delivery.
                 notify(
                     notifiers,
                     WebhookPayloadTrades(relay=relay_name, data=trades, errors=parse_errors),
@@ -506,13 +513,17 @@ def poll_once(
         # source grouping (e.g. IBKR Flex groups by symbol).
         trades.sort(key=lambda t: t.timestamp)
 
-        # Send a single webhook with all trades
+        # Send a single webhook with all trades. With delivery recording on,
+        # returning normally means every notifier either received the
+        # payload or has a committed deliveries db row that owes it a retry.
         notify(
             notifiers,
             WebhookPayloadTrades(relay=relay_name, data=trades, errors=parse_errors),
             retries=notify_retries,
             retry_delay_ms=notify_retry_delay_ms,
             relay_name=relay_name,
+            record_deliveries=relay.records_deliveries,
+            paused_notifiers=paused_notifiers,
         )
 
         # Mark all fills as processed after successful webhook (prefixed)

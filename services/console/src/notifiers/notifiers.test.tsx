@@ -26,6 +26,73 @@ describe("notifier list", () => {
     expect(screen.getByText("1 configured")).toBeInTheDocument();
   });
 
+  it("never shows a delivery status without a recorded delivery", async () => {
+    installFakeApi({ notifiers: [prod] });
+    renderConsole("/");
+
+    const row = (await screen.findByRole("link", { name: "Prod hook" })).closest("tr");
+    if (row === null) throw new Error("The notifier is not in a table row");
+
+    expect(within(row).getByText("No deliveries yet")).toBeInTheDocument();
+    expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
+  });
+
+  it("shows each notifier's last delivery", async () => {
+    const paused = makeNotifier({ id: "n3", name: "Paused hook", enabled: false });
+    const api = installFakeApi({ notifiers: [prod, backup, paused] });
+    const recently = new Date(Date.now() - 3 * 60_000).toISOString();
+    api.deliverySummaries = {
+      n1: {
+        lastState: "delivered",
+        lastAt: recently,
+        retryingCount: 0,
+        notDeliveredLast24hCount: 2,
+      },
+      n2: {
+        lastState: "retrying",
+        lastAt: recently,
+        retryingCount: 1,
+        notDeliveredLast24hCount: 0,
+      },
+      n3: {
+        lastState: "delivered",
+        lastAt: recently,
+        retryingCount: 0,
+        notDeliveredLast24hCount: 0,
+      },
+    };
+    renderConsole("/");
+
+    const rowOf = async (name: string) => {
+      const row = (await screen.findByRole("link", { name })).closest("tr");
+      if (row === null) throw new Error(`${name} is not in a table row`);
+      return within(row);
+    };
+
+    const prodRow = await rowOf("Prod hook");
+    expect(prodRow.getByText("Healthy")).toBeInTheDocument();
+    expect(prodRow.getByText("Last delivered 3 min ago")).toBeInTheDocument();
+    expect(prodRow.getByText("2 not delivered in the last 24 h")).toBeInTheDocument();
+
+    const backupRow = await rowOf("Backup hook");
+    expect(backupRow.getByText("Retrying")).toBeInTheDocument();
+    expect(backupRow.getByText("1 delivery waiting for a retry")).toBeInTheDocument();
+
+    const pausedRow = await rowOf("Paused hook");
+    expect(pausedRow.getAllByText("Paused").length).toBeGreaterThan(0);
+    expect(pausedRow.queryByText("Healthy")).not.toBeInTheDocument();
+  });
+
+  it("says the delivery status is unknown when the records cannot be read", async () => {
+    const api = installFakeApi({ notifiers: [prod] });
+    api.deliverySummaries = null;
+    renderConsole("/");
+
+    expect(await screen.findByText("Unknown")).toBeInTheDocument();
+    expect(screen.getByText("Delivery records could not be read")).toBeInTheDocument();
+    expect(screen.queryByText("No deliveries yet")).not.toBeInTheDocument();
+  });
+
   it("says that trades go nowhere when there is no notifier", async () => {
     installFakeApi({ notifiers: [] });
     renderConsole("/");
@@ -80,6 +147,22 @@ describe("turning a notifier on and off", () => {
       });
     });
     expect(await screen.findByText("2 configured · 1 paused")).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("does not open the drawer when the switch's label is clicked", async () => {
+    // A click on the visible track or label lands on the <label>, not on
+    // the input, and used to reach the row's own click handler.
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/");
+
+    const row = (await screen.findByText("Backup hook")).closest("tr");
+    if (row === null) throw new Error("the notifier is not in a table row");
+    await user.click(within(row).getByText("On"));
+
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({ enabled: false });
+    });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 

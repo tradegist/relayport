@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import os
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -25,6 +26,8 @@ from relay_core.dedup import (
     mark_book_trade_keys,
     mark_processed_batch,
 )
+from relay_core.deliveries.recorder import PausedNotifier, RetryNotQueuedError
+from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.health import OutageAlert
 from relay_core.inflight import INFLIGHT_ORDERS
 from relay_core.listener_engine import (
@@ -607,6 +610,123 @@ class TestFillEpochs(unittest.TestCase):
         with self.assertLogs("relay_core.listener_engine", level="WARNING"):
             epochs = _fill_epochs("ibkr", [bad, empty, good], {})
         self.assertEqual(set(epochs), {"ibkr:GOOD"})
+
+
+def _console_notifier(notifier_id: str, error: Exception | None = None) -> MagicMock:
+    """A console-built notifier stand-in: its store id is ``instance_label``."""
+    notifier = MagicMock()
+    notifier.instance_label = notifier_id
+    notifier.display_name = f"Notifier {notifier_id}"
+    notifier.send.side_effect = error
+    return notifier
+
+
+def _http_503() -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://example.com/hook")
+    return httpx.HTTPStatusError(
+        "HTTP 503", request=request, response=httpx.Response(503, request=request),
+    )
+
+
+@patch("relay_core.notifier.send_alert")
+@patch("relay_core.notifier.log_payload")
+class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
+    """Mark-after-notify with delivery recording on: real dedup DB, real deliveries db."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self._db_path = str(Path(tmp.name) / "dedup.db")
+        self._deliveries_db_path = str(Path(tmp.name) / "deliveries.db")
+        env_patcher = patch.dict(os.environ, {"DELIVERIES_DB_PATH": self._deliveries_db_path})
+        env_patcher.start()
+        self.addCleanup(env_patcher.stop)
+        os.environ.pop("DELIVERY_RETRY_DELAYS_S", None)
+        self.relay = get_relay("ibkr")
+        self.relay.records_deliveries = True
+
+    def _is_marked(self, exec_id: str) -> bool:
+        conn = init_db(Path(self._db_path))
+        try:
+            return bool(get_processed_ids(conn, {f"ibkr:{exec_id}"}))
+        finally:
+            conn.close()
+
+    def _delivery_states(self) -> dict[str, str]:
+        with connect_deliveries_db(self._deliveries_db_path) as conn:
+            return dict(conn.execute("SELECT notifier_id, state FROM deliveries"))
+
+    def test_partial_failure_marks_the_fill_and_queues_the_retry(
+        self, _audit: MagicMock, _alert: MagicMock,
+    ) -> None:
+        self.relay.notifiers = [_console_notifier("a"), _console_notifier("b", _http_503())]
+        _send_and_mark("ibkr", [_make_fill(exec_id="P1")], self._db_path)
+
+        self.assertTrue(self._is_marked("P1"))
+        self.assertEqual(self._delivery_states(), {"a": "delivered", "b": "retrying"})
+
+    def test_all_failed_leaves_the_fill_unmarked(
+        self, _audit: MagicMock, _alert: MagicMock,
+    ) -> None:
+        self.relay.notifiers = [
+            _console_notifier("a", _http_503()), _console_notifier("b", _http_503()),
+        ]
+        with self.assertRaises(NotificationError):
+            _send_and_mark("ibkr", [_make_fill(exec_id="F1")], self._db_path)
+
+        self.assertFalse(self._is_marked("F1"))
+        self.assertEqual(self._delivery_states(), {"a": "failed", "b": "failed"})
+
+    def test_retry_that_cannot_be_queued_leaves_the_fill_unmarked(
+        self, _audit: MagicMock, _alert: MagicMock,
+    ) -> None:
+        self.relay.notifiers = [_console_notifier("a"), _console_notifier("b", _http_503())]
+        with patch(
+            "relay_core.deliveries.recorder.DeliveryRecorder.queue_retry",
+            side_effect=RetryNotQueuedError("cannot queue"),
+        ), self.assertRaises(RetryNotQueuedError):
+            _send_and_mark("ibkr", [_make_fill(exec_id="Q1")], self._db_path)
+        self.assertFalse(self._is_marked("Q1"))
+
+    def test_resend_after_a_failed_mark_skips_the_notifier_that_has_it(
+        self, _audit: MagicMock, _alert: MagicMock,
+    ) -> None:
+        """The crash window: delivered and recorded, but never marked."""
+        a = _console_notifier("a")
+        self.relay.notifiers = [a]
+        fill = _make_fill(exec_id="C1")
+        with patch(
+            "relay_core.listener_engine.mark_processed_batch_with_orders",
+            side_effect=sqlite3.OperationalError("disk I/O error"),
+        ), self.assertRaises(sqlite3.OperationalError):
+            _send_and_mark("ibkr", [fill], self._db_path)
+        self.assertFalse(self._is_marked("C1"))
+
+        _send_and_mark("ibkr", [fill], self._db_path)
+
+        a.send.assert_called_once()
+        self.assertTrue(self._is_marked("C1"))
+
+    def test_paused_notifier_is_recorded_as_skipped(
+        self, _audit: MagicMock, _alert: MagicMock,
+    ) -> None:
+        self.relay.notifiers = [_console_notifier("a")]
+        self.relay.paused_notifiers = [PausedNotifier(id="p", name="Sheet")]
+        _send_and_mark("ibkr", [_make_fill(exec_id="S1")], self._db_path)
+        self.assertEqual(self._delivery_states(), {"a": "delivered", "p": "skipped"})
+
+    def test_preliminary_send_is_never_recorded(
+        self, _audit: MagicMock, _alert: MagicMock,
+    ) -> None:
+        """It shares its deliveryId with the final fill, which must still be sent."""
+        a = _console_notifier("a")
+        self.relay.notifiers = [a]
+        fill = _make_fill(exec_id="E1")
+        _send_no_mark("ibkr", [fill])
+        self.assertFalse(Path(self._deliveries_db_path).exists())
+
+        _send_and_mark("ibkr", [fill], self._db_path)
+        self.assertEqual(a.send.call_count, 2)
 
 
 class TestSendNoMark(unittest.TestCase):

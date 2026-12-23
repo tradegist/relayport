@@ -14,11 +14,14 @@ from relay_core.console.notifiers import (
     NotifierRecord,
     load_records_at_startup,
     notifiers_for_relay,
+    paused_notifiers_for_relay,
 )
 from relay_core.console.settings import is_web_console_enabled
+from relay_core.env import get_env
 from relay_core.health import get_outage_alert_after_s
 from relay_core.notifier import load_notifiers, load_retry_config
 from relay_core.notifier.base import BaseNotifier
+from relay_core.notifier.webhook import debug_webhook_url
 from shared import RelayName
 
 from . import BrokerRelay
@@ -57,6 +60,51 @@ def get_relay_names() -> list[RelayName]:
     return names
 
 
+def get_fake_fill_relay_names(relay_names: list[RelayName]) -> list[RelayName]:
+    """Parse and validate the FAKE_FILL_RELAYS env var (development only).
+
+    A relay named here is loaded WITHOUT its broker adapter: no poller, no
+    listener, no broker credentials needed. Its only source of fills is the
+    ``POST /relays/{relay}/fake-fill`` route, so a developer can watch how
+    notifiers behave without touching a broker account.
+
+    Raises:
+        SystemExit: On an unknown name, a name also listed in RELAYS (the
+            real adapter would run next to it), or when DEBUG_WEBHOOK_PATH
+            is unset (fake trades would be sent to the real destinations).
+    """
+    raw = get_env("FAKE_FILL_RELAYS")
+    if not raw:
+        return []
+
+    names: list[RelayName] = []
+    for part in raw.split(","):
+        name = part.strip().lower()
+        if not name:
+            continue
+        if name not in _VALID_RELAY_NAMES:
+            raise SystemExit(
+                f"Unknown relay {name!r} in FAKE_FILL_RELAYS. "
+                f"Valid: {', '.join(sorted(_VALID_RELAY_NAMES))}"
+            )
+        if name in relay_names:
+            raise SystemExit(
+                f"Relay {name!r} is in both RELAYS and FAKE_FILL_RELAYS — a relay "
+                "is either connected to its broker or fed fake fills, not both. "
+                "Remove it from one of them"
+            )
+        if name not in names:
+            names.append(cast(RelayName, name))
+
+    if names and not debug_webhook_url():
+        raise SystemExit(
+            "FAKE_FILL_RELAYS is set but DEBUG_WEBHOOK_PATH is not — fake trades "
+            "would be sent to the real webhook destinations. Set "
+            "DEBUG_WEBHOOK_PATH, or unset FAKE_FILL_RELAYS"
+        )
+    return names
+
+
 def _load_adapter(
     relay_name: RelayName, notifiers: list[BaseNotifier],
 ) -> BrokerRelay:
@@ -88,6 +136,8 @@ def load_relays() -> list[BrokerRelay]:
 
     Notifiers come from env vars, or — when ``WEB_CONSOLE_ENABLED`` is on —
     from the web console's config store (seeded from env on first boot).
+    Relays named in ``FAKE_FILL_RELAYS`` (development only) are loaded after
+    them, without their broker adapter.
 
     Returns:
         List of fully configured BrokerRelay instances, ready to start.
@@ -96,13 +146,14 @@ def load_relays() -> list[BrokerRelay]:
         SystemExit: On invalid RELAYS value or adapter import failure.
     """
     names = get_relay_names()
+    fake_fill_names = get_fake_fill_relay_names(names)
     relays: list[BrokerRelay] = []
 
     console_records: list[NotifierRecord] | None = None
     if is_web_console_enabled():
-        console_records = load_records_at_startup(names)
+        console_records = load_records_at_startup([*names, *fake_fill_names])
 
-    for name in names:
+    for name in [*names, *fake_fill_names]:
         log.info("Loading relay: %s", name)
         prefix = f"{name.upper()}_"
         notifiers: list[BaseNotifier]
@@ -115,7 +166,21 @@ def load_relays() -> list[BrokerRelay]:
                 name, len(notifiers),
             )
         retries, retry_delay_ms = load_retry_config(prefix=prefix)
-        relay = _load_adapter(name, notifiers)
+        if name in fake_fill_names:
+            # No adapter: nothing is fetched from or connected to the broker.
+            relay = BrokerRelay(name=name, notifiers=notifiers)
+            log.warning(
+                "Relay %s is loaded for fake fills only (FAKE_FILL_RELAYS) — "
+                "it is not connected to its broker",
+                name,
+            )
+        else:
+            relay = _load_adapter(name, notifiers)
+        if console_records is not None:
+            # Store-defined notifiers have a stable id, which is what the
+            # deliveries db keys its rows on.
+            relay.records_deliveries = True
+            relay.paused_notifiers = paused_notifiers_for_relay(console_records, name)
         relay.notify_retries = retries
         relay.notify_retry_delay_ms = retry_delay_ms
         relay.outage_alert_after_s = get_outage_alert_after_s(name)

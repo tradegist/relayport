@@ -7,6 +7,7 @@ export type Notifier = ConsoleApi.NotifierView;
 export type NotifierCreate = ConsoleApi.NotifierCreate;
 export type NotifierPatch = ConsoleApi.NotifierPatch;
 export type NotifierListResponse = ConsoleApi.NotifierListResponse;
+export type NotifierDeliverySummary = ConsoleApi.NotifierDeliverySummary;
 export type NotifierTestResult = ConsoleApi.NotifierTestResult;
 export type SecretStatus = ConsoleApi.SecretStatus;
 export type SessionResponse = ConsoleApi.SessionResponse;

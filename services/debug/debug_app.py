@@ -45,6 +45,37 @@ def _get_max_payloads() -> int:
     return min(value, 150)
 
 
+# A request carrying this header is answered with the status it names
+# instead of being captured, so a developer can watch how the relay treats
+# a failing destination. A webhook notifier sends it as its custom header.
+RESPOND_STATUS_HEADER = "X-Debug-Respond-Status"
+_MIN_FORCED_STATUS = 400
+_MAX_FORCED_STATUS = 599
+
+
+def _read_forced_status(request: web.Request) -> int | None:
+    """Return the failure status the sender asked for, or None when it asked for none.
+
+    Raises:
+        web.HTTPBadRequest: When the header is not an integer from 400 to 599.
+    """
+    raw = request.headers.get(RESPOND_STATUS_HEADER, "").strip()
+    if not raw:
+        return None
+    try:
+        status = int(raw)
+    except ValueError:
+        status = 0
+    if not _MIN_FORCED_STATUS <= status <= _MAX_FORCED_STATUS:
+        raise web.HTTPBadRequest(
+            text=(
+                f"Invalid {RESPOND_STATUS_HEADER}={raw!r} — must be an integer "
+                f"from {_MIN_FORCED_STATUS} to {_MAX_FORCED_STATUS}"
+            ),
+        )
+    return status
+
+
 def _path_matches(request: web.Request) -> bool:
     path = request.match_info.get("path", "")
     debug_path: str = request.app[_debug_path_key]
@@ -54,8 +85,23 @@ def _path_matches(request: web.Request) -> bool:
 
 
 async def handle_post(request: web.Request) -> web.Response:
-    """Capture incoming webhook payload and headers."""
+    """Capture incoming webhook payload and headers.
+
+    With ``X-Debug-Respond-Status`` the payload is rejected with that status
+    and is not captured: the inbox then holds only what was accepted.
+    """
     _path_matches(request)
+
+    forced_status = _read_forced_status(request)
+    if forced_status is not None:
+        log.info(
+            "Rejected webhook payload with HTTP %d (%s header)",
+            forced_status, RESPOND_STATUS_HEADER,
+        )
+        return web.json_response(
+            {"error": f"Rejected on request: {RESPOND_STATUS_HEADER}={forced_status}"},
+            status=forced_status,
+        )
 
     try:
         payload = await request.json()

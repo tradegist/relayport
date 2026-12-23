@@ -5,6 +5,7 @@ from collections.abc import Generator
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import httpx
 import pytest
 
 from relay_core.context import get_relay
@@ -15,6 +16,8 @@ from relay_core.dedup import (
     mark_processed_batch,
     mark_processed_batch_with_orders,
 )
+from relay_core.deliveries.recorder import PausedNotifier, RetryNotQueuedError
+from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.inflight import INFLIGHT_ORDERS
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.poller_engine import (
@@ -1088,3 +1091,136 @@ class TestBookTradeCrossPathDedup:
 
         assert len(result) == 1
         mock_notify.assert_called_once()
+
+
+# ═════════════════════════════════════════════════════════════════════
+#  Deliveries db (web console only)
+# ═════════════════════════════════════════════════════════════════════
+
+
+def _console_notifier(notifier_id: str, error: Exception | None = None) -> MagicMock:
+    """A console-built notifier stand-in: its store id is ``instance_label``."""
+    notifier = MagicMock()
+    notifier.instance_label = notifier_id
+    notifier.display_name = f"Notifier {notifier_id}"
+    notifier.send.side_effect = error
+    return notifier
+
+
+def _http_503() -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://example.com/hook")
+    return httpx.HTTPStatusError(
+        "HTTP 503", request=request, response=httpx.Response(503, request=request),
+    )
+
+
+class TestDeliveryRecording:
+    @pytest.fixture(autouse=True)
+    def _deliveries_db(self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
+        self.deliveries_db_path = str(tmp_path / "deliveries.db")
+        monkeypatch.setenv("DELIVERIES_DB_PATH", self.deliveries_db_path)
+        monkeypatch.delenv("DELIVERY_RETRY_DELAYS_S", raising=False)
+        with patch("relay_core.notifier.send_alert"), \
+             patch("relay_core.notifier.log_payload"):
+            yield
+
+    def _delivery_states(self) -> dict[str, str]:
+        with connect_deliveries_db(self.deliveries_db_path) as conn:
+            return dict(conn.execute("SELECT notifier_id, state FROM deliveries"))
+
+    def _set_relay(self, notifiers: list[MagicMock], fill: Fill) -> None:
+        relay = get_relay("ibkr")
+        relay.records_deliveries = True
+        relay.notifiers = list(notifiers)
+        _set_poller(_MockPollerConfig(fetch=lambda: "<xml/>", parse=lambda _: ([fill], [])))
+
+    @patch("relay_core.poller_engine.notify")
+    def test_recording_options_come_from_the_relay(
+        self, mock_notify: MagicMock,
+        dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+    ) -> None:
+        paused = [PausedNotifier(id="p", name="Sheet")]
+        self._set_relay([], _make_fill())
+        get_relay("ibkr").paused_notifiers = paused
+        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        kwargs = mock_notify.call_args.kwargs
+        assert kwargs["record_deliveries"] is True
+        assert kwargs["paused_notifiers"] is paused
+
+    @patch("relay_core.poller_engine.notify")
+    def test_recording_is_off_for_env_defined_notifiers(
+        self, mock_notify: MagicMock,
+        dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+    ) -> None:
+        _set_poller(_MockPollerConfig(fetch=lambda: "<xml/>", parse=lambda _: ([_make_fill()], [])))
+        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        assert mock_notify.call_args.kwargs["record_deliveries"] is False
+
+    @patch("relay_core.poller_engine.notify")
+    def test_replay_is_never_recorded(
+        self, mock_notify: MagicMock,
+        dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+    ) -> None:
+        """A replay re-sends on purpose; a recorded row would hold it back."""
+        mark_processed_batch(dedup_db, ["ibkr:TX1"])
+        self._set_relay([], _make_fill(execId="TX1"))
+        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db, replay=1)
+        mock_notify.assert_called_once()
+        assert "record_deliveries" not in mock_notify.call_args.kwargs
+        assert "paused_notifiers" not in mock_notify.call_args.kwargs
+
+    def test_partial_failure_marks_the_fills_and_queues_the_retry(
+        self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+    ) -> None:
+        fill = _make_fill(execId="P1")
+        self._set_relay([_console_notifier("a"), _console_notifier("b", _http_503())], fill)
+
+        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+
+        assert get_processed_ids(dedup_db, {"ibkr:P1"}) == {"ibkr:P1"}
+        assert get_last_poll_ts(meta_db, "ibkr") == to_epoch(fill.timestamp)
+        assert self._delivery_states() == {"a": "delivered", "b": "retrying"}
+
+    def test_next_cycle_does_not_resend_a_queued_delivery(
+        self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+    ) -> None:
+        a, b = _console_notifier("a"), _console_notifier("b", _http_503())
+        self._set_relay([a, b], _make_fill(execId="P1"))
+        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        assert a.send.call_count == 1
+        assert b.send.call_count == 1
+
+    def test_retry_that_cannot_be_queued_leaves_the_fills_unmarked(
+        self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+    ) -> None:
+        self._set_relay(
+            [_console_notifier("a"), _console_notifier("b", _http_503())], _make_fill(execId="Q1"),
+        )
+        with patch(
+            "relay_core.deliveries.recorder.DeliveryRecorder.queue_retry",
+            side_effect=RetryNotQueuedError("cannot queue"),
+        ), pytest.raises(RetryNotQueuedError):
+            poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+
+        assert get_processed_ids(dedup_db, {"ibkr:Q1"}) == set()
+        assert get_last_poll_ts(meta_db, "ibkr") == 0
+
+    def test_resend_after_unqueued_retry_skips_the_notifier_that_has_it(
+        self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+    ) -> None:
+        a, b = _console_notifier("a"), _console_notifier("b", _http_503())
+        self._set_relay([a, b], _make_fill(execId="Q1"))
+        with patch(
+            "relay_core.deliveries.recorder.DeliveryRecorder.queue_retry",
+            side_effect=RetryNotQueuedError("cannot queue"),
+        ), pytest.raises(RetryNotQueuedError):
+            poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+
+        b.send.side_effect = None
+        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+
+        assert a.send.call_count == 1
+        assert b.send.call_count == 2
+        assert get_processed_ids(dedup_db, {"ibkr:Q1"}) == {"ibkr:Q1"}
+        assert self._delivery_states() == {"a": "delivered", "b": "delivered"}

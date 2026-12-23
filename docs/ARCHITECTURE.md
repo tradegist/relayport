@@ -64,6 +64,7 @@ services/                  # Business-logic services
     dedup/                 # SQLite dedup library
     notifier/              # Pluggable notification backends (BaseNotifier, webhook.py)
     console/                 # Web console backend (opt-in): config store, session auth, /console/api
+    deliveries/              # Deliveries db (web console only): per-notifier records, retry worker
     routes/                # HTTP API (handle_health, handle_poll, auth middleware)
     tests/e2e/             # E2E tests (smoke + listener) + conftest with two-tier preflight
   relays/                  # Broker adapters (one package per broker)
@@ -130,7 +131,7 @@ terraform/                 # Infrastructure as code (DigitalOcean)
 - **`health.py`** — `OutageTracker`, one per poller and per listener. A failure streak longer than `OUTAGE_ALERT_MINUTES` emails the operator (reminders per `ALERT_COOLDOWN_MINUTES`, recovery email when it clears). Pollers report each cycle — `FetchError` is a failure, `FetchConfigError` (broker rejected the configuration: expired token, invalid query) alerts on the first failure and pauses that poller for 2 h, a notify failure is not counted. Listeners report every minute from a watchdog — WS state plus the adapter's optional `ListenerConfig.health_check` (IBKR probes ibkr_bridge's `GET /health`, because a logged-out IB Gateway leaves the relay's WS open).
 - **`dedup/__init__.py`** — owns the SQLite schema. Four columns on `processed_fills`: `exec_id` (PK), `order_id`, `processed_at`, `fill_ts` (listener-written execution time, read by the poller's timestamp cross-check). Idempotent `ALTER TABLE` migrations on `init_db`.
 - **`relay_models.py`** — re-export shim for notifier payload contracts + relay-specific API types (`RunPollResponse`, `HealthResponse`). Listed in `schema_gen.py:SCHEMA_MODELS` under `"relay_core.relay_models"`.
-- **`routes/__init__.py`** — `GET /health` (unauthenticated) and `POST /relays/{relay_name}/poll/{poll_idx}` (authenticated, 1-based index).
+- **`routes/__init__.py`** — `GET /health` (unauthenticated) and `POST /relays/{relay_name}/poll/{poll_idx}` (authenticated, 1-based index). While `DEBUG_WEBHOOK_PATH` is set it also registers the development-only `POST /relays/{relay_name}/fake-fill` (`routes/fake_fill.py`), which sends a made-up fill through the listener's dispatch path; `FAKE_FILL_RELAYS` loads a relay without its adapter for it.
 - **`env.py`** — `get_env(var, prefix, suffix, default)` and `get_env_int(...)`. Resolution order: `{prefix}{var}{suffix}` → `{var}{suffix}` → `default`.
 
 ## `services/relays/` adapter details
@@ -151,6 +152,7 @@ Each adapter is a small package that wires broker-specific logic into the generi
 Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and phases: [console-plan.md](console-plan.md).
 
 - **Config store** — SQLite at `/data/config/console.db` on the `relay-config` volume. Holds the notifiers, the login sessions, and a marker recording that the one-time env import ran.
+- **Deliveries db** — `services/relay_core/deliveries/`, SQLite at `/data/config/deliveries.db` on the same volume. One row per payload (`deliveryId`) and notifier: `delivered`, `retrying`, `failed` or `skipped`. `notify()` writes it while it dispatches (only from the two call sites that mark fills afterwards). When one notifier fails with a retryable error while another succeeds, its row is committed as `retrying` with the payload before the fills are marked, and a background worker (`deliveries/retries.py`, started by `main.py`) re-sends it on `DELIVERY_RETRY_DELAYS_S`. When every notifier fails, nothing is queued: the fills stay unmarked and the engines retry as they do without the console. Exists only with the console on, because its rows are keyed on the store's notifier ids.
 - **Source of truth** — with the flag on, the registry loads notifiers from the store. The first boot imports the env-defined notifiers once; after that the store wins and notifier env vars are ignored.
 - **Live reload** — a change made through the API is written to the store, then each relay's `notifiers` list is replaced with a newly built one. The engines read that list per dispatch, so the next delivery uses it. No restart.
 - **API** — `/console/api/*` in the `relays` process (it is the only process that can swap notifier instances and run a real test delivery). Session-cookie auth with a `CONSOLE_PASSWORD` login, a required custom header on state-changing requests, and a per-client login throttle.

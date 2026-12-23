@@ -3,6 +3,9 @@
 Routes:
     GET  /health                                — unauthenticated status check
     POST /relays/{relay_name}/poll/{poll_idx}   — authenticated on-demand poll
+    POST /relays/{relay_name}/fake-fill         — development only, registered
+                                                  while DEBUG_WEBHOOK_PATH is set
+                                                  (see ``fake_fill.py``)
 
 When ``WEB_CONSOLE_ENABLED`` is on, the web console API is also served
 under ``/console/api`` with its own session auth — see ``relay_core.console``.
@@ -18,8 +21,10 @@ from .. import BrokerRelay
 from ..console.auth import console_auth_middleware
 from ..console.routes import setup_console
 from ..console.settings import is_web_console_enabled
+from ..notifier.webhook import debug_webhook_url
 from ..poller_engine import FetchError, poll_once
 from ..relay_models import HealthResponse, RunPollResponse
+from .fake_fill import setup_fake_fill
 from .middlewares import AUTH_PREFIX, auth_middleware
 
 log = logging.getLogger("routes")
@@ -164,6 +169,11 @@ def create_app(relays: list[BrokerRelay]) -> web.Application:
 
     if console_enabled:
         setup_console(app, relay_map)
+
+    # Development only: exists while every webhook is routed to the debug
+    # inbox, so a made-up trade can never reach a real destination.
+    if debug_webhook_url():
+        setup_fake_fill(app, relay_map)
 
     return app
 

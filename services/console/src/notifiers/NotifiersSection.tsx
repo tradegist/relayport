@@ -114,6 +114,7 @@ export function NotifiersSection({ notifiers, relays, isStale }: NotifiersSectio
             <div style={{ opacity: isStale ? 0.55 : 1 }}>
               <NotifierList
                 notifiers={list}
+                deliverySummaries={notifiers.data.deliverySummaries}
                 busyId={actions.busyId}
                 onToggle={actions.toggle}
                 onDelete={actions.requestDelete}
