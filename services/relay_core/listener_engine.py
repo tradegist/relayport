@@ -386,6 +386,23 @@ def _send_and_mark(
         conn.close()
 
 
+def send_fills_and_mark(relay_name: RelayName, fills: list[Fill]) -> None:
+    """Run one dedup → notify → mark pass for *fills*, outside the WS loop.
+
+    The entry point for fills that do not come from a websocket (the
+    development-only fake-fill route). No debounce buffer is involved, so
+    the listener's retry and drop policy does not apply: a failure
+    propagates to the caller, and the fills stay unprocessed.
+
+    Blocking (SQLite + HTTP) — call from a worker thread.
+
+    Raises:
+        NotificationError: Every notifier failed — nothing was marked.
+        RetryNotQueuedError: See ``_send_and_mark``.
+    """
+    _send_and_mark(relay_name, fills, None)
+
+
 def _send_no_mark(
     relay_name: RelayName,
     fills: list[Fill],

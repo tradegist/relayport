@@ -128,6 +128,8 @@ One row per payload (`deliveryId`) and notifier, in `/data/config/deliveries.db`
 - `GET /health` — unauthenticated, health check.
 - `POST /relays/{relay_name}/poll/{poll_idx}` — authenticated (Bearer `API_TOKEN`), 1-based index.
 - `/console/api/*` — web console API, registered by `create_app()` only when `WEB_CONSOLE_ENABLED` is on (see below).
+- `POST /relays/{relay_name}/fake-fill` (`routes/fake_fill.py`) — **development only**. Registered by `create_app()` only while `DEBUG_WEBHOOK_PATH` is set, i.e. while every webhook goes to the debug inbox; keep that gate, or a made-up trade can reach a real destination (a future non-webhook notifier must be covered by the same gate before it ships). It builds one `Fill` (unsigned magnitudes — the model signs them) and runs it through `listener_engine.send_fills_and_mark`, the listener's real dedup → notify → mark pass without the debounce buffer, so a failure is returned to the caller (`502` when every notifier failed, the fill unmarked) instead of being retried.
+- **`FAKE_FILL_RELAYS`** (`registry.get_fake_fill_relay_names`) — development only: loads a bare `BrokerRelay` for each name **without importing its adapter** (no poller, no listener, no credentials), after the real relays, with notifiers resolved as for any relay. Fails fast on an unknown name, a name also in `RELAYS`, or when `DEBUG_WEBHOOK_PATH` is unset.
 
 ## Web Console (`relay_core/console/`)
 

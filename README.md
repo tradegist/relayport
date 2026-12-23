@@ -372,6 +372,7 @@ Configuration is split across three environment files, plus an optional fourth f
 | `IBKR_LISTENER_EXEC_EVENTS_ENABLED` | No       | `false`                 | Enable `execDetailsEvent` webhooks (2x volume, lower latency)                                                                  |
 | `DEBUG_WEBHOOK_PATH`                | No       | —                       | Route webhooks to debug inbox instead of `TARGET_WEBHOOK_URL` (see [Debug Webhook Inbox](#debug-webhook-inbox))                |
 | `MAX_DEBUG_WEBHOOK_PAYLOADS`        | No       | `100`                   | Max payloads stored in the debug inbox (hard max: 150, FIFO eviction)                                                          |
+| `FAKE_FILL_RELAYS`                  | No       | —                       | Development only. Relays loaded without their broker adapter, fed by `make fake-fill` (see [Trying notifiers with fake fills](#trying-notifiers-with-fake-fills)). Requires `DEBUG_WEBHOOK_PATH`; a relay cannot also be in `RELAYS` |
 | `DEBUG_LOG_LEVEL`                   | No       | `INFO`                  | Set to `DEBUG` to include full payload+headers in `docker logs debug`                                                          |
 | `FX_RATES_ENABLED`                  | No       | `false`                 | Attach `fxRate`/`fxRateBase`/`fxRateSource` to each Trade (see [FX Rate Enrichment](#fx-rate-enrichment))                      |
 | `FX_RATES_BASE_CURRENCY`            | No\*     | —                       | ISO-4217 base currency (required when `FX_RATES_ENABLED=true`)                                                                 |
@@ -410,6 +411,8 @@ The template (`env_examples/env.local`) sets:
 | `CONSOLE_PASSWORD`    | `local-console-password` | Local login password — change it on a network you do not trust (the local ports are reachable)   |
 | `RELAYS`              | empty                    | No relay is loaded: no broker account is polled, no listener connects. Remove the line to connect  |
 | `DEBUG_WEBHOOK_PATH`  | `local-dev`              | Routes every webhook to the local debug inbox, so a local run never re-sends fills to real targets |
+| `FAKE_FILL_RELAYS`    | `ibkr`                   | Loads the relay without its broker adapter, so `make fake-fill` has a relay to send through |
+| `DELIVERY_RETRY_DELAYS_S` | `30,60,120,300`      | Short retry delays: the first retry within a minute, the last about 9 minutes after the failure  |
 | `RESEND_API_KEY`      | empty                    | No alert emails from the local stack                                                             |
 
 The local stack keeps its data (console notifiers and sessions, dedup, watermarks, audit log) in Docker volumes, which survive `make local-down` and Ctrl-C in `make dev`. One consequence: the console imports notifiers from the env vars only on its first boot, so relay-prefixed notifier vars are not imported if that first boot ran with `RELAYS` empty — add those notifiers in the console.
@@ -772,6 +775,38 @@ Payloads are logged at DEBUG level (full payload + headers). At INFO level (defa
 
 To disable, remove or comment out `DEBUG_WEBHOOK_PATH` and run `make sync`. The container stops automatically (`DEBUG_REPLICAS=0`).
 
+**Make the inbox reject a request.** A `POST` carrying an `X-Debug-Respond-Status` header is answered with that status (400 to 599) and is not captured. A webhook notifier sends it as its custom header: in the web console set the header name to `X-Debug-Respond-Status` and its value to `503`, and that notifier fails while the others succeed.
+
+### Trying notifiers with fake fills
+
+While `DEBUG_WEBHOOK_PATH` is set, the relay accepts made-up fills and sends them through the real path: dedup, the notifiers, the delivery records, then marking. The route does not exist otherwise, so a made-up trade cannot reach a real destination.
+
+```bash
+make fake-fill                                 # a buy of 1 FAKE at 100, relay ibkr
+make fake-fill SIDE=sell SYMBOL=ACME VOLUME=3 PRICE=50
+make fake-fill RELAY=kraken
+make fake-fill EXEC_ID=FAKE-1 ORDER_ID=ORD-1   # the same fill again
+```
+
+The command sends to the local stack. Unlike `make poll`, it ignores `DEFAULT_CLI_ENV`, so a made-up fill goes to the droplet only when asked for with `ENV=prod` (and only while `DEBUG_WEBHOOK_PATH` is set there).
+
+Each call is a new trade unless `EXEC_ID` and `ORDER_ID` are given. A fill that was already marked processed is dropped by dedup when sent again. When every notifier fails, the command prints the error, exits non-zero and the fill stays unmarked: run it again with the same `EXEC_ID` and `ORDER_ID` to send it again, as the relay's own retry would.
+
+A relay must be loaded for the route to use. `FAKE_FILL_RELAYS=ibkr` loads one without its broker adapter (no poller, no listener, no credentials used); the `.env.local` template sets it. A relay listed in `RELAYS` accepts fake fills too, next to its real ones.
+
+To see how the [delivery records and retries](#delivery-records-and-retries) behave, start `make dev`, open the console and add notifiers pointing anywhere (every webhook goes to the debug inbox):
+
+| You do                                                                                         | You should see in "Last delivery"                                            |
+| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| Two notifiers, the second with the header `X-Debug-Respond-Status` = `503`; `make fake-fill`   | First: Healthy, one payload in the inbox. Second: Retrying                   |
+| Remove the header from the second notifier within about 9 minutes                              | Its next retry delivers: Healthy, a second payload in the inbox              |
+| Leave the header until the retries run out                                                     | Failing, "1 not delivered in the last 24 h". Final: it is not sent again     |
+| Set the header value to `400`, then `make fake-fill`                                           | Failing at once, with no retry                                               |
+| Pause a notifier, then `make fake-fill`                                                        | Paused; nothing is sent to it, then or later                                 |
+| One enabled notifier only, with the `503` header; `make fake-fill`                             | Failing; the command reports the fill as not marked                          |
+
+The same route over HTTP: `POST /relays/{relay}/fake-fill` with `Authorization: Bearer <API_TOKEN>` and a JSON body `{"side": "buy"|"sell", "symbol": "...", "volume": 1, "price": 100, "execId": "...", "orderId": "..."}` (only `side` is required).
+
 ### Operational Alerts
 
 The relay can email the operator via [Resend](https://resend.com/) when fills stop flowing — a broken destination (quota-exhausted webhook, dead URL, malformed receiver) or a broken source (expired Flex token, logged-out IB Gateway) — so it surfaces immediately instead of being buried in `docker logs`.
@@ -957,7 +992,7 @@ Then open `http://localhost:5173/console/` and sign in with the `CONSOLE_PASSWOR
 
 `make dev` runs three things in one terminal:
 
-- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on, **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. Remove a line from `.env.local` to switch that part back on: `RELAYS=` to connect your brokers, `DEBUG_WEBHOOK_PATH` to deliver to the real targets as the droplet does.
+- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on, **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. One relay is loaded without its broker adapter so that [fake fills](#trying-notifiers-with-fake-fills) have somewhere to go. Remove a line from `.env.local` to switch that part back on: `RELAYS=` to connect your brokers, `DEBUG_WEBHOOK_PATH` to deliver to the real targets as the droplet does.
 - **`docker compose watch`**, which restarts a service a few seconds after one of its Python files changes (test files are ignored). Read the server's output with `make logs ENV=local`.
 - **The Vite dev server**, with hot reload, proxying `/console/api` to the local `relays` container.
 

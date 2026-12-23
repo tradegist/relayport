@@ -173,8 +173,21 @@ def get_relay_env() -> str:
     )
 
 
-def relay_api(path: str, method: str = "POST", data: dict[str, object] | None = None) -> Any:
-    relay_env = get_relay_env()
+def relay_api(
+    path: str,
+    method: str = "POST",
+    data: dict[str, object] | None = None,
+    not_found_hint: str | None = None,
+    relay_env: str | None = None,
+) -> Any:
+    """Call the relay API and return the parsed JSON body, error bodies included.
+
+    *not_found_hint* replaces the generic message when the route itself does
+    not exist (a 404 without a JSON body). *relay_env* (``local`` or ``prod``)
+    picks the stack to call; left out, it comes from ``get_relay_env()``.
+    """
+    if relay_env is None:
+        relay_env = get_relay_env()
     base_url = _RELAY_URLS.get(relay_env)
     if base_url:
         url = f"{base_url}{path}"
@@ -195,6 +208,8 @@ def relay_api(path: str, method: str = "POST", data: dict[str, object] | None = 
         try:
             return json.loads(content)
         except json.JSONDecodeError:
+            if e.code == 404 and not_found_hint:
+                die(not_found_hint)
             die(f"Request failed ({e.code}): {content}")
 
 
