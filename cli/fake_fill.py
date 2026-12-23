@@ -2,7 +2,7 @@ import argparse
 import json
 import sys
 
-from cli import relay_api
+from cli import call_relayport_api
 from cli.core import load_env
 
 _ROUTE_MISSING_HINT = (
@@ -39,11 +39,11 @@ def run(args: argparse.Namespace) -> None:
     # must not turn a bare `make fake-fill` into a made-up trade on the droplet.
     print(f"Sending a fake {args.side} fill to relay {args.relay} [{args.env}]...")
 
-    data = relay_api(
+    data = call_relayport_api(
         f"/relays/{args.relay}/fake-fill",
         data=build_request_body(args),
         not_found_hint=_ROUTE_MISSING_HINT,
-        relay_env=args.env,
+        cli_env=args.env,
     )
     print(json.dumps(data, indent=4))
     if isinstance(data, dict) and "error" in data:

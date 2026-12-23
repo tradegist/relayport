@@ -2,7 +2,7 @@ import argparse
 import re
 import subprocess
 
-from cli import REMOTE_DIR, get_relay_env
+from cli import REMOTE_DIR, get_cli_env
 from cli.core import die, env, load_env, ssh_cmd
 from relay_core.poller_engine import WATERMARK_KEY_SUFFIX
 
@@ -44,8 +44,8 @@ def run(args: argparse.Namespace) -> None:
     for name in relay_names:
         if not re.match(r"^[a-z0-9_]+$", name):
             die(f"Invalid relay name {name!r} — must contain only letters, digits, and underscores")
-    relay_env = get_relay_env()
-    is_local = relay_env == "local"
+    cli_env = get_cli_env()
+    is_local = cli_env == "local"
     target = "local" if is_local else "prod"
 
     label = ", ".join(relay_names) if relay_names else "all relays"

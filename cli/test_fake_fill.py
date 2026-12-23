@@ -34,7 +34,7 @@ class TestBuildRequestBody(unittest.TestCase):
 
 
 @unittest.mock.patch("cli.fake_fill.load_env")
-@unittest.mock.patch("cli.fake_fill.relay_api")
+@unittest.mock.patch("cli.fake_fill.call_relayport_api")
 class TestRun(unittest.TestCase):
     def test_posts_to_the_relay_route(
         self, mock_api: unittest.mock.MagicMock, _load: object,
@@ -46,7 +46,7 @@ class TestRun(unittest.TestCase):
         self.assertEqual(mock_api.call_args.args, ("/relays/kraken/fake-fill",))
         self.assertEqual(mock_api.call_args.kwargs["data"], {"side": "sell"})
         self.assertIn("DEBUG_WEBHOOK_PATH", mock_api.call_args.kwargs["not_found_hint"])
-        self.assertEqual(mock_api.call_args.kwargs["relay_env"], "local")
+        self.assertEqual(mock_api.call_args.kwargs["cli_env"], "local")
         self.assertIn("FAKE-EXEC-1", out.getvalue())
 
     def test_env_option_picks_the_stack(
@@ -55,10 +55,10 @@ class TestRun(unittest.TestCase):
         """The stack comes from --env, never from DEFAULT_CLI_ENV."""
         mock_api.return_value = {"relay": "ibkr"}
         with unittest.mock.patch.dict(
-            "os.environ", {"DEFAULT_CLI_ENV": "local", "RELAY_ENV": "local"},
+            "os.environ", {"DEFAULT_CLI_ENV": "local", "CLI_ENV": "local"},
         ), unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
             run(_args(env="prod"))
-        self.assertEqual(mock_api.call_args.kwargs["relay_env"], "prod")
+        self.assertEqual(mock_api.call_args.kwargs["cli_env"], "prod")
 
     def test_error_response_exits_non_zero(
         self, mock_api: unittest.mock.MagicMock, _load: object,

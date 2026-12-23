@@ -2,7 +2,7 @@ import argparse
 import subprocess
 import sys
 
-from cli import REMOTE_DIR, get_relay_env
+from cli import REMOTE_DIR, get_cli_env
 from cli.core import die, env, load_env, ssh_cmd
 
 # Uses double-quoted SQL strings so the whole script can be wrapped in single quotes on SSH.
@@ -20,9 +20,9 @@ _RESET_SCRIPT = (
 
 def run(args: argparse.Namespace) -> None:
     load_env()
-    # Reads RELAY_ENV (set by make ENV=local) or falls back to DEFAULT_CLI_ENV.
-    relay_env = get_relay_env()
-    is_local = relay_env == "local"
+    # Reads CLI_ENV (set by make ENV=local) or falls back to DEFAULT_CLI_ENV.
+    cli_env = get_cli_env()
+    is_local = cli_env == "local"
     target = "local" if is_local else "prod"
 
     yes = getattr(args, "yes", False)
