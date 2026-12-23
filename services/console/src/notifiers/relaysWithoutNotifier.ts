@@ -1,5 +1,5 @@
 import type { Notifier, RelayName } from "../api/types";
-import { relayListLabel } from "./format";
+import { relayListInSentence } from "./format";
 
 /**
  * Which relays have no enabled notifier, so their trades are sent nowhere:
@@ -55,18 +55,58 @@ export function relaysLeftWithoutNotifier(
   return newlyWithout.length === 0 ? null : { kind: "relays", relays: newlyWithout };
 }
 
+/**
+ * When the relays are without a notifier, which sets the tense of the text:
+ * - `now`: they already are (the banner above the list);
+ * - `afterConfirming`: they will be once the operator confirms a dialog;
+ * - `afterSaving`: they will be once the operator saves the form.
+ */
+export type RelaysWithoutNotifierMoment = "now" | "afterConfirming" | "afterSaving";
+
+/** The warning's title: which trades are not sent, or will stop being sent. */
+export function summariseRelaysWithoutNotifier(
+  withoutNotifier: SomeRelaysWithoutNotifier,
+  moment: RelaysWithoutNotifierMoment,
+): string {
+  const relays =
+    withoutNotifier.kind === "all" ? null : relayListInSentence(withoutNotifier.relays);
+  if (moment === "now") {
+    return relays === null
+      ? "No trades are being sent"
+      : `Trades from ${relays} are not being sent`;
+  }
+  const consequence =
+    relays === null
+      ? "No more trades will be sent"
+      : `Trades from ${relays} will no longer be sent`;
+  if (moment === "afterConfirming") return consequence;
+  return `If you save, ${consequence.charAt(0).toLowerCase()}${consequence.slice(1)}`;
+}
+
 /** What it means for the operator's trades, as one sentence pair. */
-export function describeRelaysWithoutNotifier(withoutNotifier: SomeRelaysWithoutNotifier): string {
+export function describeRelaysWithoutNotifier(
+  withoutNotifier: SomeRelaysWithoutNotifier,
+  moment: RelaysWithoutNotifierMoment,
+): string {
+  const isNow = moment === "now";
   if (withoutNotifier.kind === "all") {
+    return isNow
+      ? "No notifier is enabled. Trades are still received and marked as processed, " +
+          "but they are not sent anywhere and will not be sent later."
+      : "No notifier will be left enabled. Trades will still be received and marked as " +
+          "processed, but they will not be sent anywhere, and will not be sent later.";
+  }
+  const names = relayListInSentence(withoutNotifier.relays);
+  const isOne = withoutNotifier.relays.length === 1;
+  const possessive = isOne ? "Its" : "Their";
+  if (isNow) {
     return (
-      "No notifier is enabled. Trades are still received and marked as processed, " +
-      "but they are not sent anywhere and will not be sent later."
+      `${names} ${isOne ? "has" : "have"} no enabled notifier. ${possessive} trades are ` +
+      "marked as processed without being sent, and will not be sent later."
     );
   }
-  const names = relayListLabel(withoutNotifier.relays);
-  const verb = withoutNotifier.relays.length === 1 ? "has" : "have";
   return (
-    `${names} ${verb} no enabled notifier. Trades from there are marked as processed ` +
-    "without being sent, and will not be sent later."
+    `${names} will have no enabled notifier. ${possessive} trades will be marked as ` +
+    "processed without being sent, and will not be sent later."
   );
 }

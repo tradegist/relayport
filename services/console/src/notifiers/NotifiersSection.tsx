@@ -5,7 +5,11 @@ import { Link } from "react-router";
 
 import { errorMessage } from "../api/client";
 import type { Notifier, NotifierListResponse, RelayName } from "../api/types";
-import { findRelaysWithoutNotifier, describeRelaysWithoutNotifier } from "./relaysWithoutNotifier";
+import {
+  describeRelaysWithoutNotifier,
+  findRelaysWithoutNotifier,
+  summariseRelaysWithoutNotifier,
+} from "./relaysWithoutNotifier";
 import { NotifierList } from "./NotifierList";
 import { useNotifierActions } from "./useNotifierActions";
 
@@ -80,8 +84,12 @@ export function NotifiersSection({ notifiers, relays, isStale }: NotifiersSectio
 
       {/* With no notifier at all, the empty state below says the same thing. */}
       {withoutNotifier.kind !== "none" && list.length > 0 && (
-        <Alert color="red" icon={<IconAlertTriangle />} title="Trades are not being sent">
-          {describeRelaysWithoutNotifier(withoutNotifier)}
+        <Alert
+          color="red"
+          icon={<IconAlertTriangle />}
+          title={summariseRelaysWithoutNotifier(withoutNotifier, "now")}
+        >
+          {describeRelaysWithoutNotifier(withoutNotifier, "now")}
         </Alert>
       )}
 

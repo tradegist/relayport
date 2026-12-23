@@ -6,9 +6,9 @@ from cli import call_relayport_api
 from cli.core import load_env
 
 _ROUTE_MISSING_HINT = (
-    "The fake-fill route does not exist on this target. The relay registers it "
-    "only while DEBUG_WEBHOOK_PATH is set (development), which the local stack "
-    "does by default: make fake-fill"
+    "The fake-fill route does not exist on this stack. The relay registers it "
+    "only while DEBUG_WEBHOOK_PATH is set, which the local stack does by "
+    "default. To send to the local stack, run: make fake-fill"
 )
 
 

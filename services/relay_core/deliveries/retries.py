@@ -58,7 +58,7 @@ def _alert_abandoned_delivery(
     send_alert(
         subject=(
             f"[relayport] {retry.notifier_name} ({retry.relay}): "
-            f"delivery not delivered — {reason}"
+            f"delivery failed, no more retries — {reason}"
         ),
         body=(
             f"Notifier:    {retry.notifier_name}\n"
@@ -68,9 +68,9 @@ def _alert_abandoned_delivery(
             f"Retries:     {retries_made}\n"
             f"Failure:     {reason}\n"
             "\n"
-            "The other notifiers of this relay received this delivery; this "
-            "one did not, and RelayPort has stopped retrying it. The trades "
-            "are marked as processed, so they will not be sent again.\n"
+            "This notifier did not receive the delivery, and RelayPort has "
+            "stopped retrying it. The trades are marked as processed, so they "
+            "will not be sent to it again.\n"
             "\n"
             "Trade payload is intentionally omitted (may contain account data).\n"
         ),
@@ -164,7 +164,7 @@ def _retry_delivery(
             )
             return
         log.error(
-            "Delivery %s: notifier %s still failing after %d retry(ies) (%s) — "
+            "Delivery %s: notifier %s still failing after %d retry attempt(s) (%s) — "
             "giving up; the trades are marked processed and will not be sent "
             "to it again",
             delivery_id, record.id, retries_made, reason,

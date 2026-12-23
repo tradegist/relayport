@@ -802,7 +802,7 @@ To see how the [delivery records and retries](#delivery-records-and-retries) beh
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Two notifiers, the second with the header `X-Debug-Respond-Status` = `503`; `make fake-fill`   | First: Healthy, one payload in the inbox. Second: Retrying                   |
 | Remove the header from the second notifier within about 9 minutes                              | Its next retry delivers: Healthy, a second payload in the inbox              |
-| Leave the header until the retries run out                                                     | Failing, "1 not delivered in the last 24 h". Final: it is not sent again     |
+| Leave the header until the retries run out                                                     | Failing, "1 failed delivery in the last 24 h". Final: it is not sent again   |
 | Set the header value to `400`, then `make fake-fill`                                           | Failing at once, with no retry                                               |
 | Pause a notifier, then `make fake-fill`                                                        | Paused; nothing is sent to it, then or later                                 |
 | One enabled notifier only, with the `503` header; `make fake-fill`                             | Failing; the command reports the fill as not marked                          |

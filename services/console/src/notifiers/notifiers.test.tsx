@@ -72,7 +72,7 @@ describe("notifier list", () => {
     const prodRow = await rowOf("Prod hook");
     expect(prodRow.getByText("Healthy")).toBeInTheDocument();
     expect(prodRow.getByText("Last delivered 3 min ago")).toBeInTheDocument();
-    expect(prodRow.getByText("2 not delivered in the last 24 h")).toBeInTheDocument();
+    expect(prodRow.getByText("2 failed deliveries in the last 24 h")).toBeInTheDocument();
 
     const backupRow = await rowOf("Backup hook");
     expect(backupRow.getByText("Retrying")).toBeInTheDocument();
@@ -116,7 +116,7 @@ describe("notifier list", () => {
     });
     renderConsole("/");
 
-    expect(await screen.findByText("Trades are not being sent")).toBeInTheDocument();
+    expect(await screen.findByText("Trades from Kraken are not being sent")).toBeInTheDocument();
     expect(screen.getByText(/^Kraken has no enabled notifier/)).toBeInTheDocument();
   });
 
@@ -231,7 +231,7 @@ describe("deleting a notifier", () => {
     const { user } = renderConsole("/");
 
     const dialog = await openDeleteDialog(user);
-    expect(within(dialog).queryByText("Trades will stop being sent")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText(/will be sent$/)).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Delete notifier" }));
 
     await waitFor(() => {
@@ -247,8 +247,8 @@ describe("deleting a notifier", () => {
 
     const dialog = await openDeleteDialog(user);
 
-    expect(within(dialog).getByText("Trades will stop being sent")).toBeInTheDocument();
-    expect(within(dialog).getByText(/No notifier is enabled/)).toBeInTheDocument();
+    expect(within(dialog).getByText("No more trades will be sent")).toBeInTheDocument();
+    expect(within(dialog).getByText(/^No notifier will be left enabled/)).toBeInTheDocument();
   });
 
   it("can pause instead, which keeps the notifier", async () => {
@@ -429,13 +429,13 @@ describe("editing a notifier", () => {
     const { user } = renderConsole("/notifiers/n1");
 
     const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
-    expect(
-      within(drawer).queryByText("Saving this stops trades being sent"),
-    ).not.toBeInTheDocument();
+    expect(within(drawer).queryByText(/^If you save/)).not.toBeInTheDocument();
 
     await user.click(within(drawer).getByRole("switch", { name: /^Enabled/ }));
 
-    expect(within(drawer).getByText("Saving this stops trades being sent")).toBeInTheDocument();
+    expect(
+      within(drawer).getByText("If you save, no more trades will be sent"),
+    ).toBeInTheDocument();
   });
 
   it("deletes from the drawer and returns to the dashboard", async () => {
