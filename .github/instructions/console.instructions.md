@@ -53,7 +53,8 @@ src/
 - **Server validation is the authority.** `validateForm` only saves a round trip. Map every server field error onto the form; an error that matches no field must still be shown (`unmapped`).
 - **Never refetch under an open form.** `useNotifiers({ paused })` stops the interval and the focus refetch while a drawer route is open.
 - **A `401` ends the session.** `createQueryClient` sets the session to `null` on any 401; `RequireSession` then shows the login. Do not add per-call 401 handling.
-- **The base path is `/console` in three places** — `base` in `vite.config.ts`, `BASENAME` in `src/main.tsx`, and the Caddy route. Change them together.
+- **The base path is `/console` in three places** — `BASE_PATH` in `vite.config.ts`, `BASENAME` in `src/main.tsx`, and the Caddy route. Change them together.
+- **`/console` without the trailing slash must load too**: the app navigates there (closing a drawer), so a refresh requests it. The public Caddy redirects it to `/console/`; the dev server does the same through the `redirectBasePathWithoutSlash` plugin in `vite.config.ts`, because Vite alone answers the bare path with an error page.
 - **No third-party origins.** The container's `Caddyfile` sends a Content-Security-Policy that allows only the page's own origin. No CDN fonts, scripts, images or analytics; no inline `<script>` (which is why Mantine's `ColorSchemeScript` is not used).
 - **Dependencies:** runtime deps are exact pins, dev deps a major range — the repo's rule. `package-lock.json` is committed. `.npmrc` sets `ignore-scripts=true`: do not add a dependency that needs an install script without a reason written next to it.
 - **Build-time env:** the CLI builds the bundle in an environment stripped of everything in `.env`. Never read a secret at build time, and remember Vite embeds any `VITE_*` variable in the public bundle.
