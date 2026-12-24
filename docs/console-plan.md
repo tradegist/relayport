@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; not merged or deployed yet). The Google Sheet notifier and phases 3–5 are not started. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). The Google Sheet notifier and phases 3–5 are not started. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -359,7 +359,7 @@ How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-
 
 ### Phase 2 — Deliveries db and Google Sheet notifier
 
-**Part 1, the deliveries db: implemented** on the `console-deliveries-db` branch (committed and pushed on 2026-12-23; not merged or deployed). Code: `services/relay_core/deliveries/`, the recording in `services/relay_core/notifier/__init__.py`, and the "Last delivery" column in `services/console/src/notifiers/`.
+**Part 1, the deliveries db: implemented** and merged in #74 on 2026-12-23; not deployed. Code: `services/relay_core/deliveries/`, the recording in `services/relay_core/notifier/__init__.py`, and the "Last delivery" column in `services/console/src/notifiers/`.
 
 - A per-notifier delivery record (delivery id, notifier, state, attempts, error, time).
 - Per-notifier retries built on that record: a retry goes only to the notifier that failed.
