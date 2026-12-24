@@ -46,10 +46,10 @@ def main() -> None:
     p.add_argument("--symbol", help="Symbol (default: FAKE)")
     p.add_argument("--volume", type=float, help="Quantity, unsigned (default: 1)")
     p.add_argument("--price", type=float, help="Unit price (default: 100)")
-    p.add_argument("--exec-id", help="Execution id — repeat one to send the same fill again")
+    p.add_argument("--exec-id", help="Execution id (default: generated) — repeat one to send the same fill again")
     p.add_argument("--order-id", help="Order id (default: generated)")
     p.add_argument("--env", default="local", choices=["local", "prod"],
-                   help="Stack to send to (default: local, whatever DEFAULT_CLI_ENV says)")
+                   help="Stack to send to (default: local; DEFAULT_CLI_ENV is ignored)")
 
     p = sub.add_parser("reset-db", help="Drop dedup and metadata tables (fresh state)")
     p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")

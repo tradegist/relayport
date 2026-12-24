@@ -802,7 +802,7 @@ To see how the [delivery records and retries](#delivery-records-and-retries) beh
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Two notifiers, the second with the header `X-Debug-Respond-Status` = `503`; `make fake-fill`   | First: Healthy, one payload in the inbox. Second: Retrying                   |
 | Remove the header from the second notifier within about 9 minutes                              | Its next retry delivers: Healthy, a second payload in the inbox              |
-| Leave the header until the retries run out                                                     | Failing, "1 not delivered in the last 24 h". Final: it is not sent again     |
+| Leave the header until the retries run out                                                     | Failing, "1 lost delivery in the last 24 h". Final: it is not sent again     |
 | Set the header value to `400`, then `make fake-fill`                                           | Failing at once, with no retry                                               |
 | Pause a notifier, then `make fake-fill`                                                        | Paused; nothing is sent to it, then or later                                 |
 | One enabled notifier only, with the `503` header; `make fake-fill`                             | Failing; the command reports the fill as not marked                          |
@@ -910,7 +910,7 @@ What this changes, and what it does not:
 - **When every notifier of a relay fails, the same applies:** nothing is marked, and the relay re-sends to all of them.
 - **When one notifier fails and another succeeds**, the fills are marked processed and only the failed notifier is retried. Without the console that delivery was lost with only an alert email. The retry sends the same payload, with the same `deliveryId`, after each delay in `DELIVERY_RETRY_DELAYS_S` (default 1 min, 5 min, 15 min, 1 h, 6 h). It uses the notifier's settings at the time of the retry, so correcting a URL or a secret fixes the pending retries too.
 - **Only 5xx, timeouts and network errors are retried.** A 4xx is recorded as `failed` at once, as everywhere else in the relay.
-- **After the last retry** the record becomes `failed` and one "not delivered" alert email is sent per notifier (subject to `ALERT_COOLDOWN_MINUTES`). The trades are already marked processed, so they are not sent to that notifier again.
+- **When the last retry fails, or a retry gets an error that is not retried** (such as a 4xx), the record becomes `failed` and one alert email, "delivery failed, no more retries", is sent per notifier (subject to `ALERT_COOLDOWN_MINUTES`). The trades are already marked processed, so they are not sent to that notifier again.
 - **A notifier that already has a delivery is not sent it again** when the relay has to re-send the same payload (for example after a crash between the send and the mark). This holds only when the re-sent payload holds the same trades; if new fills joined it, it is a different delivery and can reach that notifier twice.
 - **A retried payload can arrive after newer ones.** Trades are in time order within one payload, not across payloads.
 - **A retry that comes due while its notifier is paused is dropped** (recorded as `skipped`). Turning the notifier back on before then lets the retry go ahead. Deleting a notifier ends its pending retries as `failed`.

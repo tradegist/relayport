@@ -15,6 +15,13 @@ export function relayListLabel(names: readonly RelayName[]): string {
   return names.map(relayLabel).join(", ");
 }
 
+/** The relays as they read inside a sentence: "IBKR", "IBKR and Kraken", "A, B and C". */
+export function relayListInSentence(names: readonly RelayName[]): string {
+  const labels = names.map(relayLabel);
+  if (labels.length <= 1) return labels.join("");
+  return `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
+}
+
 export function scopeLabel(relays: Notifier["relays"]): string {
   return relays === null ? "All relays" : relayListLabel(relays);
 }

@@ -104,7 +104,7 @@ poll: ## Trigger an immediate poll (RELAY=ibkr, IDX=1, V=1 verbose, REPLAY=N res
 	relay=$${relay:-ibkr}; \
 	CLI_ENV=$$env $(PYTHON) -m cli poll $$relay $(or $(IDX),1) $(if $(V),-v) $(if $(REPLAY),--replay $(REPLAY))
 
-fake-fill: ## Send a made-up fill through a relay's notifiers, debug mode only; local stack unless ENV=prod (RELAY=ibkr SIDE=sell SYMBOL= VOLUME= PRICE= EXEC_ID= ORDER_ID=)
+fake-fill: ## Send a made-up fill through a relay's notifiers, debug mode only; local stack unless ENV=prod (RELAY=ibkr SIDE=buy SYMBOL= VOLUME= PRICE= EXEC_ID= ORDER_ID=)
 	@$(PYTHON) -m cli fake-fill $(if $(ENV),--env $(ENV)) $(if $(RELAY),--relay $(RELAY)) $(if $(SIDE),--side $(SIDE)) $(if $(SYMBOL),--symbol $(SYMBOL)) $(if $(VOLUME),--volume $(VOLUME)) $(if $(PRICE),--price $(PRICE)) $(if $(EXEC_ID),--exec-id $(EXEC_ID)) $(if $(ORDER_ID),--order-id $(ORDER_ID))
 
 reset-db: ## Drop dedup and meta tables (fresh state) [ENV=local, Y=1 to skip prompt]

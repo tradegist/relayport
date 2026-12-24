@@ -19,7 +19,11 @@ import type { TestRequest } from "../api/queries/notifiers";
 import { useCreateNotifier, useTestNotifier, useUpdateNotifier } from "../api/queries/notifiers";
 import type { Notifier, RelayName } from "../api/types";
 import { SecretField } from "../components/form/SecretField";
-import { describeRelaysWithoutNotifier, relaysLeftWithoutNotifier } from "./relaysWithoutNotifier";
+import {
+  describeRelaysWithoutNotifier,
+  relaysLeftWithoutNotifier,
+  summariseRelaysWithoutNotifier,
+} from "./relaysWithoutNotifier";
 import type { NotifierFormValues } from "./form";
 import {
   emptyFormValues,
@@ -210,9 +214,9 @@ export function NotifierForm({
           <Alert
             color="red"
             icon={<IconAlertTriangle />}
-            title="Saving this stops trades being sent"
+            title={summariseRelaysWithoutNotifier(withoutNotifier, "afterSaving")}
           >
-            {describeRelaysWithoutNotifier(withoutNotifier)}
+            {describeRelaysWithoutNotifier(withoutNotifier, "afterSaving")}
           </Alert>
         )}
 

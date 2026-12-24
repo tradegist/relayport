@@ -78,7 +78,7 @@ export function describeDeliveryStatus(status: DeliveryStatus, lastAgo: string):
     case "paused":
       return "Trades received while paused are not sent later";
     case "noDeliveries":
-      return "Nothing sent to it so far";
+      return "Nothing has been sent to it yet";
     case "retrying":
       return `${plural(status.retryingCount, "delivery", "deliveries")} waiting for a retry`;
     case "failing":
@@ -97,5 +97,5 @@ export function describeNotDelivered(status: DeliveryStatus): string | null {
     return null;
   }
   if (status.notDeliveredLast24hCount <= 0) return null;
-  return `${status.notDeliveredLast24hCount} not delivered in the last 24 h`;
+  return `${plural(status.notDeliveredLast24hCount, "lost delivery", "lost deliveries")} in the last 24 h`;
 }

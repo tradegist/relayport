@@ -63,6 +63,6 @@ def get_delivery_retry_delays_s() -> tuple[int, ...]:
         )
     if len(delays) > MAX_RETRY_COUNT:
         raise SystemExit(
-            f"Invalid {_RETRY_DELAYS_VAR}={raw!r} — at most {MAX_RETRY_COUNT} delays"
+            f"Invalid {_RETRY_DELAYS_VAR}={raw!r} — must list at most {MAX_RETRY_COUNT} delays"
         )
     return delays

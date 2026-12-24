@@ -2,12 +2,19 @@ import { Alert, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 
 import type { SomeRelaysWithoutNotifier } from "./relaysWithoutNotifier";
-import { describeRelaysWithoutNotifier } from "./relaysWithoutNotifier";
+import {
+  describeRelaysWithoutNotifier,
+  summariseRelaysWithoutNotifier,
+} from "./relaysWithoutNotifier";
 
 function NoNotifierWarning({ withoutNotifier }: { withoutNotifier: SomeRelaysWithoutNotifier }) {
   return (
-    <Alert color="red" icon={<IconAlertTriangle />} title="Trades will stop being sent">
-      {describeRelaysWithoutNotifier(withoutNotifier)}
+    <Alert
+      color="red"
+      icon={<IconAlertTriangle />}
+      title={summariseRelaysWithoutNotifier(withoutNotifier, "afterConfirming")}
+    >
+      {describeRelaysWithoutNotifier(withoutNotifier, "afterConfirming")}
     </Alert>
   );
 }
@@ -76,7 +83,7 @@ export function DeleteNotifierModal({
     <Modal opened onClose={onClose} title={`Delete "${name}"?`} centered>
       <Stack>
         <Text size="sm">
-          This removes the notifier with its settings and secrets. It cannot be undone.
+          This deletes the notifier along with its settings and secrets. This cannot be undone.
         </Text>
         {withoutNotifier !== null && <NoNotifierWarning withoutNotifier={withoutNotifier} />}
         {canPause && (

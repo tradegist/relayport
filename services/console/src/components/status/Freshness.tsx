@@ -2,7 +2,7 @@ import { ActionIcon, Group, Text, Tooltip } from "@mantine/core";
 import { IconRefresh } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 
-/** "8s ago", "3 min ago", "2 h ago", "5 d ago". */
+/** "8s ago", "3 min ago", "2 h ago", "5 days ago". */
 export function relativeAge(fromMs: number, nowMs: number): string {
   const seconds = Math.max(0, Math.floor((nowMs - fromMs) / 1000));
   if (seconds < 5) return "just now";
@@ -11,7 +11,8 @@ export function relativeAge(fromMs: number, nowMs: number): string {
   if (minutes < 60) return `${minutes} min ago`;
   const hours = Math.floor(minutes / 60);
   if (hours < 48) return `${hours} h ago`;
-  return `${Math.floor(hours / 24)} d ago`;
+  // From 48 h on, so always plural.
+  return `${Math.floor(hours / 24)} days ago`;
 }
 
 /** Re-renders its caller once a second with the current time. */

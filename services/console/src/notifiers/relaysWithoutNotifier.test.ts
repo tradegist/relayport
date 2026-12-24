@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import {
   findRelaysWithoutNotifier,
   describeRelaysWithoutNotifier,
+  summariseRelaysWithoutNotifier,
   relaysLeftWithoutNotifier,
 } from "./relaysWithoutNotifier";
+import type { SomeRelaysWithoutNotifier } from "./relaysWithoutNotifier";
 import { destinationHost, scopeLabel, UNREADABLE_HOST } from "./format";
 
 const all = { enabled: true, relays: null };
@@ -54,10 +56,63 @@ describe("relaysLeftWithoutNotifier", () => {
 });
 
 describe("describeRelaysWithoutNotifier", () => {
+  const both: SomeRelaysWithoutNotifier = { kind: "relays", relays: ["ibkr", "kraken"] };
+  const one: SomeRelaysWithoutNotifier = { kind: "relays", relays: ["kraken"] };
+
   it("says that trades are marked processed and not sent later", () => {
-    expect(describeRelaysWithoutNotifier({ kind: "all" })).toContain("will not be sent later");
-    expect(describeRelaysWithoutNotifier({ kind: "relays", relays: ["ibkr", "kraken"] })).toMatch(
-      /^IBKR, Kraken have no enabled notifier/,
+    expect(describeRelaysWithoutNotifier({ kind: "all" }, "now")).toContain(
+      "will not be sent later",
+    );
+    expect(describeRelaysWithoutNotifier(both, "now")).toBe(
+      "IBKR and Kraken have no enabled notifier. Their trades are marked as processed " +
+        "without being sent, and will not be sent later.",
+    );
+    expect(describeRelaysWithoutNotifier(one, "now")).toMatch(
+      /^Kraken has no enabled notifier\. Its trades are /,
+    );
+  });
+
+  it("uses the future tense for a change that is not made yet", () => {
+    for (const moment of ["afterConfirming", "afterSaving"] as const) {
+      expect(describeRelaysWithoutNotifier({ kind: "all" }, moment)).toMatch(
+        /^No notifier will be left enabled\. Trades will still be received/,
+      );
+      expect(describeRelaysWithoutNotifier(one, moment)).toMatch(
+        /^Kraken will have no enabled notifier\. Its trades will be marked/,
+      );
+      expect(describeRelaysWithoutNotifier(both, moment)).toMatch(
+        /^IBKR and Kraken will have no enabled notifier\. Their trades will be marked/,
+      );
+    }
+  });
+});
+
+describe("summariseRelaysWithoutNotifier", () => {
+  const all: SomeRelaysWithoutNotifier = { kind: "all" };
+  const one: SomeRelaysWithoutNotifier = { kind: "relays", relays: ["kraken"] };
+
+  it("says which trades are not sent now", () => {
+    expect(summariseRelaysWithoutNotifier(all, "now")).toBe("No trades are being sent");
+    expect(summariseRelaysWithoutNotifier(one, "now")).toBe(
+      "Trades from Kraken are not being sent",
+    );
+  });
+
+  it("says which trades will stop once a dialog is confirmed", () => {
+    expect(summariseRelaysWithoutNotifier(all, "afterConfirming")).toBe(
+      "No more trades will be sent",
+    );
+    expect(summariseRelaysWithoutNotifier(one, "afterConfirming")).toBe(
+      "Trades from Kraken will no longer be sent",
+    );
+  });
+
+  it("names saving as the trigger in the form", () => {
+    expect(summariseRelaysWithoutNotifier(all, "afterSaving")).toBe(
+      "If you save, no more trades will be sent",
+    );
+    expect(summariseRelaysWithoutNotifier(one, "afterSaving")).toBe(
+      "If you save, trades from Kraken will no longer be sent",
     );
   });
 });
