@@ -97,5 +97,5 @@ export function describeNotDelivered(status: DeliveryStatus): string | null {
     return null;
   }
   if (status.notDeliveredLast24hCount <= 0) return null;
-  return `${plural(status.notDeliveredLast24hCount, "failed delivery", "failed deliveries")} in the last 24 h`;
+  return `${plural(status.notDeliveredLast24hCount, "lost delivery", "lost deliveries")} in the last 24 h`;
 }

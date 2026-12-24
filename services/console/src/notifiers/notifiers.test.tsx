@@ -72,7 +72,7 @@ describe("notifier list", () => {
     const prodRow = await rowOf("Prod hook");
     expect(prodRow.getByText("Healthy")).toBeInTheDocument();
     expect(prodRow.getByText("Last delivered 3 min ago")).toBeInTheDocument();
-    expect(prodRow.getByText("2 failed deliveries in the last 24 h")).toBeInTheDocument();
+    expect(prodRow.getByText("2 lost deliveries in the last 24 h")).toBeInTheDocument();
 
     const backupRow = await rowOf("Backup hook");
     expect(backupRow.getByText("Retrying")).toBeInTheDocument();
@@ -231,7 +231,7 @@ describe("deleting a notifier", () => {
     const { user } = renderConsole("/");
 
     const dialog = await openDeleteDialog(user);
-    expect(within(dialog).queryByText(/will be sent$/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Delete notifier" }));
 
     await waitFor(() => {

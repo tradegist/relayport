@@ -68,17 +68,12 @@ export function summariseRelaysWithoutNotifier(
   withoutNotifier: SomeRelaysWithoutNotifier,
   moment: RelaysWithoutNotifierMoment,
 ): string {
-  const relays =
-    withoutNotifier.kind === "all" ? null : relayListInSentence(withoutNotifier.relays);
+  const names = withoutNotifier.kind === "all" ? null : relayListInSentence(withoutNotifier.relays);
   if (moment === "now") {
-    return relays === null
-      ? "No trades are being sent"
-      : `Trades from ${relays} are not being sent`;
+    return names === null ? "No trades are being sent" : `Trades from ${names} are not being sent`;
   }
   const consequence =
-    relays === null
-      ? "No more trades will be sent"
-      : `Trades from ${relays} will no longer be sent`;
+    names === null ? "No more trades will be sent" : `Trades from ${names} will no longer be sent`;
   if (moment === "afterConfirming") return consequence;
   return `If you save, ${consequence.charAt(0).toLowerCase()}${consequence.slice(1)}`;
 }

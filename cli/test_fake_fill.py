@@ -60,6 +60,27 @@ class TestRun(unittest.TestCase):
             run(_args(env="prod"))
         self.assertEqual(mock_api.call_args.kwargs["cli_env"], "prod")
 
+    def test_local_route_missing_hint_says_what_to_set(
+        self, mock_api: unittest.mock.MagicMock, _load: object,
+    ) -> None:
+        """`make fake-fill` is the command that just failed: name the setting instead."""
+        mock_api.return_value = {"relay": "ibkr"}
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            run(_args(env="local"))
+        hint = mock_api.call_args.kwargs["not_found_hint"]
+        self.assertIn("DEBUG_WEBHOOK_PATH in .env.local", hint)
+        self.assertNotIn("make fake-fill", hint)
+
+    def test_prod_route_missing_hint_points_to_the_local_stack(
+        self, mock_api: unittest.mock.MagicMock, _load: object,
+    ) -> None:
+        mock_api.return_value = {"relay": "ibkr"}
+        with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+            run(_args(env="prod"))
+        hint = mock_api.call_args.kwargs["not_found_hint"]
+        self.assertIn("DEBUG_WEBHOOK_PATH", hint)
+        self.assertIn("make fake-fill", hint)
+
     def test_error_response_exits_non_zero(
         self, mock_api: unittest.mock.MagicMock, _load: object,
     ) -> None:

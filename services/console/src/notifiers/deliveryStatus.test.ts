@@ -117,18 +117,18 @@ describe("describeNotDelivered", () => {
 
   it("reports lost deliveries behind a healthy last one", () => {
     const status = findDeliveryStatus(notifier, { n1: summary({ notDeliveredLast24hCount: 2 }) });
-    expect(describeNotDelivered(status)).toBe("2 failed deliveries in the last 24 h");
+    expect(describeNotDelivered(status)).toBe("2 lost deliveries in the last 24 h");
   });
 
   it("reports them next to a failing or retrying notifier too", () => {
     const failing = findDeliveryStatus(notifier, {
       n1: summary({ lastState: "failed", notDeliveredLast24hCount: 1 }),
     });
-    expect(describeNotDelivered(failing)).toBe("1 failed delivery in the last 24 h");
+    expect(describeNotDelivered(failing)).toBe("1 lost delivery in the last 24 h");
     const retrying = findDeliveryStatus(notifier, {
       n1: summary({ retryingCount: 1, notDeliveredLast24hCount: 3 }),
     });
-    expect(describeNotDelivered(retrying)).toBe("3 failed deliveries in the last 24 h");
+    expect(describeNotDelivered(retrying)).toBe("3 lost deliveries in the last 24 h");
   });
 
   it("is silent for a failure the relay is going to send again", () => {
