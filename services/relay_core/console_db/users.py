@@ -26,7 +26,7 @@ class UserRow:
     # What the user types to sign in, in lower case: ``CONSOLE_USER`` for
     # the admin.
     sign_in_name: str
-    # Argon2id, see ``passwords``.
+    # Argon2id, see ``relay_core.console.auth.passwords``.
     password_hash: str
     is_admin: bool
     created_at: int

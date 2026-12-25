@@ -64,8 +64,8 @@ def _env_webhook_configs(prefix: str) -> list[WebhookConfig]:
     for name in configured_notifier_names(prefix):
         if name != WebhookNotifier.name:
             raise SystemExit(
-                f"Cannot import notifier {name!r} from env into the web console "
-                "store — this backend has no importer"
+                f"Cannot import notifier {name!r} from env into the console db "
+                "— this backend has no importer"
             )
         configs.append(WebhookNotifier.env_config(prefix))
     return configs
@@ -170,8 +170,8 @@ def load_records_at_startup(
             imported = records_from_env(relay_names, now=now)
             if seed_notifiers(conn, [row_from_record(r) for r in imported], now):
                 log.info(
-                    "Web console: imported %d notifier(s) from env — the config "
-                    "store is now the source of truth for notifiers",
+                    "Web console: imported %d notifier(s) from env — the console "
+                    "db is now the source of truth for notifiers",
                     len(imported),
                 )
         else:
@@ -180,8 +180,8 @@ def load_records_at_startup(
                 ignored.extend(_set_notifier_env_vars(_relay_prefix(name)))
             if ignored:
                 log.warning(
-                    "Web console is enabled — notifiers come from its config "
-                    "store, so these env vars are ignored and can be removed: %s",
+                    "Web console is enabled — notifiers come from the console "
+                    "db, so these env vars are ignored and can be removed: %s",
                     ", ".join(ignored),
                 )
         try:

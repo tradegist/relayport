@@ -16,8 +16,6 @@ from relay_core.notifier.webhook import WebhookNotifier
 
 _NOW = "2026-01-01T00:00:00Z"
 
-_LONG_SECRET = "0123456789abcdef-signing-key"
-
 _URL = "https://example.com/hook"
 
 

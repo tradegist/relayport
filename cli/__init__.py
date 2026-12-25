@@ -128,8 +128,8 @@ def _env_notifier_import_warnings() -> list[str]:
             f"{exc}\n"
             "  On its first boot with WEB_CONSOLE_ENABLED on, the relays service "
             "imports the env notifier config into the console db, and it "
-            "will not start while that import fails. If the store was seeded on "
-            "an earlier boot, the env notifier vars are ignored and this can be "
+            "will not start while that import fails. If the console db was seeded "
+            "on an earlier boot, the env notifier vars are ignored and this can be "
             "disregarded; otherwise fix .env / .env.relays and sync again."
         ]
     return []

@@ -12,12 +12,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from relay_core.notifier.audit import log_fills
-from relay_core.notifier.models import WebhookPayloadTrades
-from shared import Fill, RelayName, Trade, aggregate_fills, to_epoch
-
-from .context import get_relay
-from .dedup import (
+from relay_core.context import get_relay
+from relay_core.dedup import (
     DEFAULT_RETENTION_DAYS,
     consume_book_trade_keys,
     get_fill_times,
@@ -27,11 +23,14 @@ from .dedup import (
     mark_processed_batch,
     prune,
 )
-from .dedup import init_db as _init_dedup_db
-from .env import get_env, get_env_int
-from .fx import enrich_if_enabled
-from .inflight import INFLIGHT_ORDERS
-from .notifier import notify
+from relay_core.dedup import init_db as _init_dedup_db
+from relay_core.env import get_env, get_env_int
+from relay_core.fx import enrich_if_enabled
+from relay_core.inflight import INFLIGHT_ORDERS
+from relay_core.notifier import notify
+from relay_core.notifier.audit import log_fills
+from relay_core.notifier.models import WebhookPayloadTrades
+from shared import Fill, RelayName, Trade, aggregate_fills, to_epoch
 
 log = logging.getLogger(__name__)
 

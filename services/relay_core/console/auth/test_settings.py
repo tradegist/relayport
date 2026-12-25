@@ -26,7 +26,7 @@ class TestGetAdminSignInName(unittest.TestCase):
 
     def test_email_address_fails_fast_without_echoing_it(self) -> None:
         """Every other user signs in with an email: the admin's name must not look like one."""
-        with patch.dict(os.environ, {"CONSOLE_USER": "seb@example.com"}, clear=True), \
+        with patch.dict(os.environ, {"CONSOLE_USER": "user@example.com"}, clear=True), \
              self.assertRaises(SystemExit) as ctx:
             get_admin_sign_in_name()
         self.assertIn("CONSOLE_USER", str(ctx.exception))

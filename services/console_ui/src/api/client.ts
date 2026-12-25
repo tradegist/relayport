@@ -1,6 +1,7 @@
 import type { ConsoleErrorResponse } from "./types";
 
-// Both must match services/relay_core/console/auth.py.
+// Must match CONSOLE_API_PREFIX in services/relay_core/console/api.py and CSRF_HEADER in
+// services/relay_core/console/auth/middleware.py.
 export const API_BASE = "/console/api";
 export const CSRF_HEADER = "X-RelayPort-Console";
 
