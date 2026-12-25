@@ -53,11 +53,11 @@ services:
     # by `relays`. Behind a profile so it is neither built nor started unless
     # asked for: the CLI activates the profile when WEB_CONSOLE_ENABLED is on
     # (cli/__init__.py::_compose_profiles). The image copies the pre-built
-    # bundle in services/console/dist/, which the CLI builds and ships.
+    # bundle in services/console_ui/dist/, which the CLI builds and ships.
     profiles: ["console"]
     build:
       context: .
-      dockerfile: services/console/Dockerfile
+      dockerfile: services/console_ui/Dockerfile
     restart: always
     expose:
       - "80"

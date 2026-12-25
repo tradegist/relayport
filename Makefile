@@ -9,7 +9,7 @@ TYPESCRIPT_VERSION = 5.6.3
 JSON2TS = npx --yes -p json-schema-to-typescript@$(JSON2TS_VERSION) json2ts
 TSC = npx --yes -p typescript@$(TYPESCRIPT_VERSION) tsc
 # Web console UI (React). Its npm scripts are wrapped by the console-* targets.
-CONSOLE_DIR = services/console
+CONSOLE_DIR = services/console_ui
 # npm rewrites this file on every install, so it is newer than the lockfile
 # exactly when node_modules matches it.
 CONSOLE_DEPS = $(CONSOLE_DIR)/node_modules/.package-lock.json
@@ -199,7 +199,7 @@ console-typecheck: $(CONSOLE_DEPS) ## Type-check the web console (tsc)
 console-test: $(CONSOLE_DEPS) ## Run the web console's unit tests (Vitest)
 	cd $(CONSOLE_DIR) && npm run --silent test
 
-console-build: $(CONSOLE_DEPS) ## Build the web console bundle into services/console/dist/
+console-build: $(CONSOLE_DEPS) ## Build the web console bundle into services/console_ui/dist/
 	cd $(CONSOLE_DIR) && npm run --silent build
 
 console-dev: $(CONSOLE_DEPS) ## Run the web console dev server on :5173 (API=http://localhost:15011 to pick the backend)

@@ -25,9 +25,9 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 PROJECT_NAME = "relayport"
 REMOTE_DIR = f"/opt/{PROJECT_NAME}"
 
-# Web console UI (services/console): its source, and the gitignored bundle
+# Web console UI (services/console_ui): its source, and the gitignored bundle
 # the CLI builds from it and ships. The droplet never runs Node.
-CONSOLE_DIR = "services/console"
+CONSOLE_DIR = "services/console_ui"
 CONSOLE_BUNDLE_DIR = f"{CONSOLE_DIR}/dist"
 # Compose profile of the `console` service in docker-compose.yml.
 CONSOLE_PROFILE = "console"

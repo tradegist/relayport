@@ -987,7 +987,7 @@ curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
 
 ### Deployment
 
-The UI is a React app in `services/console/`. **The droplet never runs Node**: `make sync LOCAL_FILES=1` and `make deploy` build the bundle on your machine (`npm ci` + `npm run build`, as the last pre-deploy check) and ship only `services/console/dist/`, which the `console` image copies in. The bundle is built and shipped on every such deploy, whether or not the console is enabled.
+The UI is a React app in `services/console_ui/`. **The droplet never runs Node**: `make sync LOCAL_FILES=1` and `make deploy` build the bundle on your machine (`npm ci` + `npm run build`, as the last pre-deploy check) and ship only `services/console_ui/dist/`, which the `console` image copies in. The bundle is built and shipped on every such deploy, whether or not the console is enabled.
 
 Caddy routes `/console/api/*` to the `relays` service and the rest of `/console/*` to the `console` container (`infra/caddy/sites/console.caddy`).
 
@@ -1016,7 +1016,7 @@ To run the UI alone against another backend, use `make console-dev API=<backend 
 | `make console-test`      | Unit tests (Vitest) — also run by `make test`                    |
 | `make console-typecheck` | `tsc` — also run by `make typecheck`                             |
 | `make console-lint`      | Prettier (rewrites files), then ESLint — also run by `make lint` |
-| `make console-build`     | Build the bundle into `services/console/dist/`                   |
+| `make console-build`     | Build the bundle into `services/console_ui/dist/`                   |
 
 The API types the UI uses are generated from the backend's Pydantic models (`make types`), so a contract change that the UI does not follow fails `make typecheck`.
 

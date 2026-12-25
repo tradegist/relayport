@@ -74,15 +74,15 @@ Controlled by `DEPLOY_MODE` in `.env.droplet` (required, validated before any de
 - **Invariant: the project directory (`/opt/relayport/`) contains only source files.** No service or container may write into the project directory. All runtime-generated data (databases, caches, logs, certificates) MUST use Docker named volumes (`dedup-data:/data/dedup`, `relay-meta:/data/meta`, `relay-logs:/data/logs`, `relay-config:/data/config`, `caddy-data:/data`). Docker volumes live under `/var/lib/docker/volumes/`, safe from rsync `--delete`. A path inside the container that is not on a volume is wiped on every deploy (containers are recreated) — the fill audit log lost its history that way until `relay-logs` was added.
 - **When adding new runtime data**, create a Docker named volume in `docker-compose.yml` and mount it. Never write to a path inside `/opt/relayport/`.
 - **`.deployed-sha`** is the only server-side file inside the project directory. Written by `cli/sync.py` after each `--local-files` sync; excluded from rsync `--delete`. Records the deployed commit SHA.
-- **Built artifacts are the one other non-source content there** — today the web console bundle, `services/console/dist/`. It is gitignored, so the main rsync does not send it; `_sync_local_files` sends each directory in `CoreConfig.artifact_dirs` with a second rsync. See "Web console bundle" below.
+- **Built artifacts are the one other non-source content there** — today the web console bundle, `services/console_ui/dist/`. It is gitignored, so the main rsync does not send it; `_sync_local_files` sends each directory in `CoreConfig.artifact_dirs` with a second rsync. See "Web console bundle" below.
 - **rsync exclusions:** `.git/`, `.env`, `.env.relays`, `.env.droplet`, `.env.test`, `.deployed-sha`, and everything in `.gitignore` (via `--filter ':- .gitignore'`) — which is what keeps `.env.local` off the droplet.
 
 ## Web console bundle (MANDATORY)
 
-- **The droplet never runs Node.** No `npm`, no `node_modules`, no build stage in `services/console/Dockerfile`. The bundle is built on the developer machine and only `services/console/dist/` is shipped.
+- **The droplet never runs Node.** No `npm`, no `node_modules`, no build stage in `services/console_ui/Dockerfile`. The bundle is built on the developer machine and only `services/console_ui/dist/` is shipped.
 - **Two `CoreConfig` fields** (generic, in `cli/core/`): `build_artifacts_fn` builds, `artifact_dirs` lists what to ship. `_run_checks` calls the build as its **last** step — after typecheck, lint and tests, before anything is transferred or provisioned (a standalone `make deploy` runs Terraform between the checks and the rsync, so a build inside `_sync_local_files` could fail with the droplet half-provisioned). `_sync_local_files` verifies every listed directory exists **before** the first transfer, then ships each after the main rsync.
 - **Ship the bundle on every file-syncing deploy — never "only when it changed" and never only when the console is on.** The main rsync's `--delete` removes the previous `dist/` on the droplet under macOS's `openrsync` (the `.gitignore` filter rules are not applied on the receiving side; `.deployed-sha` survives because it has its own `--exclude`). Skipping the second rsync would leave the droplet without a bundle.
-- **`_build_console_bundle`** (`cli/__init__.py`) runs `npm ci` then `npm run build` in `services/console/`. `npm ci` installs exactly what `package-lock.json` pins. Both run with `_build_env()` — only `PATH`, `HOME`, locale, proxy and npm settings. **Never pass the CLI's `os.environ` to the build**: after `load_env()` it holds every secret in `.env`, and Vite embeds any `VITE_*` variable in the public bundle.
+- **`_build_console_bundle`** (`cli/__init__.py`) runs `npm ci` then `npm run build` in `services/console_ui/`. `npm ci` installs exactly what `package-lock.json` pins. Both run with `_build_env()` — only `PATH`, `HOME`, locale, proxy and npm settings. **Never pass the CLI's `os.environ` to the build**: after `load_env()` it holds every secret in `.env`, and Vite embeds any `VITE_*` variable in the public bundle.
 - **The `console` service is behind a Compose profile**, activated by `_compose_profiles()` when `WEB_CONSOLE_ENABLED` is on. Use a profile, not `deploy.replicas`, for a service whose image needs a pre-built artifact: Compose builds a scale-zero service on `up --build`, which fails without a bundle (the E2E and local stacks have none); a service behind an inactive profile is not built at all.
 - **Turning the flag off does not remove the container.** `docker compose up` leaves a container whose profile is no longer active. The API stops (the relay no longer registers it); the static UI keeps being served until `docker compose rm -sf console` on the droplet.
 - Plain `make sync` neither builds nor ships the bundle. If the `console` image is missing (flag just turned on), Compose builds it from the `dist/` left by the last file-syncing deploy.
@@ -120,7 +120,7 @@ make e2e       # Run E2E tests (starts/stops stack)
 make lint      # Run ruff linter (FIX=1 to auto-fix) + Prettier (rewrites files) and ESLint on the web console
 make dev            # Local dev session: stack + backend restart on change + console UI
 make console-dev    # Web console dev server alone on :5173 [API=http://localhost:15011]
-make console-build  # Build the web console bundle into services/console/dist/
+make console-build  # Build the web console bundle into services/console_ui/dist/
 ```
 
 Direct CLI:
@@ -139,4 +139,4 @@ python3 -m cli watermark-reset --relay ibkr
 - **`DEBUG_WEBHOOK_PATH`** enables the `debug` container. When set in `.env`, the compose default `${DEBUG_REPLICAS:-0}` is overridden to `1` by the CLI's `_compose_env()`.
 - **`.dockerignore` uses an allowlist** (`*` then `!services/<module>/**` for each module). New source files within an existing module require **no** `.dockerignore` changes.
 - **When adding a new standalone module** (`services/foo/`), add `!services/foo/**` plus test/pycache exclusions to `.dockerignore`, and add the corresponding `COPY` to the Dockerfile. Without this the build context excludes the module.
-- **`services/console/` is allowlisted narrowly**: only `Caddyfile` and `dist/**`. Its source and `node_modules` must stay out of the build context.
+- **`services/console_ui/` is allowlisted narrowly**: only `Caddyfile` and `dist/**`. Its source and `node_modules` must stay out of the build context.

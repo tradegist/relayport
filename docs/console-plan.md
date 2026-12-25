@@ -84,7 +84,7 @@ Implementation choices made while building the UI and its delivery. Where one de
 | Hook shape                | `CoreConfig.build_artifacts_fn` (build) plus `CoreConfig.artifact_dirs` (what to ship)                                              | The build can fail and belongs with the checks; shipping is a fixed list and belongs with the rsync                                                                   |
 | Bundle on every deploy    | Built and shipped on every file-syncing deploy, whether or not the flag is on                                                       | Turning the flag on later then needs only `make sync`. It is also required: see the rsync note under "Build and deploy"                                               |
 | Build environment         | `npm ci` and `npm run build` run with only `PATH`, `HOME`, locale, proxy and npm settings                                           | The CLI's environment holds every secret in `.env`. None belongs in third-party build tooling, and Vite embeds any `VITE_*` variable in the public bundle             |
-| npm lifecycle scripts     | Off (`ignore-scripts=true` in `services/console/.npmrc`)                                                                            | No dependency needs one; a compromised package then cannot run code at install time                                                                                   |
+| npm lifecycle scripts     | Off (`ignore-scripts=true` in `services/console_ui/.npmrc`)                                                                            | No dependency needs one; a compromised package then cannot run code at install time                                                                                   |
 | Flag-off container        | A Compose **profile**, not a replica count                                                                                          | Compose builds a scale-zero service on `up --build`, which would fail without a bundle in the E2E and local stacks. A service behind an inactive profile is not built |
 | Local UI development      | Vite dev server proxying `/console/api`; the proxy drops `Secure` from the session cookie                                           | Safari refuses a `Secure` cookie on `http://localhost`. The switch lives in the dev server only: the backend is unchanged                                             |
 | Checks                    | The UI's lint, typecheck and tests are part of `make lint`, `make typecheck` and `make test`                                        | One set of commands for the whole repo, and the CLI's pre-deploy checks cover the UI with no core change                                                              |
@@ -409,7 +409,7 @@ Request and response models are registered in `SCHEMA_MODELS` so `make types` ex
 
 ### Frontend
 
-Implemented in phase 1, in `services/console/`. Rules for working on it are in [services/console/CLAUDE.md](../services/console/CLAUDE.md).
+Implemented in phase 1, in `services/console_ui/`. Rules for working on it are in [services/console_ui/CLAUDE.md](../services/console_ui/CLAUDE.md).
 
 - Vite, React, TypeScript strict, Mantine, TanStack Query for server state, React Router for the drawer routes, Vitest and Testing Library for tests.
 - API types come from the generated `ConsoleApi` namespace through a `tsconfig` path (`@relayport/types`). They are type-only imports, so nothing from `types/` is bundled.
@@ -421,7 +421,7 @@ Implemented in phase 1, in `services/console/`. Rules for working on it are in [
 Implemented in phase 1. The droplet never runs Node.
 
 1. `make sync LOCAL_FILES=1` and `make deploy` keep their guards (on `main`, clean tree) and their checks. `make typecheck`, `make lint` and `make test` now include the UI's.
-2. As the last check, the CLI runs `npm ci` and `npm run build` in `services/console/`, producing a gitignored `dist/`. It stops with a clear message if `npm` is missing or a step fails. Nothing has been transferred or provisioned at that point.
+2. As the last check, the CLI runs `npm ci` and `npm run build` in `services/console_ui/`, producing a gitignored `dist/`. It stops with a clear message if `npm` is missing or a step fails. Nothing has been transferred or provisioned at that point.
 3. The existing rsync is unchanged. It skips `dist/` and `node_modules/` because both are gitignored.
 4. A second rsync ships `dist/` only.
 5. `docker compose up --build` copies `dist/` into the console image. That "build" is a file copy.
@@ -571,7 +571,7 @@ Done when:
 
 If it is too large to review, split it in three: users and sessions, then the relay id, then ownership and the store. The project owner asked for that split on 2026-12-25.
 
-**Part 1, users and sessions: implemented.** Code: `services/relay_core/console/auth/`, the startup call in `services/relay_core/main.py`, the `CONSOLE_USER` check in `cli/__init__.py`, and the sign-in page in `services/console/src/auth/`. Decisions are in "Chosen during the tenancy foundation, part 1".
+**Part 1, users and sessions: implemented.** Code: `services/relay_core/console/auth/`, the startup call in `services/relay_core/main.py`, the `CONSOLE_USER` check in `cli/__init__.py`, and the sign-in page in `services/console_ui/src/auth/`. Decisions are in "Chosen during the tenancy foundation, part 1".
 
 It covers the first three items of the list above (users table, login with a user name, sessions tied to a user) and their share of "Around it". Nothing is owned yet: notifiers and deliveries have no `owner_id`, and no file is renamed or versioned.
 
@@ -619,9 +619,9 @@ Done when: with the flag off, existing behaviour and tests are unchanged; with t
 
 ### Phase 1 — Console shell and notifiers UI
 
-**Implemented.** Code: `services/console/` (UI, image), `infra/caddy/sites/console.caddy`, the `console` service in `docker-compose.yml`, and the build-and-ship hook in `cli/`.
+**Implemented.** Code: `services/console_ui/` (UI, image), `infra/caddy/sites/console.caddy`, the `console` service in `docker-compose.yml`, and the build-and-ship hook in `cli/`.
 
-- `services/console/` and its Dockerfile.
+- `services/console_ui/` and its Dockerfile.
 - Compose service, Caddy snippet, and the routed-service checklist (see "Repo checklist").
 - The CLI build-and-ship hook, mirrored in `ibkr_bridge`.
 - Login screen, header-only shell, notifiers table, and the drawer with add / edit / delete / enable / test-send for Webhook.
@@ -632,7 +632,7 @@ How it was checked: unit and flow tests (Vitest), the E2E suite, and a headless-
 
 ### Phase 2 — Deliveries db and Google Sheet notifier
 
-**Part 1, the deliveries db: implemented** and merged in #74 on 2026-12-23; not deployed. Code: `services/relay_core/deliveries/`, the recording in `services/relay_core/notifier/__init__.py`, and the "Last delivery" column in `services/console/src/notifiers/`.
+**Part 1, the deliveries db: implemented** and merged in #74 on 2026-12-23; not deployed. Code: `services/relay_core/deliveries/`, the recording in `services/relay_core/notifier/__init__.py`, and the "Last delivery" column in `services/console_ui/src/notifiers/`.
 
 - A per-notifier delivery record (delivery id, notifier, state, attempts, error, time).
 - Per-notifier retries built on that record: a retry goes only to the notifier that failed.
@@ -736,5 +736,5 @@ Rules from the instruction files that this work triggers.
 - **Env vars** — one typed getter each, failing fast on bad values; templates in `env_examples/`.
 - **Types** — register the new models and run `make types`.
 - **Compose or Caddy changes** — run the E2E suite.
-- **Docs** — README (new env vars, Makefile targets, endpoints), `ARCHITECTURE.md`, a new `services/console/CLAUDE.md` with its Copilot mirror, and the updated `cli/CLAUDE.md` with its mirror.
+- **Docs** — README (new env vars, Makefile targets, endpoints), `ARCHITECTURE.md`, a new `services/console_ui/CLAUDE.md` with its Copilot mirror, and the updated `cli/CLAUDE.md` with its mirror.
 - **CI** — add the UI lint, typecheck, test and build steps.

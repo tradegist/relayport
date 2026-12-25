@@ -27,5 +27,5 @@ services/debug/**/test_*.py
 services/debug/**/__pycache__/
 
 # Web console: only the pre-built bundle and the file server config.
-!services/console/Caddyfile
-!services/console/dist/**
+!services/console_ui/Caddyfile
+!services/console_ui/dist/**

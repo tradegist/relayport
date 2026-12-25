@@ -1,4 +1,4 @@
-# `services/console/` — Web console UI
+# `services/console_ui/` — Web console UI
 
 React single-page app (TypeScript, Mantine, TanStack Query, React Router, Vite) served under `/console/`. It is a client of the console API in [services/relay_core/console/](../relay_core/console/) — see [services/relay_core/CLAUDE.md](../relay_core/CLAUDE.md) for the backend rules. Plan, UX guidelines and phases: [docs/console-plan.md](../../docs/console-plan.md).
 
@@ -69,4 +69,4 @@ src/
 - `Dockerfile` is `caddy:2-alpine` plus the pre-built `dist/` — **no Node stage, on purpose**: the droplet must never install `node_modules`. A missing `dist/` fails the image build; `make console-build` produces it locally, and the CLI builds and ships it on deploy (see [cli/CLAUDE.md](../../cli/CLAUDE.md)).
 - `Caddyfile` (inside the container) serves `/console/*`: hashed files under `/assets/` are cached forever and a missing one is a 404; every other path falls back to `index.html` with `no-cache`, so a deep link loads the app.
 - The service sits behind the `console` Compose profile, so it is neither built nor started unless `WEB_CONSOLE_ENABLED` is on.
-- To check the image by hand: `make console-build`, `docker build -f services/console/Dockerfile -t console-check .`, run it with `-p 18089:80`, then `curl -i http://localhost:18089/console/` and a deep link.
+- To check the image by hand: `make console-build`, `docker build -f services/console_ui/Dockerfile -t console-check .`, run it with `-p 18089:80`, then `curl -i http://localhost:18089/console/` and a deep link.
