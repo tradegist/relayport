@@ -10,21 +10,18 @@ import logging
 import os
 from typing import cast, get_args
 
-from relay_core.console.notifiers.env_import import load_records_at_startup
-from relay_core.console.notifiers.records import NotifierRecord
-from relay_core.console.notifiers.relay_scope import (
-    notifiers_for_relay,
-    paused_notifiers_for_relay,
-)
 from relay_core.console.settings import is_web_console_enabled
-from relay_core.env import get_env
-from relay_core.health import get_outage_alert_after_s
-from relay_core.notifier import load_notifiers, load_retry_config
 from relay_core.notifier.base import BaseNotifier
+from relay_core.notifier.env_import import load_records_at_startup
+from relay_core.notifier.records import NotifierRecord
+from relay_core.notifier.relay_scope import notifiers_for_relay, paused_notifiers_for_relay
 from relay_core.notifier.webhook import debug_webhook_url
 from shared import RelayName
 
 from . import BrokerRelay
+from .env import get_env
+from .health import get_outage_alert_after_s
+from .notifier import load_notifiers, load_retry_config
 
 log = logging.getLogger("relay_registry")
 

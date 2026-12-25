@@ -6,10 +6,10 @@ import time
 import httpx
 
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.records import NotifierRecord, build_notifier, now_iso
 from shared import RelayName, safe_http_error_context
 
 from ..models import NotifierTestResult
-from .records import NotifierRecord, build_notifier, now_iso
 
 log = logging.getLogger("console.notifiers.delivery_tester")
 

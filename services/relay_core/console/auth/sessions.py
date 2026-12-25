@@ -17,16 +17,16 @@ import hashlib
 import secrets
 from dataclasses import dataclass
 
-from ..db import connect
-from .passwords import hash_password, is_password_correct
-from .store import (
-    UserId,
+from relay_core.console_db.connection import connect
+from relay_core.console_db.sessions import (
     delete_expired_sessions,
     delete_session,
     get_session,
-    get_user_by_sign_in_name,
     insert_session_if_password_unchanged,
 )
+from relay_core.console_db.users import UserId, get_user_by_sign_in_name
+
+from .passwords import hash_password, is_password_correct
 
 
 @dataclass(frozen=True, slots=True)

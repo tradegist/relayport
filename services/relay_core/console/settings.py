@@ -1,15 +1,12 @@
-"""Web console env getters shared by every feature.
+"""Web console env getter shared by every feature — the on/off flag.
 
-Each var is read in exactly one place. The admin's login and the session
-lifetime are read in ``auth.settings``.
+Each var is read in exactly one place: the admin's login and the session
+lifetime in ``auth.settings``, the db path in ``relay_core.console_db.settings``.
 """
 
 from relay_core.env import get_env
 
-DEFAULT_CONSOLE_DB_PATH = "/data/config/console.db"
-
 _TRUE = ("1", "true", "yes")
-
 _FALSE = ("0", "false", "no", "")
 
 
@@ -30,8 +27,3 @@ def is_web_console_enabled() -> bool:
     raise SystemExit(
         f"Invalid WEB_CONSOLE_ENABLED={raw!r} — must be true/false (or 1/0, yes/no)"
     )
-
-
-def get_console_db_path() -> str:
-    """Read CONSOLE_DB_PATH (default: the ``relay-config`` volume)."""
-    return get_env("CONSOLE_DB_PATH", default=DEFAULT_CONSOLE_DB_PATH)

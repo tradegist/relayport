@@ -6,8 +6,8 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from relay_core.console.db import connect
-from relay_core.console.notifiers.store import (
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import (
     NotifierRow,
     StoreCorruptError,
     delete_notifier,

@@ -9,9 +9,9 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from relay_core.deliveries.recorder import PausedNotifier
-from relay_core.notifier.base import BaseNotifier
 from shared import RelayName
 
+from .base import BaseNotifier
 from .records import NotifierRecord, build_notifier
 
 if TYPE_CHECKING:

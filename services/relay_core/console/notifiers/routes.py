@@ -23,8 +23,26 @@ from typing import get_args
 from aiohttp import web
 from pydantic import TypeAdapter, ValidationError
 
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import (
+    delete_notifier,
+    get_notifier,
+    insert_notifier,
+    list_notifiers,
+    update_notifier,
+)
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.deliveries.store import count_deliveries_by_notifier
+from relay_core.notifier.records import (
+    NotifierRecord,
+    build_notifier,
+    load_records,
+    new_notifier_id,
+    now_iso,
+    record_from_row,
+    row_from_record,
+)
+from relay_core.notifier.relay_scope import apply_notifiers
 from relay_core.notifier.webhook import debug_webhook_url
 from shared import RelayName
 
@@ -37,7 +55,6 @@ from ..api import (
     to_iso,
     validation_error,
 )
-from ..db import connect
 from ..models import (
     NotifierCreate,
     NotifierDeliverySummary,
@@ -46,21 +63,8 @@ from ..models import (
     NotifierTestResult,
 )
 from ..state import CONSOLE_STATE_KEY, ConsoleState
+from .conversion import apply_patch, record_from_create, to_view
 from .delivery_tester import send_test
-from .records import (
-    NotifierRecord,
-    apply_patch,
-    build_notifier,
-    load_records,
-    new_notifier_id,
-    now_iso,
-    record_from_create,
-    record_from_row,
-    row_from_record,
-    to_view,
-)
-from .relay_scope import apply_notifiers
-from .store import delete_notifier, get_notifier, insert_notifier, list_notifiers, update_notifier
 
 log = logging.getLogger("console.notifiers.routes")
 

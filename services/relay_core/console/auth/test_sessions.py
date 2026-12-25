@@ -15,8 +15,9 @@ from relay_core.console.auth.sessions import (
     normalise_sign_in_name,
     sign_in,
 )
-from relay_core.console.auth.store import UserId, get_session, get_user_by_sign_in_name
-from relay_core.console.db import connect
+from relay_core.console_db.connection import connect
+from relay_core.console_db.sessions import get_session
+from relay_core.console_db.users import UserId, get_user_by_sign_in_name
 
 _PASSWORD = "correct-horse-battery"
 

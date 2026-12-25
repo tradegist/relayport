@@ -15,10 +15,10 @@ from typing import Any
 
 from cli.core import CoreConfig, die, env, set_config
 from relay_core.console.auth.settings import get_admin_sign_in_name, get_console_password
-from relay_core.console.notifiers.env_import import records_from_env
-from relay_core.console.notifiers.records import now_iso
 from relay_core.console.settings import is_web_console_enabled
 from relay_core.notifier import validate_notifier_env
+from relay_core.notifier.env_import import records_from_env
+from relay_core.notifier.records import now_iso
 from relay_core.registry import get_relay_names
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent

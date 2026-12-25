@@ -17,7 +17,7 @@ import time
 
 import httpx
 
-from relay_core.env import get_env, get_env_int
+from .env import get_env, get_env_int
 
 log = logging.getLogger("alerter")
 

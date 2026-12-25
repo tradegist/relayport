@@ -27,9 +27,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from relay_core.alerter import get_cooldown_minutes
-from relay_core.env import get_env_int
 from shared import RelayName
+
+from .alerter import get_cooldown_minutes
+from .env import get_env_int
 
 log = logging.getLogger(__name__)
 

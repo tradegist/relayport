@@ -11,9 +11,9 @@ from unittest.mock import MagicMock, patch
 
 import httpx
 
-from relay_core.console.models import WebhookSecrets, WebhookSettings
 from relay_core.console.notifiers.delivery_tester import send_test
-from relay_core.console.notifiers.records import WebhookRecord
+from relay_core.notifier.records import WebhookRecord
+from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
 
 _NOW = "2026-01-01T00:00:00Z"
 
@@ -94,7 +94,7 @@ class TestSendTest(unittest.TestCase):
     @patch("relay_core.notifier.webhook.httpx.post")
     def test_unexpected_error_is_reported_generically(self, mock_post: MagicMock) -> None:
         mock_post.side_effect = RuntimeError("internal detail /app/secret/path")
-        with _env({}), self.assertLogs("console.notifiers", level="ERROR"):
+        with _env({}), self.assertLogs("console.notifiers.delivery_tester", level="ERROR"):
             result = send_test(_record(), "ibkr")
         self.assertFalse(result.ok)
         self.assertNotIn("internal detail", result.detail)

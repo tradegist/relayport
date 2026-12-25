@@ -9,15 +9,15 @@ from typing import Any, cast
 from unittest.mock import patch
 
 from relay_core import BrokerRelay
-from relay_core.console.models import WebhookSecrets, WebhookSettings
-from relay_core.console.notifiers.records import WebhookRecord, build_notifier
-from relay_core.console.notifiers.relay_scope import (
+from relay_core.deliveries.recorder import PausedNotifier
+from relay_core.notifier.records import WebhookRecord, build_notifier
+from relay_core.notifier.relay_scope import (
     apply_notifiers,
     notifiers_for_relay,
     paused_notifiers_for_relay,
 )
-from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.notifier.webhook import WebhookNotifier
+from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
 from shared import RelayName
 
 _NOW = "2026-01-01T00:00:00Z"
@@ -153,7 +153,7 @@ class TestApplyNotifiers(unittest.TestCase):
                 raise RuntimeError("boom")
             return real_build(record)
 
-        with _env({}), patch("relay_core.console.notifiers.relay_scope.build_notifier", side_effect=flaky), \
+        with _env({}), patch("relay_core.notifier.relay_scope.build_notifier", side_effect=flaky), \
              self.assertRaises(RuntimeError):
             apply_notifiers([ibkr, kraken], [_record(id="new")])
 

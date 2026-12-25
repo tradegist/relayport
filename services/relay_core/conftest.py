@@ -5,7 +5,8 @@ from collections.abc import Generator
 import pytest
 
 from relay_core import BrokerRelay
-from relay_core.context import _reset, init_relays
+
+from .context import _reset, init_relays
 
 
 @pytest.fixture(autouse=True)

@@ -16,10 +16,10 @@ from relay_core.console.auth.passwords import (
     is_password_correct,
 )
 from relay_core.console.auth.sessions import check_session, sign_in
-from relay_core.console.auth.store import UserRow, get_admin
 from relay_core.console.auth.users import new_user_id, sync_admin_from_env
-from relay_core.console.db import connect
-from relay_core.console.notifiers.store import NotifierRow, insert_notifier, list_notifiers
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import NotifierRow, insert_notifier, list_notifiers
+from relay_core.console_db.users import UserRow, get_admin
 
 _PASSWORD = "correct-horse-battery"
 _NEW_PASSWORD = "a-brand-new-password"

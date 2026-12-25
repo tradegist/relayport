@@ -1,12 +1,12 @@
 """Notifiers — SQLite persistence.
 
-Table ``notifiers`` of the config store file (see ``relay_core.console.db``),
-plus the marker in ``console_meta`` recording that the one-time env import
-ran. Every function takes a connection that the caller opened with
-``db.connect()`` in the thread that uses it, and every write commits.
+SQL of the ``notifiers`` table, plus the marker in ``console_meta``
+recording that the one-time env import ran. Every function takes a
+connection that the caller opened with ``connection.connect()`` in the
+thread that uses it, and every write commits.
 
 Type-agnostic: notifier settings and secrets are opaque JSON strings here.
-``records`` gives them their types. Secrets are stored in plaintext — the
+``relay_core.notifier.records`` gives them their types. Secrets are stored in plaintext — the
 same trust boundary as the ``.env`` file on the same host.
 """
 
@@ -41,10 +41,10 @@ class NotifierRow:
     updated_at: str
 
 
-def create_notifier_tables(conn: sqlite3.Connection) -> None:
+def create_notifiers_table(conn: sqlite3.Connection) -> None:
     """Create the notifiers table if it is missing. Does not commit.
 
-    Called on every connection open (``db.init_db``), so it must stay cheap:
+    Called on every connection open (``connection.init_db``), so it must stay cheap:
     the statement is a no-op once the table exists.
     """
     conn.execute(

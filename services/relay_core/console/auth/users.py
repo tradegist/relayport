@@ -10,10 +10,11 @@ import logging
 import secrets
 import sqlite3
 
-from ..db import connect
+from relay_core.console_db.connection import connect
+from relay_core.console_db.users import UserId, get_admin, save_admin
+
 from .passwords import hash_password, is_hash_outdated, is_password_correct
 from .settings import get_admin_sign_in_name, get_console_password
-from .store import UserId, get_admin, save_admin
 
 log = logging.getLogger("console.auth.users")
 

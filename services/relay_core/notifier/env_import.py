@@ -8,29 +8,29 @@ import logging
 
 from pydantic import ValidationError
 
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import (
+    StoreCorruptError,
+    is_seeded,
+    list_notifiers,
+    seed_notifiers,
+)
 from relay_core.env import get_env
 from relay_core.notifier import REGISTRY, configured_notifier_names
-from relay_core.notifier.webhook import (
-    WebhookConfig,
-    WebhookNotifier,
-    debug_webhook_url,
-)
 from shared import RelayName
 
-from ..db import connect
-from ..models import WebhookSecrets, WebhookSettings
 from .records import (
     NotifierRecord,
     WebhookRecord,
-    _without_orphan_header_value,
     load_records,
     new_notifier_id,
     now_iso,
     row_from_record,
 )
-from .store import StoreCorruptError, is_seeded, list_notifiers, seed_notifiers
+from .webhook import WebhookConfig, WebhookNotifier, debug_webhook_url
+from .webhook_settings import WebhookSecrets, WebhookSettings, without_orphan_header_value
 
-log = logging.getLogger("console.notifiers.env_import")
+log = logging.getLogger("notifier.env_import")
 
 
 def _relay_prefix(relay_name: str) -> str:
@@ -101,7 +101,7 @@ def _record_from_env_config(
         enabled=True,
         relays=relays,
         settings=settings,
-        secrets=_without_orphan_header_value(settings, secrets),
+        secrets=without_orphan_header_value(settings, secrets),
         created_at=now,
         updated_at=now,
     )

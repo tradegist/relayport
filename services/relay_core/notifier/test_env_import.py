@@ -9,9 +9,9 @@ from pathlib import Path
 from typing import cast
 from unittest.mock import patch
 
-from relay_core.console.db import connect
-from relay_core.console.notifiers.env_import import load_records_at_startup, records_from_env
-from relay_core.console.notifiers.store import list_notifiers
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import list_notifiers
+from relay_core.notifier.env_import import load_records_at_startup, records_from_env
 from relay_core.notifier.webhook import WebhookNotifier
 
 _NOW = "2026-01-01T00:00:00Z"
@@ -221,7 +221,7 @@ class TestLoadRecordsAtStartup(unittest.TestCase):
             "TARGET_WEBHOOK_URL": "https://example.com/changed-in-env",
             "WEBHOOK_SECRET": "changed",
         }
-        with _env(changed), self.assertLogs("console.notifiers", level="WARNING") as logs:
+        with _env(changed), self.assertLogs("notifier.env_import", level="WARNING") as logs:
             again = load_records_at_startup(["ibkr"], self.db_path)
 
         self.assertEqual(again, imported)
@@ -235,14 +235,14 @@ class TestLoadRecordsAtStartup(unittest.TestCase):
         with _env({}):
             load_records_at_startup(["ibkr"], self.db_path)
         with _env({"IBKR_WEBHOOK_SECRET": "x"}), \
-             self.assertLogs("console.notifiers", level="WARNING") as logs:
+             self.assertLogs("notifier.env_import", level="WARNING") as logs:
             load_records_at_startup(["ibkr"], self.db_path)
         self.assertIn("IBKR_WEBHOOK_SECRET", "\n".join(logs.output))
 
     def test_no_warning_when_no_notifier_env_var_is_left(self) -> None:
         with _env({}):
             load_records_at_startup(["ibkr"], self.db_path)
-            with self.assertNoLogs("console.notifiers", level="WARNING"):
+            with self.assertNoLogs("notifier.env_import", level="WARNING"):
                 load_records_at_startup(["ibkr"], self.db_path)
 
     def test_dry_run_env_seeds_an_empty_store_that_stays_empty(self) -> None:

@@ -12,10 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
-from relay_core.console.db import connect as connect_config_store
-from relay_core.console.models import WebhookSecrets, WebhookSettings
-from relay_core.console.notifiers.records import WebhookRecord, build_notifier, row_from_record
-from relay_core.console.notifiers.store import insert_notifier, update_notifier
+from relay_core.console_db.connection import connect as connect_config_store
+from relay_core.console_db.notifiers import insert_notifier, update_notifier
 from relay_core.deliveries import retries as retries_module
 from relay_core.deliveries.retries import (
     prune_old_deliveries,
@@ -30,6 +28,8 @@ from relay_core.deliveries.store import (
     record_send_outcome,
 )
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.records import WebhookRecord, build_notifier, row_from_record
+from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
 from shared import BuySell, Trade
 
 _NOW = 1_800_000_000

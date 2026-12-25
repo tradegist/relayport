@@ -19,8 +19,8 @@ from relay_core import BrokerRelay, PollerConfig
 from relay_core.console.api import CONSOLE_API_PREFIX
 from relay_core.console.auth.middleware import CSRF_HEADER, SESSION_COOKIE
 from relay_core.console.auth.users import sync_admin_from_env
-from relay_core.console.db import connect
-from relay_core.console.notifiers.store import list_notifiers
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import list_notifiers
 from relay_core.routes import create_app
 from shared import RelayName
 

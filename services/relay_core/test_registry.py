@@ -9,7 +9,7 @@ from typing import cast
 from unittest.mock import MagicMock, patch
 
 from relay_core import BrokerRelay
-from relay_core.console.db import connect
+from relay_core.console_db.connection import connect
 from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.notifier.webhook import WebhookNotifier
 from relay_core.registry import (

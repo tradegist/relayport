@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from relay_core.console.db import connect
+from relay_core.console_db.connection import connect
 
 
 class TestInitDb(unittest.TestCase):

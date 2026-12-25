@@ -1,14 +1,11 @@
-"""The web console's config store file — opening it and creating its tables.
+"""Opening the console db file and creating its tables.
 
 One SQLite file (``CONSOLE_DB_PATH``, on the ``relay-config`` named volume so
-it survives deploys) holds what the console stores. Each feature owns its
-tables and the SQL that reads and writes them, in its own ``store`` module;
-this module only opens the file and has each feature create its tables:
+it survives deploys). Each table has its own module in this package, which
+holds its ``CREATE TABLE`` and every statement that reads or writes it; this
+module opens the file and has each of them create its table.
 
-    auth.store       users, sessions
-    notifiers.store  notifiers, and the env-import marker in console_meta
-
-A new feature adds its ``store`` module and one call in ``init_db``.
+A new table adds its module and one call in ``init_db``.
 
 The file is created owner-only: it holds notifier secrets in plaintext.
 
@@ -22,9 +19,10 @@ import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
-from .auth.store import create_auth_tables
-from .notifiers.store import create_notifier_tables
+from .notifiers import create_notifiers_table
+from .sessions import create_sessions_table
 from .settings import get_console_db_path
+from .users import create_users_table
 
 
 def init_db(db_path: str | None = None) -> sqlite3.Connection:
@@ -49,8 +47,9 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         "  value TEXT NOT NULL"
         ")"
     )
-    create_notifier_tables(conn)
-    create_auth_tables(conn)
+    create_notifiers_table(conn)
+    create_users_table(conn)
+    create_sessions_table(conn)
     conn.commit()
     return conn
 

@@ -11,7 +11,6 @@ from relay_core.console.auth.middleware import SESSION_COOKIE
 from relay_core.console.auth.settings import MAX_PASSWORD_LENGTH
 from relay_core.console.auth.sign_in_limits import MAX_LOGIN_ATTEMPTS, PasswordCheckQueueFullError
 from relay_core.console.auth.users import sync_admin_from_env
-from relay_core.console.db import connect
 from relay_core.console.test_support import (
     CSRF_HEADERS,
     NOTIFIERS_PATH,
@@ -21,6 +20,7 @@ from relay_core.console.test_support import (
     create_body,
     login_body,
 )
+from relay_core.console_db.connection import connect
 
 
 class TestAuth(ConsoleTestCase):
