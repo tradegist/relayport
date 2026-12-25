@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). The Google Sheet notifier and phases 3–5 are not started. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). The Google Sheet notifier and phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24, reviewed and amended on 2026-12-25, and is not built; the next step is the "Tenancy foundation" pull request. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -39,7 +39,7 @@ Confirmed by the project owner on 2026-12-20. Treat these as settled.
 | Exposure        | Served on the public domain, behind a login                                                                                              | Auth is part of the first phase, not an add-on                         |
 | Source of truth | A `WEB_CONSOLE_ENABLED` flag. When on, env-defined notifiers are imported into the store once; from then on the store wins on every boot | Notifier env vars are ignored after the import, with a startup warning |
 | Flag off        | Behaviour is exactly as today (env only)                                                                                                 | Headless deployments are unaffected                                    |
-| Secrets at rest | Plaintext in SQLite for now                                                                                                              | Same trust boundary as `.env` on the droplet; revisit in phase 5       |
+| Secrets at rest | Plaintext in SQLite for now                                                                                                              | Replaced by encryption on 2026-12-24 (see "Tenancy design")             |
 | Bundle delivery | The CLI builds the UI bundle locally during deploy and ships only the built bundle                                                       | No `node_modules` and no Node build on the droplet                     |
 
 Also confirmed by the project owner on 2026-12-20, after being put forward as recommendations:
@@ -137,6 +137,170 @@ Decided by the project owner on 2026-12-21, before any design work. These say wh
 - **Retries are per notifier.** When one notifier fails and the others succeed, only the failed one is retried. A notifier that already received a trade is not sent it again. Built in the first part of phase 2 (see "Deliveries db" under "Architecture"); the limits are listed under "Open questions".
 - **Failures are handled like any other notifier's**: the error is logged, an alert email is sent when alerts are enabled, and the failure is stored so the console can show it, with a retention limit. The store is the deliveries db (built in the first part of phase 2).
 - **The form asks for two things**: the file, chosen while connecting the Google account, and the sheet (tab) to write to, chosen from a dropdown listing the file's sheet names.
+
+### Multi-tenancy
+
+Decided by the project owner on 2026-12-24. The design was agreed the same day and is under "Tenancy design" below; nothing is built yet. The order of the work is under "Phases".
+
+- **RelayPort becomes multi-tenant.** Several users share one deployment, and each sees and manages only their own relays, notifiers, deliveries, trades and alerts. Everything stored in SQLite today (notifiers, sessions, deliveries, dedup, watermarks) becomes owned by a user.
+- **Anyone can register** and create an account. Registration is not limited to people the admin invites. Users are therefore untrusted: this needs email verification, password reset, per-user limits, and a sandbox that holds against hostile code.
+- **An admin account comes first.** The console login becomes a user name and a password: a new `CONSOLE_USER` env var next to `CONSOLE_PASSWORD`.
+- **A users section in the console**, visible to the admin only.
+- **An authentication and authorization layer** replaces the single shared password.
+
+Earlier decisions made for a single operator that this reopened. "Tenancy design" settles the first and the last; the two Google points keep open questions:
+
+- **Secrets in plaintext in SQLite** ("Decided" table). It was accepted because the database had the same trust boundary as the operator's own `.env`. That does not hold for other people's broker credentials and Google tokens.
+- **The Google Sheet notifier's JavaScript columns.** The mapping code becomes untrusted code from strangers running in the relay. The sandbox is the main security question of that notifier.
+- **Google sign-in.** One OAuth client owned by whoever hosts the deployment, with tokens stored per user, not one client created by each operator.
+- **Phase 5.** Relays in the database become a precondition for registration: a user who cannot connect a broker has nothing to see.
+
+### Tenancy design
+
+Agreed by the project owner on 2026-12-24, topic by topic, and amended on 2026-12-25 after two independent reviews (see "Review of the tenancy design" below). Treat as settled. Nothing here is built yet; "Tenancy foundation" under "Phases" is the first part.
+
+**Tenants and the admin**
+
+- **The owner is a user.** There is no account layer that holds several users. `owner_id` is a random, permanent user id, never the email or user name. If shared accounts are needed later, each user gets an account with the same id and the owned rows stay as they are.
+- **One admin**, the one defined by `CONSOLE_USER`. The console cannot promote anyone else. The admin is also a normal user with their own relays and notifiers.
+- **The admin manages users and does not see their data.** They see the email, sign-up and last sign-in dates, the number of relays and notifiers, and whether each relay is healthy or failing and since when. They can disable, re-enable or delete a user, end their sessions and change their limits. **Disabling a user** ends their sessions, stops their relays (pollers and listeners) and ends their deliveries waiting for a retry, which are recorded as not delivered and are not sent later. Re-enabling starts the relays again; a poller continues from its watermark. They never see trades, payloads, alert text, notifier destinations, mapping code or credentials, not even as a hint, and cannot sign in as another user.
+- This limits the console, not the host: anyone with root on the droplet can read everything. Do not promise users otherwise.
+
+**Support log and support access**
+
+- **A separate log per user, kept for 7 days**, not a filtered view of the server logs, which contain trade values and quoted input. Fixed fields only: time, relay id (never its free-text name), notifier id, component, event code, HTTP status or broker error code, attempt number, fill count. Never account data, symbols, volumes or prices.
+- The page builds the message from the event code. An unexpected error shows its type and a reference to look up in the server logs.
+- **The admin opens it only while the user allows it.** The user turns on "Allow support access" in their own settings. It lasts 72 hours, ends by itself, and the user can end it sooner. While it is on, the admin opens that user's log from the users section. The user sees when their log was viewed.
+- This replaces the key that changed every 30 days, agreed on 2026-12-24: a key given once kept working until it changed. Even with access on, the log shows when the user trades and when their receivers fail, which is why it is opt-in.
+
+**Ownership of data**
+
+- **A relay has an `id`, an `owner_id`, a `broker` and a `name`.** The id is the key everywhere: dedup, watermarks, deliveries, notifier scope, in-memory maps, alert cooldowns. The payload's `relay` field stays the broker, so the webhook contract does not change. One user can have several relays on the same broker.
+- **Env relays keep their name as id** (`ibkr`, `kraken`). Existing dedup keys, watermarks, scopes and delivery rows stay valid, and turning the flag on or off never resends trades.
+- **A generated relay id is made by the server**: fixed length, lowercase hex, never a broker name. Dedup reads a relay's rows with `LIKE 'relay:%'`, where `_` and `%` are wildcards, so an id must not contain them or `:`.
+- **A delivery row is keyed by owner, relay id, delivery id and notifier.** Today the key has no relay, and the delivery id is derived from the broker, so two relays on the same broker account would share rows and the second would be skipped as already delivered. The recorder gets the relay id separately from the payload's `relay` field.
+- **`owner_id` column** on notifiers, relays, deliveries, and later trades, alerts and the support log; `user_id` on sessions. **No column** on dedup rows, watermarks and the bridge cursor: they belong to the relay their key starts with. Exchange rates are global.
+- **Dedup is per relay.** Two users connected to the same broker account both get every trade.
+- **A notifier with no relay scope means all of its owner's relays.** Live reload and the retry worker both check that notifier and relay have the same owner.
+- **A relay can have several pollers** (for example several Flex queries) and at most one listener. Each poller gets a permanent id that its watermark key uses, because today's key is the position in the list, which shifts when a poller is deleted. Env pollers keep their position as id; a generated poller id is never a number, so it cannot collide with a position.
+- **Deleting a user or a relay removes its rows at once**, across every file, without waiting for retention. The order is fixed: record the deletion and the ids it covers, stop the relays and wait for their tasks, delete deliveries, dedup rows and watermarks, and the owner last. An interrupted deletion is finished from that record.
+- **Nothing is ever purged as "rows whose relay is not in the list".** Dedup rows have no owner column, so a wrong or empty list would delete every user's dedup state and every relay would send its trades again. Only ids named in a deletion record are purged, and an id is never reused.
+
+**Isolation in the store**
+
+- **Code serving a user reaches owned tables only through a store object tied to that user** (`OwnedStore`), whose methods add the owner filter. The owner comes from the session, or, for engine code, from the running relay. It never comes from the URL or body, and `OwnerId` is its own type so that mypy rejects another id.
+- **System work that needs every user's rows** (retry worker, startup, pruning) uses a separate module with names such as `list_due_retries_of_all_owners`. Console handlers may not import it. It only lists and claims rows; the work on each row goes through an `OwnedStore` tied to that row's owner.
+- **Engine code acts for one owner without a session**, in four places: the startup load, `notify()`, live reload and the retry worker. Each relay's notifiers are built from its owner's store. The owner comparison lives inside the one function that decides whether a notifier applies to a relay, and `notify()` refuses to send when notifier and relay have different owners. Trades sent to another user's webhook is the worst leak this system can have.
+- **Admin routes declare their role**, and admin handlers use a store that can only return the permitted counts and dates.
+- Another user's id answers `404`, like an id that does not exist. `owner_id` is `NOT NULL`. A notifier's scope may only name relays of the same owner.
+- **Tests:** every registered console route is tried with two users, and a route without such a case fails; every table is classified as owned or global; every SQL statement of the owned store must mention `owner_id`; a fill and its retry reach only the owner's notifiers, checked at each of the four engine places; a normal session gets `404` on every admin route. Remove a filter on purpose to prove the tests fail.
+- SQLite has no per-row access rules, so this protection is in the code and its tests only.
+
+**Authentication**
+
+- **Env stays the source of the admin's login for good.** Each start updates the admin's row from `CONSOLE_USER` (default `admin`, no `@` allowed) and `CONSOLE_PASSWORD`; a new password ends the admin's sessions. Access to the droplet is then always enough to get back in.
+- Users sign in with their email. An unknown user and a wrong password give the same message and take about the same time.
+- **Passwords are hashed with Argon2id** (`argon2-cffi`), with explicit parameters: [OWASP's minimum](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) of 19 MiB, 2 passes and 1 lane, measured on the droplet. The library's default profile is too heavy for one CPU, and login needs no session. One or two hashes run at once, in a worker thread, behind a short queue that answers `429` when full. Password length is capped. At start the env password is checked against the stored hash and hashed again only when it changed.
+- **Every password has at least 15 characters**, the admin's `CONSOLE_PASSWORD` included ([NIST SP 800-63B-4](https://pages.nist.gov/800-63-4/sp800-63b.html) for a password used alone). Today's minimum is 12; the foundation raises it, so a shorter `CONSOLE_PASSWORD` must be replaced before that deploy or the relay will not start. A user's password is also refused when it is on a local list of known leaked passwords.
+- **Two-factor sign-in is required for the admin before registration opens**, offered to users, and required for everyone before order placement exists. How it is built is open (see "Open questions").
+- Sessions belong to a user and end when the password changes or the user is disabled or deleted. Each request checks that the user is still active. The admin-only path is checked in the middleware. Cookie, CSRF header and lifetime are unchanged.
+- **Three login limits, in memory:** 5 failures in 15 minutes per client and user name; 20 in 15 minutes per client; 100 in an hour per user name. IPv6 clients are grouped by /64. The third limit lets an attacker block new sign-ins to one account, but not its existing sessions.
+- **Two lockouts must be closed before registration opens.** The throttle refuses every new client once it tracks 4,096 keys, which blocks sign-in for everyone: it must drop its oldest entries instead. And 100 failures an hour on the admin's name would keep the admin out of the console, the only place a user can be disabled: a command on the droplet must disable a user and close registration without it.
+- **The console gets its own host name before registration opens**, with nothing else served on it. Today `/console`, the relay API and, in shared mode, another project's pages are one origin, so a script flaw anywhere on it can act with a signed-in user's session; the cookie's `Path` is no barrier. The cookie becomes a `__Host-` cookie. This replaces "Public paths" in the "Decided" table for a deployment with registration on.
+
+**Registration**
+
+- **Email first.** The visitor enters an email, gets a single-use link valid for 24 hours, chooses a password, and only then does the user exist. There are no unverified users.
+- **Password reset** uses a 1-hour link and ends all sessions. The admin has none.
+- The page always gives the same answer; an address that already has an account is told so by email. Only a hash of the token is stored, using the link takes a click, and links are built from `SITE_DOMAIN`.
+- **Email goes through Resend**, already used for alerts. The free plan allows [100 emails a day and 3,000 a month](https://resend.com/docs/knowledge-base/account-quotas-and-limits), and writing to strangers needs [a verified domain](https://resend.com/docs/knowledge-base/403-error-resend-dev-domain) (both read on 2026-12-24).
+- **Limits:** 5 sign-up and reset requests per client and hour, 3 emails per address and day, 50 such emails a day in total.
+- `CONSOLE_REGISTRATION_ENABLED`, off by default. The relay refuses to start when it is on without a Resend key and sender address, or together with `DEBUG_WEBHOOK_PATH`, which would mix users' trades in one inbox.
+- **A CAPTCHA on sign-up and reset before registration opens**: [Cloudflare Turnstile](https://developers.cloudflare.com/turnstile/plans/), which has a free plan and does not need hosting behind Cloudflare. The token is checked on the server, and the Content-Security-Policy is widened for it. This replaces "no CAPTCHA at first", agreed on 2026-12-24: the email limits are small enough for one person to use up.
+- **The shared limits must not let one person block the others.** Fifty sign-up requests use the day's emails and stop every password reset, and fifty throwaway mailboxes fill the user cap. To settle before registration opens; the review proposes a reset budget that sign-up cannot use, and expiring accounts that never connect a relay.
+
+**Secrets at rest**
+
+- **The relay encrypts secrets before storing them**: AES-256-GCM (`cryptography`), with a fresh random nonce for every encryption. The key is required when the console is on, and a missing or wrong key stops the start.
+- **The key is given to the `relays` container only**, preferably as a mounted file read once. It does not go in the shared `.env`: the `market_data` container loads that file too.
+- **Encrypted:** broker credentials, Google tokens, webhook secrets, header values and URLs, payloads waiting for a retry, and later stored trades (phase 3) and alert text (phase 4). **Hashed:** passwords, session tokens, email link tokens.
+- **Book-trade dedup keys become a keyed hash.** Today they hold the account id, symbol, side, volume and price in clear in the dedup file. They are only compared for equality.
+- Each value is tied to its owner, row and field, and records which key encrypted it. The key is changed by supplying the old and the new one for one start.
+- The first start encrypts existing values, then removes the old plaintext: compacting is not enough, because it stays in the write-ahead file and in free pages. A checkpoint that truncates the write-ahead file and SQLite's `secure_delete` are needed too.
+- That start also deletes the pre-migration files kept by the foundation. **From then on there is no way back to an older version.**
+- It protects a copied database, a volume backup, or a bug that exposes rows. It does not protect against root on the droplet, control of the relay process, or a snapshot of the droplet, which holds both key and data. Losing the key loses every secret, so keep a copy away from the droplet and the backups.
+
+**Many users in one process**
+
+- **One process.** Today polling, sending, retries, alerts and every console request share Python's default pool: 5 threads on a 1-CPU droplet. The console gets its own pool.
+- **Engine work is queued fairly per user**, in turn, with a time budget per dispatch and a shorter timeout for users' destinations than today's 40 seconds. Caps alone (2 polls and 4 sends per user, agreed on 2026-12-24) are not enough: a few users with slow receivers would still hold a whole pool. A send stays in the thread that marks the fills, as mark-after-notify requires, so polling and sending cannot be separate pools. Retries run per user instead of one by one. Poll starts are spread out after a restart.
+- **Each relay is started and stopped on its own**, with its tasks kept in a registry by relay id. Today the tasks are created without a handle, so only a process restart can stop one, and that interrupts every user. Adding, changing, deleting and disabling all need this.
+- **A user's bridge is hostile input.** The user controls every fill it sends, so volume is limited, not only the number of objects: fills and deliveries per relay and hour, rows per user in each file, the size of a listener message, the listener's buffers, and every in-memory map keyed by something a user sends. A relay over its limit is shown as throttled. The `relays` container gets log rotation and a memory limit, and users' relays are paused when the disk is nearly full, before writes fail for everyone.
+- **A stored relay or notifier that cannot load is marked as broken and skipped.** Env relays still fail fast.
+- **Starting limits:** 5 relays per user, 5 pollers per relay, 10 minutes minimum poll interval, 10 notifiers per user, 10 test deliveries per hour, 50 users in total, after which sign-up closes. These are guesses, not measurements.
+- **Users' webhook and bridge URLs reach public addresses only**, enforced where the connection is opened: resolve once, refuse unless every address is public, connect to that exact address. A check on the URL alone is defeated by a host name that resolves differently the second time. Redirects are turned off on every outbound call (the bridge connection follows them today). Users' URLs are `https` and `wss` only, the deployment's own domain is refused, and the custom header cannot be `Host`, a forwarding or transfer header, or one the relay sets itself (it can replace the signature today). A firewall rule on the droplet drops container traffic to the cloud metadata address. Env relays are exempt: their bridge is legitimately internal.
+- **With the console on, fill and trade values leave the server logs**, and the fill audit file covers env relays only.
+- **Logs name a user's notifier or relay by id and a short reason only.** Today the notifier logs the exception text, which holds the full webhook URL and up to 500 characters chosen by the receiver; the alert email prints it too. The receiver's reply is shown only to the owner, with control characters removed.
+
+**What stays global**
+
+- **Alerts go to the owner of the relay**, at their sign-in email, and users can turn the emails off. The admin's own relays and problems with the deployment itself go to `ALERT_REPORT_EMAIL_TO`. The admin is not emailed about other users' failures.
+- **Email limits:** 5 alert emails per user and day, 30 a day for all users. With the 50 for registration, 20 of Resend's free 100 are left for the admin's alerts. An alert that is not emailed is still recorded in the console.
+- **The admin changes limits in the console, without a redeploy**: the email limits, the plan's daily total, the maximum number of users, the default per-user limits. They are stored in the database. The page warns when fewer than 20 emails a day are left for the admin.
+- **Env keeps** the domain, API tokens, admin login, email service, registration switch, retention periods, delivery retry schedule, and the exchange-rate key and cache. The encryption key is a deployment setting too, given to the `relays` container only (see "Secrets at rest").
+- **The database gets, in phase 5,** everything about a relay: credentials, bridge address, time zone, poll and listener settings, notify retries, outage alert delay. Exchange rates on or off and the base currency become per user.
+- **`API_TOKEN` works for env relays only.** `make poll` does not change; another user's relay id answers `404`.
+
+**Migration**
+
+- **Once, at startup, before anything else runs, and only with the flag on.** Create the admin, give existing notifiers and deliveries to the admin, remove old sessions. An interrupted migration continues at the next start, and a failed one stops the relay with a clear message.
+- **Each database file carries a schema version** (`PRAGMA user_version`), and the relay refuses a file whose version it does not know. `owner_id` has no default, so the tables are rebuilt in one transaction: SQLite cannot add a `NOT NULL` column without a default, and a default would file a forgotten owner under the admin.
+- **The migrated databases get new file names.** They are made from the old files with SQLite's backup API (a plain copy of a write-ahead database can miss recent writes), owner-only. The old files are left untouched and are the way back. An older version then cannot open the migrated data by mistake: it reads every row and treats "no scope" as "every relay", which after registration would send every user's trades to every user's notifiers.
+- **Phase 5 imports env relays once**, owned by the admin, with their name as id. The store then wins, and a startup warning lists the ignored env vars.
+- **Flag off:** no users, console files or encryption key, and the same dedup keys, webhooks, logs and routes as today. Other users' relays stop, their data is kept, and they resume when the flag is back on.
+- Going back to an older version means running it on the old files and losing later console changes. The encryption pull request deletes those files.
+
+### Review of the tenancy design
+
+Two independent reviews were run on 2026-12-24 and 2026-12-25, one on multi-tenant architecture and one on security. Each read this plan and the code; neither ran the code or the tests.
+
+**Verdict.** Neither found a blocker. Both consider the foundation pull request the right first step and safe to start with the additions now in its definition. The security review adds that registration was not safe to open on the plan as first written; what it found missing is now in "Tenancy design" and "Before registration opens".
+
+**Decisions changed by the review**, agreed by the project owner on 2026-12-25:
+
+| Was                                                  | Now                                                                             |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------- |
+| A support key that changes every 30 days             | Support access the user turns on for 72 hours                                   |
+| No CAPTCHA at first                                  | Cloudflare Turnstile before registration opens                                  |
+| 12-character passwords                               | 15 for everyone; a list of leaked passwords for users                           |
+| Two-factor sign-in left open                         | Required for the admin before registration, for everyone before order placement |
+| The console at `/console` on the shared domain       | Its own host name before registration opens                                     |
+| The relay id in phase 5                              | In the foundation pull request                                                  |
+| The encryption key in `.env`                         | Given to the `relays` container only                                            |
+| Separate thread pools and per-user caps              | A fair queue per user; sends stay in the thread that marks                      |
+| A daily cleanup of rows without a relay              | A deletion record; only the ids it names are purged                             |
+| Phase 5 restarts the process to apply a relay change | Each relay is started and stopped on its own                                    |
+
+**Further recommendations from the reviews.** These were not discussed one by one. Take each up when its part is built.
+
+- **Associated data** of an encrypted value also covers the table name and a format version.
+- **Users' email addresses** encrypted at rest. Sign-in looks a user up by email, so this needs a keyed hash to search on.
+- **The admin's password as an Argon2 hash in env**, in place of the plaintext password.
+- **Login:** exempt a browser that already signed in successfully from the per-name limit; email the user on a password change or a new sign-in; ask for the password again before a sensitive action.
+- **Client address:** have Caddy pass the client address in a header of its own that it always overwrites. The first `X-Forwarded-For` hop is only safe while Caddy trusts no proxy.
+- **A limit on console API requests** per client and per user, in the middleware, before any thread or database work.
+- **Email:** send from a background task, so that response time does not reveal whether an address exists; put the link's token in the URL fragment, so that it reaches no server log; keep at least one alert email a day for each user.
+- **Test deliveries:** one at a time per user, and a pause on a notifier that keeps failing.
+- **Console changes:** the lock and the rebuild of notifier lists are global today; make them per owner.
+- **SQLite under load:** write-ahead mode and a busy timeout on the meta database, which has neither; fewer bridge cursor writes (one per message today); a retry when marking finds the database busy, because a failed mark after a send means a duplicate; indexes that start with `owner_id`; a range instead of `LIKE` for a relay's rows.
+- **Delivery summary:** filter by owner in SQL. Today it reads every row and filters afterwards.
+- **"Env relay" needs a definition** once phase 5 imports them: three rules depend on it (`API_TOKEN` reach, failing fast, the audit file). If imported relays still fail fast, a bad admin credential keeps every user down.
+- **Alert emails are written for the operator**: they print the raw error and commands to run on the droplet. A user needs different text, and `send_alert` needs the owner as an argument and in its cooldown key.
+- **API responses** carry `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`.
+- **Google sign-in:** tie the OAuth `state` to the session, or an attacker can attach their own Google account to someone else's notifier. A `SameSite=Strict` cookie is not sent on the redirect back from Google, so the return address must be a page that then calls the API.
+- **Tell users to create read-only broker keys.** What a Kraken key may do is the user's choice.
+
+**Not verified by the reviews:** whether IBKR's Flex lockout after repeated failures applies per source address (one user's bad token would then lock Flex for everyone on the droplet; test before phase 5); whether cloud metadata is reachable from the containers; the default parameters of `argon2-cffi`; whether the droplet has log rotation or backups set up outside the repo.
 
 ## Architecture
 
@@ -331,6 +495,65 @@ Phase 1 shows only the header, one notifiers tile and the notifiers table at ful
 
 ## Phases
 
+### Order of the remaining work
+
+Agreed on 2026-12-24, after the multi-tenancy decision. The phases below keep their numbers; this is the order they are done in.
+
+1. **Tenancy design.** Done on 2026-12-24; see "Tenancy design" under "Decisions".
+2. **Tenancy foundation**, one small pull request, before part 2 of phase 2. Defined below. It is done now because there are only three tables and a few endpoints to scope; every later phase adds more, and one missed query is a leak between users.
+3. **Encryption of secrets**, its own small pull request, before the Google Sheet notifier stores the first Google tokens. Added by the tenancy design.
+4. **Phase 2 part 2, then phases 3 and 4**, each built owner-scoped from the start and designed for untrusted users. The support log is built with phase 4.
+5. **Phase 5**, relays in the database.
+6. **Registration, the users section and roles.** These come last because they need phase 5. Phase 5 can be moved ahead of phases 3 and 4 if multi-tenancy matters more than the history views. What must be in place first is listed under "Before registration opens".
+
+### Tenancy foundation
+
+**Not started.** The pull request makes everything stored by the console belong to a user, while the admin is the only user.
+
+What it contains:
+
+- **Users table**: id, sign-in name, password hash, whether it is the admin, dates. Filled at startup from `CONSOLE_USER` and `CONSOLE_PASSWORD`, with Argon2id and the parameters under "Authentication".
+- **Login with a user name and a password.** The extra field on the sign-in page is the only visible change. `CONSOLE_PASSWORD` needs 15 characters instead of 12.
+- **Sessions tied to a user**, replacing the password fingerprint. A changed password deletes them.
+- **`owner_id` on notifiers and deliveries**, with the versioned startup migration into new files (see "Migration").
+- **An `id` and a `broker` on each running relay**, the id being the name for env relays, with a `RelayId` type. Every key (dedup, watermarks, bridge cursor, in-flight orders, alert cooldowns) is built from the id; nothing changes in behaviour. The IBKR adapter hard-codes `ibkr` in its cursor key today. `GET /relays` returns id, broker and name, so the notifier scope contract changes once.
+- **The delivery key gets the owner and the relay id**, in the same rebuild of the table.
+- **The owned store and the separate system module**, for both the config store and the deliveries db.
+- **An owner on each running relay**, set by the registry (the admin, for env relays). The startup load, `notify()`, live reload and the retry worker take the owner from it (see "Isolation in the store").
+- **The isolation tests**, plus tests that fix the flag-off dedup and watermark keys and check that no console file is opened with the flag off.
+- **Around it:** the `CONSOLE_USER` check in `_pre_sync_hook`, env templates, generated types, README, and the instruction files with their mirrors.
+
+What it leaves for later:
+
+| Left out                                                                                         | Comes with                         |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------- |
+| Encryption                                                                                       | Step 3                             |
+| Generated relay ids, poller ids, relays in the database, relays started and stopped on their own | Phase 5                            |
+| Support log                                                                                      | Phase 4                            |
+| Disabling and deleting users, users section, admin settings page, support access                 | Registration step                  |
+| The two new login limits (the current per-client one stays), the fair queue, per-user limits     | Registration step, before it opens |
+| Alerts to users, trade values out of the logs, public addresses only                             | Registration step, before it opens |
+
+Until phase 5 every relay comes from env, so each id equals its name and all belong to the admin: existing keys do not change.
+
+Done when:
+
+- With the flag off, the existing tests pass unchanged.
+- With the flag on, a database from before the pull request opens with its notifiers and deliveries owned by the admin, and nothing is sent again.
+- Two users created in a test cannot see, change, test or receive anything of each other's, and removing one owner filter makes a test fail.
+
+If it is too large to review, split it in three: users and sessions, then the relay id, then ownership and the store.
+
+### Before registration opens
+
+- Everything in "Tenancy design" that is not in the foundation or the encryption pull request. "Ownership of data" is included: deleting and disabling a user must work.
+- **No webhook or bridge URL in the logs**: `httpx` no longer writes request URLs (see "Open questions"), and the notifier no longer logs exception text.
+- **The Google Sheet notifier's JavaScript runs in its own container**, not only its own process: a process in the relay's container shares its files and network and can read the relay's environment. No network, a non-root user, a read-only file system, no capabilities, and limits on memory, CPU and processes. The interpreter has no access to the host (QuickJS compiled to WebAssembly is the candidate), each run starts fresh and is never shared between users, the result is checked (an array of a limited number of plain values), and a run is stopped after a fixed time. Nobody but the admin uses that notifier before this exists.
+- **Backups**: one backup of all database files taken together, a tested restore, and a rule for how long a deleted user's data stays in backups. Today there is none: losing the droplet loses every user's credentials, and losing only the dedup volume makes every relay send its trades again.
+- **Two-factor sign-in for the admin, Turnstile, and the console's own host name.**
+- A load test that confirms or corrects the starting limits.
+- The open questions marked "before registration" are settled.
+
 ### Phase 0 — Backend foundations
 
 **Implemented.** Code: `services/relay_core/console/` plus the notifier refactor in `services/relay_core/notifier/`. No UI. Everything here is exercised with `curl` and tests.
@@ -402,23 +625,25 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 
 ### Phase 4 — Alerts history
 
-- Persist what `send_alert` emits, including alerts suppressed by the cooldown.
+- Persist what `send_alert` emits, including alerts suppressed by the cooldown or an email limit.
+- Write the support log here too (see "Support log and support access" under "Tenancy design").
 - List grouped by alert key, with a detail drawer and deep links from alert emails.
 - Show whether alert email is configured at all, so "no alerts" cannot be mistaken for "alerting works".
 
 ### Phase 5 — Relays
 
 - Read-only status first: poller and listener health per relay.
-- Then add / edit / delete. Relay settings are read through env getters and the engines start once at boot, so the first version applies changes with a controlled restart ("Save and restart"), not a live reload.
-- Broker credentials move into the store here. Revisit encryption at rest before this ships.
-- First-time import is not designed. The natural choice is the notifier rule: import relays from env once, after which the store wins over `RELAYS` and the broker env vars.
+- Then add / edit / delete. Relay settings are read through env getters and the engines start once at boot, so each relay must first be startable and stoppable on its own. A change is applied by stopping and starting that relay only: a restart of the process, planned at first ("Save and restart"), would let any user interrupt everyone's listeners.
+- Broker credentials move into the store here, encrypted (see "Secrets at rest" under "Tenancy design").
+- Relays get their own id, owner and label, and pollers their own id (see "Ownership of data" under "Tenancy design").
+- First-time import follows the notifier rule: relays are imported from env once, owned by the admin and with their name as id, after which the store wins over `RELAYS` and the broker env vars.
 - The local stack needs a new off switch in the same change (`FAKE_FILL_RELAYS`, added in phase 2, already loads a relay with no poller and no listener and may be the model for it). Today `RELAYS=` in the `.env.local` template is what keeps a fresh local stack from polling real broker accounts; once the store wins over env, that line stops working. The switch must keep stored relays from starting (no polling, no listener) while the API and console still run, and the template (`env_examples/env.local`) must set it.
 
 ## Open questions
 
-- **Google sign-in: whose OAuth client.** A sign-in flow needs an OAuth client registered with Google. On a self-hosted relay the operator most likely creates their own in Google Cloud and gives the console its id and secret; the redirect address is on the operator's domain. Not designed. Also open: which scope gives access to the one selected file only (Google's file picker with the per-file Drive scope is the candidate), and where the refresh token is stored (plaintext SQLite, like the other secrets, unless decided otherwise).
+- **Google sign-in: whose OAuth client.** A sign-in flow needs an OAuth client registered with Google. Whoever hosts the deployment owns that one client (decided with multi-tenancy) and gives the relay its id and secret; the redirect address is on the deployment's domain. The rest is not designed. Also open: which scope gives access to the one selected file only (Google's file picker with the per-file Drive scope is the candidate), and where the refresh token is stored (encrypted in the store, like the other secrets).
 - **Google sign-in and the Content-Security-Policy.** The console page allows only its own origin. A Google file picker loads scripts and frames from Google, so the policy has to be widened for it, or the flow done by redirect only. Not designed.
-- **Where the operator's JavaScript runs.** The relay is Python. Running the mapping code at delivery time needs a JavaScript engine in the relay container, with limits on time and memory and no access to the network, files or environment. Anyone who gets the console password could otherwise run code on the droplet. Engine, limits and how a preview of the result is shown in the form: not designed. Also open: what happens to a trade when the code throws or returns something that is not an array.
+- **Where the operator's JavaScript runs.** The relay is Python. Running the mapping code at delivery time needs a JavaScript engine in the relay container, with limits on time and memory and no access to the network, files or environment. Anyone who gets the console password could otherwise run code on the droplet. The container it runs in and its limits are set under "Before registration opens". The engine, the exact limits and how a preview of the result is shown in the form: not designed. Also open: what happens to a trade when the code throws or returns something that is not an array.
 - **Google Sheet duplicate row after a lost response.** A write that reached Google but whose response was lost is retried and written twice. The notifier does not deduplicate (decided), and per-notifier retries do not cover this case. Deferred by the project owner on 2026-12-21 as too rare to design for now.
 - **A re-send that picked up other fills can reach a notifier twice.** A notifier that already has a delivery is skipped only when the re-sent payload has the same `deliveryId`. After a crash or a failed mark, the listener or the poller can rebuild the payload with more fills; that is a new delivery, and the notifier that already has the earlier trades is sent them again. A webhook receiver deduplicating on `deliveryId` does not catch it either (the README's "known gap"). For the Google Sheet notifier this is a duplicate row. Closing it needs a record per fill or per trade, not per payload. Not designed.
 - **`failed` rows left behind by a re-send.** When every notifier fails and the next attempt carries other fills, the first delivery's rows stay `failed` (`is_resent_by_engine` set) although their trades were delivered. They are not counted as lost, but phase 3 must show them as failed attempts, not as lost trades.
@@ -437,8 +662,17 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - **`make deploy` does not validate the console env.** `_pre_sync_hook` (which checks `CONSOLE_PASSWORD`) runs on `make sync` only. A first `make deploy` with the flag on and no password starts a relay that exits at boot.
 - **Session expiry under an open form.** A `401` on save sends the operator to the login and the unsaved form is lost. Acceptable with a 24-hour session; revisit if forms grow.
 - **Test payload type.** A test delivery reuses the trades payload with no trades and a marker in `errors`. A dedicated `type: "test"` payload would be cleaner, but it changes the public webhook contract that receivers parse. Not decided.
-- **Login throttle is in memory.** A relay restart clears it. Acceptable for one operator; revisit if the console ever gets more users.
+- **Login throttle is in memory.** A relay restart clears it. Kept in memory by the tenancy design, with two more limits.
 - **httpx logs full request URLs.** The `httpx` logger writes each request's URL at INFO, so a webhook URL that embeds a token reaches the container logs. This predates the console, but the console makes it easier to add such destinations. Not addressed.
+- **How two-factor sign-in is built** (before registration). Required for the admin, offered to users (decided). It protects against a password that leaked without the machine being compromised: `.env` is also on the machine that deploys, and the password is typed into a browser. It does nothing against someone who already has the droplet. Proposed on 2026-12-25, to confirm when it is built: an authenticator app; the second factor is set up in the console at the first sign-in and stored in the database, not in env; a command on the droplet resets it, so access to the droplet remains the way back in. Still open: a user's password reset by email, which must not bypass it.
+- **The console's host name** (before registration). Decided; not designed: the setting, DNS, the Caddy snippet, shared mode, and the move for an existing deployment. Not needed before the registration step: its pull request proposes the design, and the project owner reviews it there.
+- **Backups** (before registration). Not designed; see "Before registration opens". To be put in place at the end, as the last step before registration opens (project owner, 2026-12-25).
+- **Changing an email address** (before registration). Not designed.
+- **Privacy notice and terms** (before registration). Needed before storing other people's trading data. Not written, and what the law requires has not been checked.
+- **Where a new relay starts** (phase 5). A new relay has no watermark or dedup rows, so its first poll sends every trade the broker still reports. The same happens when a relay is deleted and added again.
+- **Two relays on the same broker look the same to a receiver.** The payload's `relay` field is the broker, and its `deliveryId` is derived from the broker and the trade, so the same trade from two relays carries the same `deliveryId` and a receiver that deduplicates on it keeps one. Telling them apart would need a new field in the public contract. Not decided.
+- **One alert when a broker fails for many users.** Today's design emails each user, which can use up the shared limit of 30. A single "IBKR is failing for N users" alert to the admin was suggested, not decided.
+- **Dedup rows are pruned only when the relay starts.** A relay that runs for months keeps them longer than `DEDUP_RETENTION_DAYS`. Make it daily, in a separate change.
 - **Version display.** Stamping the bundle with the commit SHA would let the console show its version and detect a UI and API mismatch. Not decided.
 
 ## Repo checklist
