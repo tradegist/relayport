@@ -10,7 +10,7 @@ from .notifier.models import WebhookPayload as WebhookPayload
 from .notifier.models import WebhookPayloadTrades as WebhookPayloadTrades
 from .shared import Trade
 
-# ── POST /relays/{relay_name}/poll/{poll_idx} ────────────────────────
+# ── POST /relays/{relay_id}/poll/{poll_idx} ────────────────────────
 
 class RunPollResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
