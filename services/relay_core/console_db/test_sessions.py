@@ -95,8 +95,8 @@ class TestSessions(StoreTestCase):
             self.assertIsNotNone(get_session(conn, "live"))
 
 
-class TestSessionsTableFromBeforeUsers(StoreTestCase):
-    """Sessions used to be keyed on a fingerprint of the one shared password."""
+class TestSessionsTableKeyedOnPasswordFingerprint(StoreTestCase):
+    """A sessions table with a ``password_fp`` column: its rows belong to no user."""
 
     def _session_columns(self, conn: sqlite3.Connection) -> set[str]:
         return {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}

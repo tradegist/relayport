@@ -186,8 +186,8 @@ class TestSyncAdminFailsFast(_AdminTestCase):
         self.assertNotIn(str(blocker), str(ctx.exception))
 
 
-class TestStoreFromBeforeUsers(_AdminTestCase):
-    """A console db written by a build that had one shared password."""
+class TestConsoleDbWithoutUsersTable(_AdminTestCase):
+    """A console db with no users table and a sessions table keyed on ``password_fp``."""
 
     def setUp(self) -> None:
         super().setUp()
