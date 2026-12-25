@@ -18,6 +18,7 @@ import asyncio
 import logging
 import sqlite3
 import time
+from collections.abc import Collection
 from typing import get_args
 
 from aiohttp import web
@@ -44,6 +45,7 @@ from relay_core.notifier.records import (
 )
 from relay_core.notifier.relay_scope import apply_notifiers
 from relay_core.notifier.webhook import debug_webhook_url
+from relay_core.relay_id import RelayId
 from shared import RelayName
 
 from ..api import (
@@ -120,6 +122,32 @@ def _summarise_deliveries_sync(
     }
 
 
+def _reject_unknown_relays(
+    relays: list[RelayId] | None,
+    running: Collection[RelayId],
+    *,
+    already_in_scope: Collection[RelayId] = (),
+) -> None:
+    """Refuse a notifier scope that names a relay this instance does not run.
+
+    *already_in_scope* are the ids the stored notifier is scoped to: a relay
+    that is not running at the moment (taken out of ``RELAYS`` for a while)
+    may stay in a scope, but it cannot be added to one.
+
+    Raises:
+        ApiError: 400, with one field error per unknown relay (``relays.0``).
+    """
+    if relays is None:
+        return
+    unknown = {
+        f"relays.{position}": "Unknown relay"
+        for position, relay_id in enumerate(relays)
+        if relay_id not in running and relay_id not in already_in_scope
+    }
+    if unknown:
+        raise ApiError(400, "Invalid request", fields=unknown)
+
+
 def _get_sync(notifier_id: str) -> NotifierRecord | None:
     with connect() as conn:
         row = get_notifier(conn, notifier_id)
@@ -137,18 +165,27 @@ def _create_sync(record: NotifierRecord) -> list[NotifierRecord]:
 
 
 def _update_sync(
-    notifier_id: str, patch: NotifierPatch,
+    notifier_id: str, patch: NotifierPatch, running: frozenset[RelayId],
 ) -> tuple[NotifierRecord, list[NotifierRecord]] | None:
     """Apply *patch* and return the updated record plus every stored notifier.
 
     Read-modify-write on one connection; callers hold the mutation lock, so
     no other writer interleaves. Returns None when the notifier is gone.
+    *running* are the ids of the relays this instance runs.
+
+    Raises:
+        ApiError: When the patch scopes the notifier to an unknown relay.
     """
     with connect() as conn:
         row = get_notifier(conn, notifier_id)
         if row is None:
             return None
-        updated = apply_patch(record_from_row(row), patch, now=now_iso())
+        stored = record_from_row(row)
+        if "relays" in patch.model_fields_set:
+            _reject_unknown_relays(
+                patch.relays, running, already_in_scope=stored.relays or (),
+            )
+        updated = apply_patch(stored, patch, now=now_iso())
         build_notifier(updated)
         if not update_notifier(conn, row_from_record(updated)):
             return None
@@ -182,6 +219,7 @@ async def handle_create_notifier(request: web.Request) -> web.StreamResponse:
     """POST /notifiers — store a notifier and start delivering to it."""
     state = request.app[CONSOLE_STATE_KEY]
     payload = _parse_create(await read_json(request))
+    _reject_unknown_relays(payload.relays, state.relays.keys())
     record = record_from_create(
         payload, notifier_id=new_notifier_id(), now=now_iso(),
     )
@@ -208,7 +246,9 @@ async def handle_update_notifier(request: web.Request) -> web.StreamResponse:
     notifier_id = request.match_info["notifier_id"]
     patch = _parse_patch(await read_json(request))
     async with state.mutation_lock:
-        result = await asyncio.to_thread(_update_sync, notifier_id, patch)
+        result = await asyncio.to_thread(
+            _update_sync, notifier_id, patch, frozenset(state.relays),
+        )
         if result is None:
             raise ApiError(404, "Notifier not found")
         updated, records = result
@@ -231,16 +271,19 @@ async def handle_delete_notifier(request: web.Request) -> web.StreamResponse:
     return web.Response(status=204)
 
 
-def _test_relay(state: ConsoleState, record: NotifierRecord) -> RelayName:
-    """Pick the relay name a test payload is sent as.
+def _find_test_payload_broker(state: ConsoleState, record: NotifierRecord) -> RelayName:
+    """Pick the broker a test payload is sent as (its ``relay`` field).
 
-    The payload contract requires one. Prefer a relay the notifier is scoped
-    to, then any configured relay, then the first known adapter.
+    The payload contract requires one. Prefer the broker of a running relay
+    the notifier is scoped to, then of any running relay, then the first
+    known adapter.
     """
-    if record.relays:
-        return record.relays[0]
+    for relay_id in record.relays or ():
+        scoped = state.relays.get(relay_id)
+        if scoped is not None:
+            return scoped.broker
     for relay in state.relays.values():
-        return relay.name
+        return relay.broker
     fallback: RelayName = get_args(RelayName)[0]
     return fallback
 
@@ -250,9 +293,10 @@ async def handle_test_unsaved(request: web.Request) -> web.StreamResponse:
     """POST /notifiers/test — test the submitted values without saving them."""
     state = request.app[CONSOLE_STATE_KEY]
     payload = _parse_create(await read_json(request))
+    _reject_unknown_relays(payload.relays, state.relays.keys())
     record = record_from_create(payload, notifier_id="unsaved", now=now_iso())
     result: NotifierTestResult = await asyncio.to_thread(
-        send_test, record, _test_relay(state, record),
+        send_test, record, _find_test_payload_broker(state, record),
     )
     return json_response(result)
 
@@ -270,9 +314,13 @@ async def handle_test_saved(request: web.Request) -> web.StreamResponse:
     if record is None:
         raise ApiError(404, "Notifier not found")
     if patch is not None:
+        if "relays" in patch.model_fields_set:
+            _reject_unknown_relays(
+                patch.relays, state.relays.keys(), already_in_scope=record.relays or (),
+            )
         record = apply_patch(record, patch, now=record.updated_at)
     result: NotifierTestResult = await asyncio.to_thread(
-        send_test, record, _test_relay(state, record),
+        send_test, record, _find_test_payload_broker(state, record),
     )
     return json_response(result)
 

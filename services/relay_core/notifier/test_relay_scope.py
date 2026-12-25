@@ -18,7 +18,11 @@ from relay_core.notifier.relay_scope import (
 )
 from relay_core.notifier.webhook import WebhookNotifier
 from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.relay_id import RelayId
 from shared import RelayName
+
+_IBKR = RelayId("ibkr")
+_KRAKEN = RelayId("kraken")
 
 _NOW = "2026-01-01T00:00:00Z"
 
@@ -55,18 +59,18 @@ def _webhook(notifier: object) -> WebhookNotifier:
 class TestNotifiersForRelay(unittest.TestCase):
     def test_all_relays_scope_applies_everywhere(self) -> None:
         with _env({}):
-            self.assertEqual(len(notifiers_for_relay([_record()], "ibkr")), 1)
-            self.assertEqual(len(notifiers_for_relay([_record()], "kraken")), 1)
+            self.assertEqual(len(notifiers_for_relay([_record()], _IBKR)), 1)
+            self.assertEqual(len(notifiers_for_relay([_record()], _KRAKEN)), 1)
 
     def test_scoped_notifier_applies_only_to_its_relays(self) -> None:
         records = [_record(relays=["kraken"])]
         with _env({}):
-            self.assertEqual(notifiers_for_relay(records, "ibkr"), [])
-            self.assertEqual(len(notifiers_for_relay(records, "kraken")), 1)
+            self.assertEqual(notifiers_for_relay(records, _IBKR), [])
+            self.assertEqual(len(notifiers_for_relay(records, _KRAKEN)), 1)
 
     def test_disabled_notifier_is_skipped(self) -> None:
         with _env({}):
-            self.assertEqual(notifiers_for_relay([_record(enabled=False)], "ibkr"), [])
+            self.assertEqual(notifiers_for_relay([_record(enabled=False)], _IBKR), [])
 
     def test_order_follows_the_records(self) -> None:
         records = [
@@ -74,7 +78,7 @@ class TestNotifiersForRelay(unittest.TestCase):
             _record(id="b", settings=WebhookSettings(url="https://example.com/b")),
         ]
         with _env({}):
-            built = notifiers_for_relay(records, "ibkr")
+            built = notifiers_for_relay(records, _IBKR)
         self.assertEqual([n.instance_label for n in built], ["a", "b"])
 
 
@@ -86,17 +90,19 @@ class TestPausedNotifiersForRelay(unittest.TestCase):
             _record(id="off-kraken", enabled=False, relays=["kraken"]),
         ]
         self.assertEqual(
-            paused_notifiers_for_relay(records, "ibkr"),
+            paused_notifiers_for_relay(records, _IBKR),
             [PausedNotifier(id="off-all", name="Sheet")],
         )
         self.assertEqual(
-            [p.id for p in paused_notifiers_for_relay(records, "kraken")],
+            [p.id for p in paused_notifiers_for_relay(records, _KRAKEN)],
             ["off-all", "off-kraken"],
         )
 
 
 def _relay(name: str) -> BrokerRelay:
-    return BrokerRelay(name=cast(RelayName, name), notifiers=[])
+    return BrokerRelay(
+        id=RelayId(name), broker=cast(RelayName, name), name=name,
+        notifiers=[])
 
 
 class TestApplyNotifiers(unittest.TestCase):

@@ -14,6 +14,7 @@ from relay_core import (
     FetchConfigError,
     FetchError,
     OnMessageResult,
+    RelayId,
     get_debounce_ms,
     get_poll_interval,
     is_listener_enabled,
@@ -36,6 +37,8 @@ from shared import BuySell
 
 from .kraken_types import KrakenRestTrade
 from .rest_client import KrakenAPIError
+
+_KRAKEN = RelayId("kraken")
 
 # ── Env var setup ─────────────────────────────────────────────────────────────
 
@@ -536,17 +539,17 @@ class TestBuildRelay(unittest.TestCase):
     """Test that build_relay wires everything together."""
 
     def test_relay_name_is_kraken(self) -> None:
-        relay = build_relay(notifiers=[])
+        relay = build_relay(_KRAKEN, notifiers=[])
         self.assertEqual(relay.name, "kraken")
 
     def test_has_poller_and_listener(self) -> None:
-        relay = build_relay(notifiers=[])
+        relay = build_relay(_KRAKEN, notifiers=[])
         self.assertGreaterEqual(len(relay.poller_configs), 1)
         self.assertIsNotNone(relay.listener_config)
 
     def test_listener_none_when_disabled(self) -> None:
         with patch.dict(os.environ, {"KRAKEN_LISTENER_ENABLED": "false"}):
-            relay = build_relay(notifiers=[])
+            relay = build_relay(_KRAKEN, notifiers=[])
         self.assertIsNone(relay.listener_config)
 
     def test_no_poller_no_listener_raises(self) -> None:
@@ -555,7 +558,7 @@ class TestBuildRelay(unittest.TestCase):
             "KRAKEN_LISTENER_ENABLED": "false",
         }
         with patch.dict(os.environ, env), self.assertRaises(SystemExit) as cm:
-            build_relay(notifiers=[])
+            build_relay(_KRAKEN, notifiers=[])
         self.assertIn("neither poller nor listener", str(cm.exception))
 
     def test_listener_only_mode(self) -> None:
@@ -564,13 +567,13 @@ class TestBuildRelay(unittest.TestCase):
             "KRAKEN_LISTENER_ENABLED": "true",
         }
         with patch.dict(os.environ, env):
-            relay = build_relay(notifiers=[])
+            relay = build_relay(_KRAKEN, notifiers=[])
         self.assertEqual(relay.poller_configs, [])
         self.assertIsNotNone(relay.listener_config)
 
     def test_poller_only_mode(self) -> None:
         with patch.dict(os.environ, {"KRAKEN_LISTENER_ENABLED": "false"}):
-            relay = build_relay(notifiers=[])
+            relay = build_relay(_KRAKEN, notifiers=[])
         self.assertEqual(len(relay.poller_configs), 1)
         self.assertIsNone(relay.listener_config)
 

@@ -24,6 +24,7 @@ from relay_core import (
     ListenerConfig,
     OnMessageResult,
     PollerConfig,
+    RelayId,
     get_debounce_ms,
     get_max_fill_age_s,
     get_poll_interval,
@@ -418,8 +419,12 @@ def _build_listener_config(client: KrakenClient | None = None) -> ListenerConfig
 # ── Public API ───────────────────────────────────────────────────
 
 
-def build_relay(notifiers: list[BaseNotifier]) -> BrokerRelay:
-    """Build a fully configured Kraken relay instance."""
+def build_relay(relay_id: RelayId, notifiers: list[BaseNotifier]) -> BrokerRelay:
+    """Build a fully configured Kraken relay instance.
+
+    *relay_id* is given by the registry: anything this relay persists must
+    be keyed on it, never on the broker name.
+    """
     # Single shared client so poller and listener serialise their
     # nonces against the same lock (Kraken rejects out-of-order
     # nonces on a per-API-key basis).
@@ -442,7 +447,9 @@ def build_relay(notifiers: list[BaseNotifier]) -> BrokerRelay:
         log.info("Kraken: poller-only mode (listener disabled)")
 
     return BrokerRelay(
-        name="kraken",
+        id=relay_id,
+        broker="kraken",
+        name=relay_id,
         notifiers=notifiers,
         poller_configs=poller_configs,
         listener_config=listener_config,

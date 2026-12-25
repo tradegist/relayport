@@ -2,7 +2,7 @@ import { useState } from "react";
 
 import { errorMessage } from "../api/client";
 import { useDeleteNotifier, useUpdateNotifier } from "../api/queries/notifiers";
-import type { Notifier, RelayName } from "../api/types";
+import type { Notifier, RelaySummary } from "../api/types";
 import { DeleteNotifierModal, PauseNotifierModal } from "./ConfirmModals";
 import { relaysLeftWithoutNotifier } from "./relaysWithoutNotifier";
 
@@ -12,7 +12,7 @@ type ActionToConfirm = { notifier: Notifier; action: "pause" | "delete" };
 interface Options {
   notifiers: readonly Notifier[];
   /** Relays the instance runs; null while that is not known. */
-  relays: readonly RelayName[] | null;
+  relays: readonly RelaySummary[] | null;
   /** Called after a notifier is deleted (e.g. to close its drawer). */
   onDeleted?: () => void;
   /**

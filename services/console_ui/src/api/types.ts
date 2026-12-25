@@ -13,6 +13,10 @@ export type SecretStatus = ConsoleApi.SecretStatus;
 export type SessionResponse = ConsoleApi.SessionResponse;
 export type LoginRequest = ConsoleApi.LoginRequest;
 export type RelayListResponse = ConsoleApi.RelayListResponse;
+export type RelaySummary = ConsoleApi.RelaySummary;
+/** What identifies a relay, and what a notifier's `relays` lists. Never a label: show `relayLabel()`. */
+export type RelayId = RelaySummary["id"];
 // Cross-relay primitives are exported once, by the shared namespace.
+// A broker: several relays can connect to the same one.
 export type RelayName = BrokerRelay.RelayName;
 export type ConsoleErrorResponse = ConsoleApi.ConsoleErrorResponse;

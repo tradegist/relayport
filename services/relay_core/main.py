@@ -70,13 +70,13 @@ async def _poll_loop(
     """
     config = relay.poller_configs[poller_index]
     poll_lock = relay.poll_locks[poller_index]
-    relay_log = logging.getLogger(f"poller.{relay.name}")
+    relay_log = logging.getLogger(f"poller.{relay.id}")
     if poller_index > 0:
-        relay_log = logging.getLogger(f"poller.{relay.name}.{poller_index}")
+        relay_log = logging.getLogger(f"poller.{relay.id}.{poller_index}")
     component = "poller"
     if len(relay.poller_configs) > 1:
         component = f"poller {poller_index + 1}"
-    outage = OutageTracker(relay.name, component, relay.outage_alert_after_s)
+    outage = OutageTracker(relay.id, component, relay.outage_alert_after_s)
 
     while True:
         alert: OutageAlert | None
@@ -85,7 +85,7 @@ async def _poll_loop(
             async with poll_lock:
                 await asyncio.to_thread(
                     poll_once,
-                    relay_name=relay.name,
+                    relay_id=relay.id,
                     poller_index=poller_index,
                 )
         except FetchError as exc:
@@ -130,11 +130,11 @@ async def _run_listener(relay: BrokerRelay) -> None:
     if relay.listener_config is None:
         return
     try:
-        await start_listener(relay_name=relay.name)
+        await start_listener(relay_id=relay.id)
     except asyncio.CancelledError:
         raise
     except Exception:
-        log.exception("[%s] Listener crashed — pollers continue", relay.name)
+        log.exception("[%s] Listener crashed — pollers continue", relay.id)
 
 
 async def amain() -> None:
@@ -193,7 +193,7 @@ async def amain() -> None:
             )
             log.info(
                 "[%s] Poller %d started (interval=%ds)",
-                relay.name, idx, relay.poller_configs[idx].interval,
+                relay.id, idx, relay.poller_configs[idx].interval,
             )
 
         if relay.listener_config is not None:
@@ -202,7 +202,7 @@ async def amain() -> None:
             )
             log.info(
                 "[%s] Listener started (debounce=%dms)",
-                relay.name, relay.listener_config.debounce_ms,
+                relay.id, relay.listener_config.debounce_ms,
             )
 
     # Keep the main coroutine alive

@@ -24,6 +24,7 @@ from relay_core import (
     ListenerConfig,
     OnMessageResult,
     PollerConfig,
+    RelayId,
     StartupContext,
     get_debounce_ms,
     get_max_fill_age_s,
@@ -613,7 +614,7 @@ def _resume_query(cursor: BridgeCursor) -> str:
     return urlencode(params)
 
 
-def _persist_bridge_cursor(db_path: str, cursor: BridgeCursor) -> None:
+def _persist_bridge_cursor(relay_id: RelayId, db_path: str, cursor: BridgeCursor) -> None:
     """Write the bridge cursor using a fresh thread-local connection.
 
     Called exclusively inside ``asyncio.to_thread`` so each invocation owns
@@ -625,19 +626,27 @@ def _persist_bridge_cursor(db_path: str, cursor: BridgeCursor) -> None:
     try:
         conn = sqlite3.connect(db_path)
         try:
-            set_bridge_cursor(conn, "ibkr", seq, bridge_id)
+            set_bridge_cursor(conn, relay_id, seq, bridge_id)
         finally:
             conn.close()
     except (OSError, sqlite3.Error) as exc:
-        log.warning("[ibkr] Failed to persist bridge seq=%d: %s — tracking in-memory only", seq, exc)
+        log.warning(
+            "[%s] Failed to persist bridge seq=%d: %s — tracking in-memory only",
+            relay_id, seq, exc,
+        )
 
 
 def _build_connect(
     ws_url: str,
     api_token: str,
+    *,
+    relay_id: RelayId,
     meta_db_path: str | None = None,
 ) -> Callable[[aiohttp.ClientSession], Awaitable[aiohttp.ClientWebSocketResponse]]:
     """Build a connect callback that opens an authenticated WS connection.
+
+    *relay_id* is what the persisted cursor is keyed on: two relays on this
+    broker each resume from their own position.
 
     Tracks the bridge cursor (``last_seq`` + ``bridgeId``) across reconnects
     AND across process restarts. On startup the persisted cursor is read
@@ -652,15 +661,17 @@ def _build_connect(
             conn = sqlite3.connect(meta_db_path)
             try:
                 cursor = (
-                    get_last_bridge_seq(conn, "ibkr"),
-                    get_last_bridge_id(conn, "ibkr"),
+                    get_last_bridge_seq(conn, relay_id),
+                    get_last_bridge_id(conn, relay_id),
                 )
             finally:
                 conn.close()
         except (OSError, sqlite3.Error) as exc:
-            log.warning("[ibkr] Could not read persisted bridge seq — starting from 0: %s", exc)
+            log.warning(
+                "[%s] Could not read persisted bridge seq — starting from 0: %s", relay_id, exc,
+            )
     if cursor[0] > 0:
-        log.info("[ibkr] Resuming bridge WS from persisted last_seq=%d", cursor[0])
+        log.info("[%s] Resuming bridge WS from persisted last_seq=%d", relay_id, cursor[0])
     state = {"cursor": cursor}
 
     async def connect(
@@ -700,7 +711,7 @@ def _build_connect(
                         # opens its own connection so no connection is shared
                         # across threads.
                         await asyncio.to_thread(
-                            _persist_bridge_cursor, meta_db_path, advanced,
+                            _persist_bridge_cursor, relay_id, meta_db_path, advanced,
                         )
             return msg
 
@@ -754,7 +765,7 @@ def _build_health_check(
     return health_check
 
 
-def _build_listener_config(tz: ZoneInfo) -> ListenerConfig | None:
+def _build_listener_config(relay_id: RelayId, tz: ZoneInfo) -> ListenerConfig | None:
     """Build ListenerConfig if listener is enabled, else return None."""
     if not is_listener_enabled("ibkr"):
         return None
@@ -776,7 +787,8 @@ def _build_listener_config(tz: ZoneInfo) -> ListenerConfig | None:
 
     return ListenerConfig(
         connect=_build_connect(
-            _get_bridge_ws_url(), _get_bridge_api_token(), meta_db_path=_meta_db_path,
+            _get_bridge_ws_url(), _get_bridge_api_token(),
+            relay_id=relay_id, meta_db_path=_meta_db_path,
         ),
         on_message=_on_message_factory(exec_events_enabled, tz),
         event_filter=_event_filter,
@@ -815,8 +827,12 @@ def _dedup_aliases(exec_id: str) -> list[str]:
 
 # ── Public API ───────────────────────────────────────────────────────
 
-def build_relay(notifiers: list[BaseNotifier]) -> BrokerRelay:
-    """Build a fully configured IBKR relay instance."""
+def build_relay(relay_id: RelayId, notifiers: list[BaseNotifier]) -> BrokerRelay:
+    """Build a fully configured IBKR relay instance.
+
+    *relay_id* is given by the registry. Everything this relay persists is
+    keyed on it (here: the bridge cursor), never on the broker name.
+    """
     # Validate IBKR_ACCOUNT_TIMEZONE fail-fast at boot — a malformed value,
     # or a missing one with Flex polling configured, exits immediately
     # rather than silently defaulting or failing per-fill.
@@ -827,7 +843,7 @@ def build_relay(notifiers: list[BaseNotifier]) -> BrokerRelay:
     # Bridge times carry their own UTC offset; the zone only applies to
     # the bridge's legacy naive format, which falls back to UTC when no
     # zone is set (listener-only deployments need not set one).
-    listener_config = _build_listener_config(tz or ZoneInfo("UTC"))
+    listener_config = _build_listener_config(relay_id, tz or ZoneInfo("UTC"))
 
     if not poller_configs and listener_config is None:
         raise SystemExit(
@@ -842,7 +858,9 @@ def build_relay(notifiers: list[BaseNotifier]) -> BrokerRelay:
         log.info("IBKR: poller-only mode (listener disabled)")
 
     return BrokerRelay(
-        name="ibkr",
+        id=relay_id,
+        broker="ibkr",
+        name=relay_id,
         notifiers=notifiers,
         poller_configs=poller_configs,
         listener_config=listener_config,

@@ -31,10 +31,10 @@ export function NotifierDrawer() {
   };
 
   const list = notifiers.data?.notifiers ?? [];
-  const relayNames = relays.data?.relays.map((relay) => relay.name) ?? null;
+  const runningRelays = relays.data?.relays ?? null;
   const actions = useNotifierActions({
     notifiers: list,
-    relays: relayNames,
+    relays: runningRelays,
     onDeleted: close,
     // "Pause instead" in the delete confirmation: the form still holds the
     // notifier as enabled, so staying open would offer to switch it back on.
@@ -75,7 +75,7 @@ export function NotifierDrawer() {
         key={notifier?.id ?? "new"}
         notifier={notifier}
         allNotifiers={list}
-        relays={relayNames}
+        relays={runningRelays}
         debugOverrideActive={notifiers.data.debugOverrideActive}
         onSaved={close}
         onCancel={requestClose}

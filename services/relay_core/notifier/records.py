@@ -18,10 +18,10 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from relay_core.console_db.notifiers import NotifierRow, StoreCorruptError
-from shared import RelayName
+from relay_core.relay_id import RelayId
 
 from .base import BaseNotifier
 from .webhook import WebhookConfig, WebhookNotifier
@@ -29,7 +29,6 @@ from .webhook_settings import WebhookSecrets, WebhookSettings
 
 _WEBHOOK_TYPE = "webhook"
 
-_RELAYS_ADAPTER: TypeAdapter[list[RelayName] | None] = TypeAdapter(list[RelayName] | None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +39,7 @@ class WebhookRecord:
     name: str
     enabled: bool
     # None = every relay.
-    relays: list[RelayName] | None
+    relays: list[RelayId] | None
     settings: WebhookSettings
     secrets: WebhookSecrets
     created_at: str
@@ -74,7 +73,10 @@ def record_from_row(row: NotifierRow) -> NotifierRecord:
             id=row.id,
             name=row.name,
             enabled=row.enabled,
-            relays=_RELAYS_ADAPTER.validate_python(row.relays),
+            # Relay ids, as stored. They are not checked against the relays
+            # that run today: a relay taken out of RELAYS for a while stays
+            # in the scope of its notifiers.
+            relays=None if row.relays is None else [RelayId(r) for r in row.relays],
             settings=WebhookSettings.model_validate_json(row.settings_json),
             secrets=WebhookSecrets.model_validate_json(row.secrets_json),
             created_at=row.created_at,

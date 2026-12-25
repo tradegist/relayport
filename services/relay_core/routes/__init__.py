@@ -2,8 +2,8 @@
 
 Routes:
     GET  /health                                — unauthenticated status check
-    POST /relays/{relay_name}/poll/{poll_idx}   — authenticated on-demand poll
-    POST /relays/{relay_name}/fake-fill         — development only, registered
+    POST /relays/{relay_id}/poll/{poll_idx}   — authenticated on-demand poll
+    POST /relays/{relay_id}/fake-fill         — development only, registered
                                                   while DEBUG_WEBHOOK_PATH is set
                                                   (see ``fake_fill.py``)
 
@@ -23,13 +23,14 @@ from ..console.auth.middleware import console_auth_middleware
 from ..console.settings import is_web_console_enabled
 from ..notifier.webhook import debug_webhook_url
 from ..poller_engine import FetchError, poll_once
+from ..relay_id import RelayId
 from ..relay_models import HealthResponse, RunPollResponse
 from .fake_fill import setup_fake_fill
 from .middlewares import AUTH_PREFIX, auth_middleware
 
 log = logging.getLogger("routes")
 
-_RELAYS_KEY: web.AppKey[dict[str, BrokerRelay]] = web.AppKey("relays")
+_RELAYS_KEY: web.AppKey[dict[RelayId, BrokerRelay]] = web.AppKey("relays")
 
 
 async def handle_health(request: web.Request) -> web.Response:
@@ -39,20 +40,20 @@ async def handle_health(request: web.Request) -> web.Response:
 
 
 async def handle_poll(request: web.Request) -> web.Response:
-    """POST /relays/{relay_name}/poll/{poll_idx} — trigger an on-demand poll."""
-    relay_name = request.match_info["relay_name"]
+    """POST /relays/{relay_id}/poll/{poll_idx} — trigger an on-demand poll."""
+    relay_id = RelayId(request.match_info["relay_id"])
     poll_idx_raw = request.match_info["poll_idx"]
-    relays: dict[str, BrokerRelay] = request.app[_RELAYS_KEY]
+    relays: dict[RelayId, BrokerRelay] = request.app[_RELAYS_KEY]
 
-    relay = relays.get(relay_name)
+    relay = relays.get(relay_id)
     if relay is None:
         return web.json_response(
-            {"error": f"Unknown relay: {relay_name!r}"}, status=404,
+            {"error": f"Unknown relay: {relay_id!r}"}, status=404,
         )
 
     if not relay.poller_configs:
         return web.json_response(
-            {"error": f"Relay {relay_name!r} has no pollers"}, status=400,
+            {"error": f"Relay {relay_id!r} has no pollers"}, status=400,
         )
 
     try:
@@ -72,7 +73,7 @@ async def handle_poll(request: web.Request) -> web.Response:
         n = len(relay.poller_configs)
         return web.json_response(
             {"error": f"Poller {poll_idx_raw} not configured "
-             f"(relay {relay_name!r} has {n}, use 1-{n})"}, status=404,
+             f"(relay {relay_id!r} has {n}, use 1-{n})"}, status=404,
         )
 
     # Parse optional replay count from body
@@ -113,7 +114,7 @@ async def handle_poll(request: web.Request) -> web.Response:
     try:
         trades = await asyncio.to_thread(
             poll_once,
-            relay_name=relay.name,
+            relay_id=relay.id,
             poller_index=poll_idx,
             replay=replay,
         )
@@ -124,10 +125,10 @@ async def handle_poll(request: web.Request) -> web.Response:
         # Broker-side failure, not ours: the message is the adapter's
         # credential-free description (e.g. an expired Flex token).
         log.error("On-demand poll fetch failed for relay %s poller %s: %s",
-                  relay_name, poll_idx_raw, exc)
+                  relay_id, poll_idx_raw, exc)
         return web.json_response({"error": f"Broker fetch failed: {exc}"}, status=502)
     except Exception:
-        log.exception("On-demand poll failed for relay %s poller %s", relay_name, poll_idx_raw)
+        log.exception("On-demand poll failed for relay %s poller %s", relay_id, poll_idx_raw)
         return web.json_response({"error": "Internal server error"}, status=500)
     finally:
         if poll_lock is not None:
@@ -160,12 +161,12 @@ def create_app(relays: list[BrokerRelay]) -> web.Application:
         middlewares.append(console_auth_middleware)
     app = web.Application(middlewares=middlewares)
 
-    # Index relays by name for O(1) lookup in handlers.
-    relay_map: dict[str, BrokerRelay] = {r.name: r for r in relays}
+    # Index relays by id for O(1) lookup in handlers.
+    relay_map: dict[RelayId, BrokerRelay] = {r.id: r for r in relays}
     app[_RELAYS_KEY] = relay_map
 
     app.router.add_get("/health", handle_health)
-    app.router.add_post(f"{AUTH_PREFIX}/{{relay_name}}/poll/{{poll_idx}}", handle_poll)
+    app.router.add_post(f"{AUTH_PREFIX}/{{relay_id}}/poll/{{poll_idx}}", handle_poll)
 
     if console_enabled:
         setup_console(app, relay_map)

@@ -1,20 +1,20 @@
 """Application context — singleton relay map.
 
 Initialised once at startup by ``amain()``, then available to any module
-via ``get_relay(name)`` or ``get_relays()`` without parameter threading.
+via ``get_relay(relay_id)`` or ``get_relays()`` without parameter threading.
 
     from relay_core.context import get_relay
-    relay = get_relay("ibkr")
+    relay = get_relay(relay_id)
 """
 
 from typing import TYPE_CHECKING
 
-from shared import RelayName
+from .relay_id import RelayId
 
 if TYPE_CHECKING:
     from relay_core import BrokerRelay
 
-_relay_map: dict[str, "BrokerRelay"] | None = None
+_relay_map: dict[RelayId, "BrokerRelay"] | None = None
 
 
 def init_relays(relays: list["BrokerRelay"]) -> None:
@@ -22,10 +22,10 @@ def init_relays(relays: list["BrokerRelay"]) -> None:
     global _relay_map
     if _relay_map is not None:
         raise RuntimeError("Relay context already initialised")
-    _relay_map = {r.name: r for r in relays}
+    _relay_map = {r.id: r for r in relays}
 
 
-def get_relays() -> dict[str, "BrokerRelay"]:
+def get_relays() -> dict[RelayId, "BrokerRelay"]:
     """Return the full relay map. Raises if called before init."""
     if _relay_map is None:
         raise RuntimeError(
@@ -34,13 +34,13 @@ def get_relays() -> dict[str, "BrokerRelay"]:
     return _relay_map
 
 
-def get_relay(name: RelayName) -> "BrokerRelay":
-    """Look up a single relay by name. Raises on unknown name."""
+def get_relay(relay_id: RelayId) -> "BrokerRelay":
+    """Look up a single relay by id. Raises on unknown id."""
     relays = get_relays()
     try:
-        return relays[name]
+        return relays[relay_id]
     except KeyError:
-        raise KeyError(f"Unknown relay {name!r}") from None
+        raise KeyError(f"Unknown relay {relay_id!r}") from None
 
 
 def _reset() -> None:

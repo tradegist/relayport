@@ -7,57 +7,88 @@ import {
   relaysLeftWithoutNotifier,
 } from "./relaysWithoutNotifier";
 import type { SomeRelaysWithoutNotifier } from "./relaysWithoutNotifier";
-import { destinationHost, scopeLabel, UNREADABLE_HOST } from "./format";
+import {
+  destinationHost,
+  listInSentence,
+  relayLabel,
+  relayLabelOfId,
+  scopeLabel,
+  UNREADABLE_HOST,
+} from "./format";
+import type { RelaySummary } from "../api/types";
+import { envRelay } from "../test/fakeApi";
+
+const ibkr = envRelay("ibkr");
+const kraken = envRelay("kraken");
+// A relay with an id and a name of its own, on a broker another relay uses too.
+const secondIbkr: RelaySummary = { id: "3f9c2a7d", broker: "ibkr", name: "Second account" };
 
 const all = { enabled: true, relays: null };
-const ibkrOnly = { enabled: true, relays: ["ibkr" as const] };
+const ibkrOnly = { enabled: true, relays: ["ibkr"] };
 const paused = { enabled: false, relays: null };
 
 describe("findRelaysWithoutNotifier", () => {
   it("is none when a notifier for all relays is enabled", () => {
-    expect(findRelaysWithoutNotifier(["ibkr", "kraken"], [all])).toEqual({ kind: "none" });
+    expect(findRelaysWithoutNotifier([ibkr, kraken], [all])).toEqual({ kind: "none" });
   });
 
   it("is everything when no notifier is enabled", () => {
-    expect(findRelaysWithoutNotifier(["ibkr"], [])).toEqual({ kind: "all" });
-    expect(findRelaysWithoutNotifier(["ibkr"], [paused])).toEqual({ kind: "all" });
+    expect(findRelaysWithoutNotifier([ibkr], [])).toEqual({ kind: "all" });
+    expect(findRelaysWithoutNotifier([ibkr], [paused])).toEqual({ kind: "all" });
   });
 
   it("names the relays no enabled notifier covers", () => {
-    expect(findRelaysWithoutNotifier(["ibkr", "kraken"], [ibkrOnly, paused])).toEqual({
+    expect(findRelaysWithoutNotifier([ibkr, kraken], [ibkrOnly, paused])).toEqual({
       kind: "relays",
-      relays: ["kraken"],
+      relays: [kraken],
     });
+  });
+});
+
+describe("two relays on the same broker", () => {
+  it("are told apart by id, not by broker", () => {
+    // Scoped to the env relay "ibkr" only: the second IBKR relay is not covered.
+    expect(findRelaysWithoutNotifier([ibkr, secondIbkr], [ibkrOnly])).toEqual({
+      kind: "relays",
+      relays: [secondIbkr],
+    });
+    expect(
+      findRelaysWithoutNotifier([ibkr, secondIbkr], [{ enabled: true, relays: ["3f9c2a7d"] }]),
+    ).toEqual({ kind: "relays", relays: [ibkr] });
+  });
+
+  it("are named by their own labels in the warning", () => {
+    expect(
+      summariseRelaysWithoutNotifier({ kind: "relays", relays: [ibkr, secondIbkr] }, "now"),
+    ).toBe("Trades from IBKR and Second account are not being sent");
   });
 });
 
 describe("relaysLeftWithoutNotifier", () => {
   it("reports the relays a change newly leaves without a notifier", () => {
-    expect(relaysLeftWithoutNotifier(["ibkr", "kraken"], [all], [ibkrOnly])).toEqual({
+    expect(relaysLeftWithoutNotifier([ibkr, kraken], [all], [ibkrOnly])).toEqual({
       kind: "relays",
-      relays: ["kraken"],
+      relays: [kraken],
     });
   });
 
   it("reports removing the last enabled notifier", () => {
-    expect(relaysLeftWithoutNotifier(["ibkr"], [all], [])).toEqual({ kind: "all" });
+    expect(relaysLeftWithoutNotifier([ibkr], [all], [])).toEqual({ kind: "all" });
   });
 
   it("does not blame a change for a relay that already had no notifier", () => {
-    expect(
-      relaysLeftWithoutNotifier(["ibkr", "kraken"], [ibkrOnly], [ibkrOnly, paused]),
-    ).toBeNull();
-    expect(relaysLeftWithoutNotifier(["ibkr"], [paused], [])).toBeNull();
+    expect(relaysLeftWithoutNotifier([ibkr, kraken], [ibkrOnly], [ibkrOnly, paused])).toBeNull();
+    expect(relaysLeftWithoutNotifier([ibkr], [paused], [])).toBeNull();
   });
 
   it("is null when the change leaves every relay covered", () => {
-    expect(relaysLeftWithoutNotifier(["ibkr"], [all, ibkrOnly], [ibkrOnly])).toBeNull();
+    expect(relaysLeftWithoutNotifier([ibkr], [all, ibkrOnly], [ibkrOnly])).toBeNull();
   });
 });
 
 describe("describeRelaysWithoutNotifier", () => {
-  const both: SomeRelaysWithoutNotifier = { kind: "relays", relays: ["ibkr", "kraken"] };
-  const one: SomeRelaysWithoutNotifier = { kind: "relays", relays: ["kraken"] };
+  const both: SomeRelaysWithoutNotifier = { kind: "relays", relays: [ibkr, kraken] };
+  const one: SomeRelaysWithoutNotifier = { kind: "relays", relays: [kraken] };
 
   it("says that trades are marked processed and not sent later", () => {
     expect(describeRelaysWithoutNotifier({ kind: "all" }, "now")).toContain(
@@ -89,7 +120,7 @@ describe("describeRelaysWithoutNotifier", () => {
 
 describe("summariseRelaysWithoutNotifier", () => {
   const all: SomeRelaysWithoutNotifier = { kind: "all" };
-  const one: SomeRelaysWithoutNotifier = { kind: "relays", relays: ["kraken"] };
+  const one: SomeRelaysWithoutNotifier = { kind: "relays", relays: [kraken] };
 
   it("says which trades are not sent now", () => {
     expect(summariseRelaysWithoutNotifier(all, "now")).toBe("No trades are being sent");
@@ -165,7 +196,26 @@ describe("format", () => {
   });
 
   it("labels a scope", () => {
-    expect(scopeLabel(null)).toBe("All relays");
-    expect(scopeLabel(["ibkr", "kraken"])).toBe("IBKR, Kraken");
+    expect(scopeLabel(null, [ibkr, kraken])).toBe("All relays");
+    expect(scopeLabel(["ibkr", "kraken"], [ibkr, kraken])).toBe("IBKR, Kraken");
+    expect(scopeLabel(["3f9c2a7d", "ibkr"], [ibkr, secondIbkr])).toBe("Second account, IBKR");
+  });
+
+  it("calls a relay by its name, or by its broker when it has no name of its own", () => {
+    // Defined in env: the name is the id.
+    expect(relayLabel(ibkr)).toBe("IBKR");
+    expect(relayLabel(secondIbkr)).toBe("Second account");
+  });
+
+  it("labels a relay that no longer runs by its id, or its broker for an env relay", () => {
+    expect(relayLabelOfId("kraken", [ibkr])).toBe("Kraken");
+    expect(relayLabelOfId("3f9c2a7d", [ibkr])).toBe("3f9c2a7d");
+  });
+
+  it("joins labels as they read in a sentence", () => {
+    expect(listInSentence([])).toBe("");
+    expect(listInSentence(["IBKR"])).toBe("IBKR");
+    expect(listInSentence(["IBKR", "Kraken"])).toBe("IBKR and Kraken");
+    expect(listInSentence(["A", "B", "C"])).toBe("A, B and C");
   });
 });

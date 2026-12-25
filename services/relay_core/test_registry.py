@@ -169,6 +169,12 @@ class TestLoadRelays(unittest.TestCase):
         self.assertIsNotNone(relays[0].listener_config)
 
     @patch("relay_core.registry.load_notifiers", return_value=[])
+    def test_env_relay_has_its_env_name_as_id_broker_and_name(self, _mock: MagicMock) -> None:
+        """Existing dedup rows and watermarks are keyed on that name: the id must equal it."""
+        relay = load_relays()[0]
+        self.assertEqual((relay.id, relay.broker, relay.name), ("ibkr", "ibkr", "ibkr"))
+
+    @patch("relay_core.registry.load_notifiers", return_value=[])
     def test_loads_notifiers_with_relay_prefix(self, mock_load: MagicMock) -> None:
         """load_relays passes the relay name as prefix to load_notifiers."""
         load_relays()

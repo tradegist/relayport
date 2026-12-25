@@ -20,6 +20,8 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
+from relay_core.relay_id import RelayId
+
 from .settings import get_delivery_retry_delays_s
 from .store import (
     DeliveryKey,
@@ -57,12 +59,12 @@ class DeliveryRecorder:
         conn: sqlite3.Connection | None,
         *,
         delivery_id: str,
-        relay: str,
+        relay_id: RelayId,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self._conn = conn
         self._delivery_id = delivery_id
-        self._relay = relay
+        self._relay_id = relay_id
         self._clock = clock
 
     def _key(self, notifier_id: str) -> DeliveryKey:
@@ -99,7 +101,7 @@ class DeliveryRecorder:
         try:
             record_skipped(
                 self._conn, self._key(paused.id),
-                notifier_name=paused.name, relay=self._relay, now=int(self._clock()),
+                notifier_name=paused.name, relay_id=self._relay_id, now=int(self._clock()),
             )
         except sqlite3.Error:
             log.exception(
@@ -115,7 +117,7 @@ class DeliveryRecorder:
         try:
             record_send_outcome(
                 self._conn, self._key(notifier_id),
-                notifier_name=notifier_name, relay=self._relay,
+                notifier_name=notifier_name, relay_id=self._relay_id,
                 state="delivered", attempts=attempts, error=None,
                 now=int(self._clock()),
             )
@@ -145,7 +147,7 @@ class DeliveryRecorder:
         try:
             record_send_outcome(
                 self._conn, self._key(notifier_id),
-                notifier_name=notifier_name, relay=self._relay,
+                notifier_name=notifier_name, relay_id=self._relay_id,
                 state="failed", attempts=attempts, error=error,
                 now=int(self._clock()), is_resent_by_engine=is_resent_by_engine,
             )
@@ -197,7 +199,7 @@ class DeliveryRecorder:
         try:
             record_send_outcome(
                 self._conn, self._key(notifier_id),
-                notifier_name=notifier_name, relay=self._relay,
+                notifier_name=notifier_name, relay_id=self._relay_id,
                 state="retrying", attempts=attempts, error=error, now=now,
                 payload_json=payload_json, next_attempt_at=now + delays_s[0],
                 has_debug_override=has_debug_override,
@@ -213,7 +215,7 @@ class DeliveryRecorder:
 
 @contextlib.contextmanager
 def open_delivery_recorder(
-    *, delivery_id: str, relay: str,
+    *, delivery_id: str, relay_id: RelayId,
 ) -> Iterator[DeliveryRecorder]:
     """Open the deliveries db for one dispatch, in the calling thread.
 
@@ -230,7 +232,7 @@ def open_delivery_recorder(
         )
         conn = None
     try:
-        yield DeliveryRecorder(conn, delivery_id=delivery_id, relay=relay)
+        yield DeliveryRecorder(conn, delivery_id=delivery_id, relay_id=relay_id)
     finally:
         if conn is not None:
             conn.close()

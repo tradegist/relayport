@@ -100,7 +100,7 @@ export function DashboardPage() {
             )}
             <NotifiersSection
               notifiers={notifiers}
-              relays={relays.data?.relays.map((relay) => relay.name) ?? null}
+              relays={relays.data?.relays ?? null}
               isStale={isStale}
             />
           </Stack>

@@ -1,6 +1,6 @@
 """Fake fill route — development only.
 
-    POST /relays/{relay_name}/fake-fill   — authenticated (Bearer API_TOKEN)
+    POST /relays/{relay_id}/fake-fill   — authenticated (Bearer API_TOKEN)
 
 Sends one made-up fill through the listener's real dispatch path (dedup,
 notify, delivery recording, mark), so a developer can watch how notifiers
@@ -26,13 +26,14 @@ from .. import BrokerRelay
 from ..deliveries.recorder import RetryNotQueuedError
 from ..listener_engine import send_fills_and_mark
 from ..notifier import NotificationError
+from ..relay_id import RelayId
 from .middlewares import AUTH_PREFIX
 
 log = logging.getLogger("routes.fake_fill")
 
-FAKE_FILL_PATH = f"{AUTH_PREFIX}/{{relay_name}}/fake-fill"
+FAKE_FILL_PATH = f"{AUTH_PREFIX}/{{relay_id}}/fake-fill"
 
-_RELAYS_KEY: web.AppKey[dict[str, BrokerRelay]] = web.AppKey("fake_fill_relays")
+_RELAYS_KEY: web.AppKey[dict[RelayId, BrokerRelay]] = web.AppKey("fake_fill_relays")
 
 # The canonical fill timestamp: naive, UTC (see shared.time_format).
 _TIMESTAMP_FORMAT = "%Y-%m-%dT%H:%M:%S"
@@ -68,18 +69,18 @@ class FakeFillRequest(BaseModel):
     orderId: _Identifier | None = None
 
 
-def build_fake_fill(relay_name: RelayName, request: FakeFillRequest) -> Fill:
+def build_fake_fill(broker: RelayName, request: FakeFillRequest) -> Fill:
     """Build the fill a fake-fill request describes.
 
     Unsigned magnitudes are passed for volume and cost: the ``Fill`` model
     signs them from ``side``, as it does for every adapter.
 
     Raises:
-        RuntimeError: When the relay has no entry in ``_REAL_TIME_SOURCE``.
+        RuntimeError: When the broker has no entry in ``_REAL_TIME_SOURCE``.
     """
-    source = _REAL_TIME_SOURCE.get(relay_name)
+    source = _REAL_TIME_SOURCE.get(broker)
     if source is None:
-        raise RuntimeError(f"No fake-fill source is defined for relay {relay_name!r}")
+        raise RuntimeError(f"No fake-fill source is defined for broker {broker!r}")
     suffix = uuid.uuid4().hex[:12]
     return Fill(
         execId=request.execId or f"FAKE-EXEC-{suffix}",
@@ -107,12 +108,12 @@ def _describe_validation_error(exc: ValidationError) -> str:
 
 
 async def handle_fake_fill(request: web.Request) -> web.Response:
-    """POST /relays/{relay_name}/fake-fill — dispatch one made-up fill."""
-    relay_name = request.match_info["relay_name"]
-    relay = request.app[_RELAYS_KEY].get(relay_name)
+    """POST /relays/{relay_id}/fake-fill — dispatch one made-up fill."""
+    relay_id = RelayId(request.match_info["relay_id"])
+    relay = request.app[_RELAYS_KEY].get(relay_id)
     if relay is None:
         return web.json_response(
-            {"error": f"Unknown relay: {relay_name!r} — load it with RELAYS or "
+            {"error": f"Unknown relay: {relay_id!r} — load it with RELAYS or "
              "FAKE_FILL_RELAYS"}, status=404,
         )
 
@@ -130,19 +131,19 @@ async def handle_fake_fill(request: web.Request) -> web.Response:
         )
 
     try:
-        fill = build_fake_fill(relay.name, fake_fill_request)
+        fill = build_fake_fill(relay.broker, fake_fill_request)
     except Exception:
-        log.exception("Fake fill for relay %s could not be built", relay_name)
+        log.exception("Fake fill for relay %s could not be built", relay_id)
         return web.json_response({"error": "Internal server error"}, status=500)
 
-    ids = {"relay": relay.name, "execId": fill.execId, "orderId": fill.orderId}
+    ids = {"relay": relay.id, "execId": fill.execId, "orderId": fill.orderId}
     log.warning(
         "Fake fill for relay %s: %s %s execId=%s",
-        relay.name, fill.side.value, fill.symbol, fill.execId,
+        relay.id, fill.side.value, fill.symbol, fill.execId,
     )
     try:
         # Dedup, notify and mark run in one worker thread, as for a real fill.
-        await asyncio.to_thread(send_fills_and_mark, relay.name, [fill])
+        await asyncio.to_thread(send_fills_and_mark, relay.id, [fill])
     except NotificationError:
         # notify() already logged each notifier's failure.
         return web.json_response({
@@ -152,14 +153,14 @@ async def handle_fake_fill(request: web.Request) -> web.Response:
                      "send it again",
         }, status=502)
     except RetryNotQueuedError:
-        log.exception("Fake fill for relay %s: the retry could not be queued", relay_name)
+        log.exception("Fake fill for relay %s: the retry could not be queued", relay_id)
         return web.json_response({
             **ids,
             "error": "A notifier failed and its retry could not be stored in the "
                      "deliveries db — the fill is NOT marked processed",
         }, status=500)
     except Exception:
-        log.exception("Fake fill failed for relay %s", relay_name)
+        log.exception("Fake fill failed for relay %s", relay_id)
         return web.json_response({"error": "Internal server error"}, status=500)
 
     return web.json_response({
@@ -169,7 +170,7 @@ async def handle_fake_fill(request: web.Request) -> web.Response:
     })
 
 
-def setup_fake_fill(app: web.Application, relays: dict[str, BrokerRelay]) -> None:
+def setup_fake_fill(app: web.Application, relays: dict[RelayId, BrokerRelay]) -> None:
     """Register the fake-fill route on *app*. Call only in debug mode."""
     app[_RELAYS_KEY] = relays
     app.router.add_post(FAKE_FILL_PATH, handle_fake_fill)

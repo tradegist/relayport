@@ -23,15 +23,15 @@ export type TypesSchema =
   | RelayName;
 export type NotifierCreate = WebhookNotifierCreate;
 export type NotifierType = "webhook";
-export type RelayName = "ibkr" | "kraken";
 export type NotifierPatch = WebhookNotifierPatch;
 export type NotifierView = WebhookNotifierView;
+export type RelayName = "ibkr" | "kraken";
 
 export interface WebhookNotifierCreate {
   type: NotifierType;
   name: string;
   enabled: boolean;
-  relays: RelayName[] | null;
+  relays: string[] | null;
   settings: WebhookSettings;
   secrets: WebhookSecrets;
 }
@@ -58,7 +58,7 @@ export interface WebhookSecrets {
 export interface WebhookNotifierPatch {
   name?: string;
   enabled?: boolean;
-  relays?: RelayName[] | null;
+  relays?: string[] | null;
   settings?: WebhookSettings;
   secrets?: WebhookSecretsPatch;
 }
@@ -78,7 +78,7 @@ export interface WebhookNotifierView {
   type: NotifierType;
   name: string;
   enabled: boolean;
-  relays: RelayName[] | null;
+  relays: string[] | null;
   settings: WebhookSettings;
   secrets: WebhookSecretsView;
   createdAt: string;
@@ -131,7 +131,9 @@ export interface RelayListResponse {
   relays: RelaySummary[];
 }
 export interface RelaySummary {
-  name: RelayName;
+  id: string;
+  broker: RelayName;
+  name: string;
 }
 /**
  * Body of every non-2xx console API response.

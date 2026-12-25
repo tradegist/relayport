@@ -13,6 +13,11 @@ from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import list_notifiers
 from relay_core.notifier.env_import import load_records_at_startup, records_from_env
 from relay_core.notifier.webhook import WebhookNotifier
+from relay_core.relay_id import RelayId
+
+_KRAKEN = RelayId("kraken")
+
+_IBKR = RelayId("ibkr")
 
 _NOW = "2026-01-01T00:00:00Z"
 
@@ -58,12 +63,12 @@ class TestRecordsFromEnv(unittest.TestCase):
         with _env(env):
             records = records_from_env(["ibkr", "kraken"], now=_NOW)
         by_scope = {tuple(r.relays or ()): r for r in records}
-        self.assertEqual(set(by_scope), {("kraken",), ("ibkr",)})
-        self.assertEqual(by_scope["kraken",].settings.url, "https://example.com/generic")
-        self.assertEqual(by_scope["ibkr",].settings.url, "https://example.com/ibkr")
+        self.assertEqual(set(by_scope), {(_KRAKEN,), (_IBKR,)})
+        self.assertEqual(by_scope[_KRAKEN,].settings.url, "https://example.com/generic")
+        self.assertEqual(by_scope[_IBKR,].settings.url, "https://example.com/ibkr")
         # Per-variable fallback: ibkr's secret still comes from the generic var.
-        self.assertEqual(by_scope["ibkr",].secrets.secret, "generic-secret")
-        self.assertEqual(by_scope["ibkr",].name, "Webhook (ibkr)")
+        self.assertEqual(by_scope[_IBKR,].secrets.secret, "generic-secret")
+        self.assertEqual(by_scope[_IBKR,].name, "Webhook (ibkr)")
 
     def test_every_relay_overriding_leaves_no_all_relays_notifier(self) -> None:
         env = {
@@ -87,8 +92,8 @@ class TestRecordsFromEnv(unittest.TestCase):
         with _env(env):
             records = records_from_env(["ibkr", "kraken"], now=_NOW)
         by_scope = {tuple(r.relays or ()): r for r in records}
-        self.assertEqual(by_scope["ibkr",].secrets.secret, "generic-secret")
-        self.assertEqual(by_scope["kraken",].secrets.secret, "kraken-secret")
+        self.assertEqual(by_scope[_IBKR,].secrets.secret, "generic-secret")
+        self.assertEqual(by_scope[_KRAKEN,].secrets.secret, "kraken-secret")
 
     def test_no_notifiers_configured_imports_nothing(self) -> None:
         with _env({}):

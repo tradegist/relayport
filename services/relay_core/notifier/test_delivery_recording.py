@@ -16,7 +16,10 @@ from relay_core.deliveries.store import connect, record_send_outcome
 from relay_core.notifier import NotificationError, notify
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.relay_id import RelayId
 from shared import BuySell, Trade
+
+_IBKR = RelayId("ibkr")
 
 
 def _http_error(status: int) -> httpx.HTTPStatusError:
@@ -103,7 +106,7 @@ class _RecordingTestCase(unittest.TestCase):
     ) -> None:
         notify(
             list(notifiers), payload, retries=retries, retry_delay_ms=0,
-            relay_name="ibkr", record_deliveries=True, paused_notifiers=paused or [],
+            relay_id=_IBKR, record_deliveries=True, paused_notifiers=paused or [],
         )
 
     def _rows(self) -> dict[str, dict[str, Any]]:
@@ -114,6 +117,26 @@ class _RecordingTestCase(unittest.TestCase):
                 row["notifier_id"]: dict(row)
                 for row in conn.execute("SELECT * FROM deliveries")
             }
+
+
+class TestRelayOfARecordedDelivery(_RecordingTestCase):
+    def test_row_holds_the_relay_id_not_the_payloads_broker(self) -> None:
+        """Two relays on one broker send payloads with the same ``relay`` field."""
+        second_relay_on_ibkr = RelayId("3f9c2a7d")
+        payload = _payload()
+        self.assertEqual(payload.relay, "ibkr")
+        notify(
+            [_FakeNotifier("a")], payload, relay_id=second_relay_on_ibkr, record_deliveries=True,
+        )
+        self.assertEqual(self._rows()["a"]["relay"], "3f9c2a7d")
+
+    def test_recording_without_a_relay_id_is_refused_before_anything_is_sent(self) -> None:
+        notifier = _FakeNotifier("a")
+        with self.assertRaises(RuntimeError) as ctx:
+            notify([notifier], _payload(), record_deliveries=True)
+        self.assertIn("relay id", str(ctx.exception))
+        self.assertEqual(notifier.sent, [])
+        self.assertEqual(self._rows(), {})
 
 
 class TestRecordedOutcomes(_RecordingTestCase):
@@ -382,5 +405,5 @@ class TestRecordingOff(_RecordingTestCase):
     def test_deliveries_db_is_not_touched(self) -> None:
         a = _FakeNotifier("a")
         b = _FakeNotifier("b", errors=[_http_error(503)])
-        notify([a, b], _payload(), relay_name="ibkr")  # partial success, as before
+        notify([a, b], _payload(), relay_id=_IBKR)  # partial success, as before
         self.assertFalse(Path(self.db_path).exists())

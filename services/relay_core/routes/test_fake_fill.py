@@ -16,6 +16,7 @@ from relay_core.context import _reset, init_relays
 from relay_core.dedup import get_processed_ids, init_db
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.relay_id import RelayId
 from relay_core.routes import create_app
 from relay_core.routes.fake_fill import FakeFillRequest, build_fake_fill
 from shared import BuySell, RelayName
@@ -81,7 +82,7 @@ class _FakeFillTestCase(AioHTTPTestCase):
         dedup_patcher.start()
         self.addCleanup(dedup_patcher.stop)
 
-        self.relay = BrokerRelay(name="ibkr", notifiers=[])
+        self.relay = BrokerRelay(id=RelayId("ibkr"), broker="ibkr", name="ibkr", notifiers=[])
         _reset()
         init_relays([self.relay])
         self.addCleanup(_reset)

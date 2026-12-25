@@ -14,7 +14,7 @@ from ..models import NotifierTestResult
 log = logging.getLogger("console.notifiers.delivery_tester")
 
 
-def send_test(record: NotifierRecord, relay_name: RelayName) -> NotifierTestResult:
+def send_test(record: NotifierRecord, broker: RelayName) -> NotifierTestResult:
     """Deliver one clearly-marked test payload and report what happened.
 
     The payload carries no trades, so a receiver that books trades cannot
@@ -26,7 +26,7 @@ def send_test(record: NotifierRecord, relay_name: RelayName) -> NotifierTestResu
     """
     sent_at = now_iso()
     payload = WebhookPayloadTrades(
-        relay=relay_name,
+        relay=broker,
         data=[],
         errors=[
             f"RelayPort test delivery sent {sent_at} from the web console — "

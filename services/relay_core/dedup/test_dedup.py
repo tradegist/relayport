@@ -24,6 +24,10 @@ from relay_core.dedup import (
     mark_processed_batch_with_orders,
     prune,
 )
+from relay_core.relay_id import RelayId
+
+_IBKR = RelayId("ibkr")
+_KRAKEN = RelayId("kraken")
 
 
 class TestDedup(unittest.TestCase):
@@ -249,7 +253,7 @@ class TestGetRecentlyProcessedOrderIds(unittest.TestCase):
             self.conn, [("kraken:E1", "ORDER_A")],
         )
         result = get_recently_processed_order_ids(
-            self.conn, "kraken", {"ORDER_A", "ORDER_B"}, within_seconds=120,
+            self.conn, _KRAKEN, {"ORDER_A", "ORDER_B"}, within_seconds=120,
         )
         assert result == {"ORDER_A"}
 
@@ -260,7 +264,7 @@ class TestGetRecentlyProcessedOrderIds(unittest.TestCase):
         )
         self.conn.commit()
         result = get_recently_processed_order_ids(
-            self.conn, "kraken", {"ORDER_OLD"}, within_seconds=120,
+            self.conn, _KRAKEN, {"ORDER_OLD"}, within_seconds=120,
         )
         assert result == set()
 
@@ -269,7 +273,7 @@ class TestGetRecentlyProcessedOrderIds(unittest.TestCase):
             self.conn, [("ibkr:E1", "ORDER_X")],
         )
         result = get_recently_processed_order_ids(
-            self.conn, "kraken", {"ORDER_X"}, within_seconds=120,
+            self.conn, _KRAKEN, {"ORDER_X"}, within_seconds=120,
         )
         assert result == set()
 
@@ -277,13 +281,13 @@ class TestGetRecentlyProcessedOrderIds(unittest.TestCase):
         # Poller-marked rows leave order_id NULL — they must never match.
         mark_processed_batch(self.conn, ["kraken:POLLER_ONLY"])
         result = get_recently_processed_order_ids(
-            self.conn, "kraken", {"ANY"}, within_seconds=120,
+            self.conn, _KRAKEN, {"ANY"}, within_seconds=120,
         )
         assert result == set()
 
     def test_empty_input_returns_empty(self) -> None:
         result = get_recently_processed_order_ids(
-            self.conn, "kraken", set(), within_seconds=120,
+            self.conn, _KRAKEN, set(), within_seconds=120,
         )
         assert result == set()
 
@@ -460,11 +464,11 @@ class TestRecentlyProcessedTimeBoundary(unittest.TestCase):
             conn.commit()
             # Within 10 s — row is 5 s old, must match.
             assert get_recently_processed_order_ids(
-                conn, "kraken", {"ORDER_RECENT"}, within_seconds=10,
+                conn, _KRAKEN, {"ORDER_RECENT"}, within_seconds=10,
             ) == {"ORDER_RECENT"}
             # Within 0 s — row is 5 s old, must not match.
             assert get_recently_processed_order_ids(
-                conn, "kraken", {"ORDER_RECENT"}, within_seconds=0,
+                conn, _KRAKEN, {"ORDER_RECENT"}, within_seconds=0,
             ) == set()
         finally:
             conn.close()
@@ -503,14 +507,14 @@ class TestBookTradeDedup(unittest.TestCase):
 
     def test_no_stored_key_nothing_consumed(self) -> None:
         consumed = consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E1", self.KEY)],
+            self.conn, _IBKR, "poll", [("E1", self.KEY)],
         )
         assert consumed == set()
 
     def test_cross_source_consumes_and_marks(self) -> None:
-        mark_book_trade_keys(self.conn, "ibkr", "ws", [self.KEY])
+        mark_book_trade_keys(self.conn, _IBKR, "ws", [self.KEY])
         consumed = consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E1", self.KEY)],
+            self.conn, _IBKR, "poll", [("E1", self.KEY)],
         )
         assert consumed == {"E1"}
         # Key row is gone — consume-once.
@@ -522,9 +526,9 @@ class TestBookTradeDedup(unittest.TestCase):
         # Two identical single-path events (e.g. partial assignment in
         # equal tranches on consecutive days via Flex only) must BOTH
         # notify — a poll-written key must never suppress a poll fill.
-        mark_book_trade_keys(self.conn, "ibkr", "poll", [self.KEY])
+        mark_book_trade_keys(self.conn, _IBKR, "poll", [self.KEY])
         consumed = consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E1", self.KEY)],
+            self.conn, _IBKR, "poll", [("E1", self.KEY)],
         )
         assert consumed == set()
         assert get_processed_ids(
@@ -532,16 +536,16 @@ class TestBookTradeDedup(unittest.TestCase):
         ) == {f"ibkr:bt:poll:{self.KEY}"}
 
     def test_ws_consumes_poll_key(self) -> None:
-        mark_book_trade_keys(self.conn, "ibkr", "poll", [self.KEY])
+        mark_book_trade_keys(self.conn, _IBKR, "poll", [self.KEY])
         consumed = consume_book_trade_keys(
-            self.conn, "ibkr", "ws", [("W1", self.KEY)],
+            self.conn, _IBKR, "ws", [("W1", self.KEY)],
         )
         assert consumed == {"W1"}
 
     def test_key_outside_window_not_consumed(self) -> None:
         self._insert_key("ws", self.KEY, age_seconds=BOOK_TRADE_WINDOW_SECONDS + 60)
         consumed = consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E1", self.KEY)],
+            self.conn, _IBKR, "poll", [("E1", self.KEY)],
         )
         assert consumed == set()
         assert not is_processed(self.conn, "ibkr:E1")
@@ -549,7 +553,7 @@ class TestBookTradeDedup(unittest.TestCase):
     def test_key_inside_window_consumed(self) -> None:
         self._insert_key("ws", self.KEY, age_seconds=BOOK_TRADE_WINDOW_SECONDS - 60)
         consumed = consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E1", self.KEY)],
+            self.conn, _IBKR, "poll", [("E1", self.KEY)],
         )
         assert consumed == {"E1"}
 
@@ -557,19 +561,19 @@ class TestBookTradeDedup(unittest.TestCase):
         # Recovered batch holds two identical-key fills but only one
         # opposite-source row exists: exactly one is consumed, the other
         # survives and must notify (set semantics would drop both).
-        mark_book_trade_keys(self.conn, "ibkr", "ws", [self.KEY])
+        mark_book_trade_keys(self.conn, _IBKR, "ws", [self.KEY])
         consumed = consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E1", self.KEY), ("E2", self.KEY)],
+            self.conn, _IBKR, "poll", [("E1", self.KEY), ("E2", self.KEY)],
         )
         assert consumed == {"E1"}
 
     def test_second_consume_finds_nothing(self) -> None:
-        mark_book_trade_keys(self.conn, "ibkr", "ws", [self.KEY])
+        mark_book_trade_keys(self.conn, _IBKR, "ws", [self.KEY])
         assert consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E1", self.KEY)],
+            self.conn, _IBKR, "poll", [("E1", self.KEY)],
         ) == {"E1"}
         assert consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E2", self.KEY)],
+            self.conn, _IBKR, "poll", [("E2", self.KEY)],
         ) == set()
 
     def test_mark_replaces_stale_row_timestamp(self) -> None:
@@ -577,30 +581,30 @@ class TestBookTradeDedup(unittest.TestCase):
         # otherwise the old timestamp would put the new event outside
         # the consume window (INSERT OR IGNORE would keep it).
         self._insert_key("ws", self.KEY, age_seconds=BOOK_TRADE_WINDOW_SECONDS + 60)
-        mark_book_trade_keys(self.conn, "ibkr", "ws", [self.KEY])
+        mark_book_trade_keys(self.conn, _IBKR, "ws", [self.KEY])
         consumed = consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E1", self.KEY)],
+            self.conn, _IBKR, "poll", [("E1", self.KEY)],
         )
         assert consumed == {"E1"}
 
     def test_different_key_not_consumed(self) -> None:
-        mark_book_trade_keys(self.conn, "ibkr", "ws", [self.KEY])
+        mark_book_trade_keys(self.conn, _IBKR, "ws", [self.KEY])
         consumed = consume_book_trade_keys(
-            self.conn, "ibkr", "poll", [("E1", "U1|TSLA|sell|100|335")],
+            self.conn, _IBKR, "poll", [("E1", "U1|TSLA|sell|100|335")],
         )
         assert consumed == set()
 
     def test_relay_namespaces_isolated(self) -> None:
-        mark_book_trade_keys(self.conn, "ibkr", "ws", [self.KEY])
+        mark_book_trade_keys(self.conn, _IBKR, "ws", [self.KEY])
         consumed = consume_book_trade_keys(
-            self.conn, "kraken", "poll", [("E1", self.KEY)],
+            self.conn, _KRAKEN, "poll", [("E1", self.KEY)],
         )
         assert consumed == set()
 
     def test_bt_rows_invisible_to_order_dedup(self) -> None:
         # Book-trade rows have NULL order_id — the order-level dedup
         # query must never return them.
-        mark_book_trade_keys(self.conn, "ibkr", "ws", [self.KEY])
+        mark_book_trade_keys(self.conn, _IBKR, "ws", [self.KEY])
         assert get_recently_processed_order_ids(
-            self.conn, "ibkr", {self.KEY}, within_seconds=3600,
+            self.conn, _IBKR, {self.KEY}, within_seconds=3600,
         ) == set()

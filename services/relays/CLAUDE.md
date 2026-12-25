@@ -1,6 +1,6 @@
 # `services/relays/` — Broker adapters (cross-cutting rules)
 
-Each broker adapter is a small package that wires broker-specific logic into the generic `relay_core` engines. The only required contract is `build_relay(notifiers: list[BaseNotifier]) -> BrokerRelay`.
+Each broker adapter is a small package that wires broker-specific logic into the generic `relay_core` engines. The only required contract is `build_relay(relay_id: RelayId, notifiers: list[BaseNotifier]) -> BrokerRelay`. The registry gives the adapter its relay id: return a `BrokerRelay` with that `id` and the adapter's own `broker`, and key anything the adapter persists or holds in memory on that id, never on the broker name (see "Relay ids" in the relay_core instructions).
 
 For the full step-by-step procedure to add a new broker, see the [`add-relay-adapter`](../../.claude/skills/add-relay-adapter/SKILL.md) skill.
 

@@ -120,7 +120,16 @@ def test_deliveries_db_is_readable_in_the_container(console_api: httpx.Client) -
 def test_relays_are_listed(console_api: httpx.Client) -> None:
     resp = console_api.get(f"{CONSOLE_API}/relays")
     assert resp.status_code == 200
-    assert resp.json() == {"relays": [{"name": "ibkr"}]}
+    # A relay defined in env: its env name is its id, its broker and its name.
+    assert resp.json() == {"relays": [{"id": "ibkr", "broker": "ibkr", "name": "ibkr"}]}
+
+
+def test_notifier_scoped_to_an_unknown_relay_is_refused(console_api: httpx.Client) -> None:
+    body = _notifier_body("e2e-unknown-relay")
+    body["relays"] = ["no-such-relay"]
+    resp = console_api.post(f"{CONSOLE_API}/notifiers", json=body)
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "Invalid request", "fields": {"relays.0": "Unknown relay"}}
 
 
 def test_notifier_lifecycle(console_api: httpx.Client) -> None:

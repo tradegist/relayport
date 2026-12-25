@@ -21,6 +21,7 @@ from relay_core.console.auth.middleware import CSRF_HEADER, SESSION_COOKIE
 from relay_core.console.auth.users import sync_admin_from_env
 from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import list_notifiers
+from relay_core.relay_id import RelayId
 from relay_core.routes import create_app
 from shared import RelayName
 
@@ -39,9 +40,17 @@ NOTIFIERS_PATH = f"{CONSOLE_API_PREFIX}/notifiers"
 SESSION_PATH = f"{CONSOLE_API_PREFIX}/session"
 
 
-def make_relay(name: str = "ibkr") -> BrokerRelay:
+def make_relay(
+    relay_id: str = "ibkr", *, broker: RelayName | None = None, name: str | None = None,
+) -> BrokerRelay:
+    """Build a relay. Like a relay defined in env unless told otherwise: its
+    id is also its broker and its name."""
     config = PollerConfig(fetch=lambda: "<xml/>", parse=lambda _raw: ([], []), interval=600)
-    relay = BrokerRelay(name=cast(RelayName, name), notifiers=[], poller_configs=[config])
+    relay = BrokerRelay(
+        id=RelayId(relay_id),
+        broker=broker if broker is not None else cast(RelayName, relay_id),
+        name=name if name is not None else relay_id,
+        notifiers=[], poller_configs=[config])
     relay.poll_locks = [asyncio.Lock()]
     return relay
 
@@ -87,11 +96,15 @@ class ConsoleTestCase(AioHTTPTestCase):
         self.addCleanup(patcher.stop)
         if "DEBUG_WEBHOOK_PATH" not in env:
             os.environ.pop("DEBUG_WEBHOOK_PATH", None)
-        self.relays = {name: make_relay(name) for name in self.relay_names}
+        self.relays = self.make_relays()
         # What amain() does before the API serves: sign-in reads the users
         # table, never env.
         sync_admin_from_env(now=int(time.time()))
         await super().asyncSetUp()
+
+    def make_relays(self) -> dict[str, BrokerRelay]:
+        """The relays the application runs, keyed by id. Override to run others."""
+        return {name: make_relay(name) for name in self.relay_names}
 
     async def get_application(self) -> web.Application:
         return create_app(list(self.relays.values()))

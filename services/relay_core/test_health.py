@@ -11,6 +11,9 @@ from relay_core.health import (
     format_duration,
     get_outage_alert_after_s,
 )
+from relay_core.relay_id import RelayId
+
+_IBKR = RelayId("ibkr")
 
 
 class _Clock:
@@ -25,7 +28,7 @@ class _Clock:
 
 def _tracker(alert_after_s: int = 900) -> tuple[OutageTracker, _Clock]:
     clock = _Clock()
-    return OutageTracker("ibkr", "listener", alert_after_s, clock=clock), clock
+    return OutageTracker(_IBKR, "listener", alert_after_s, clock=clock), clock
 
 
 # ── get_outage_alert_after_s ─────────────────────────────────────────

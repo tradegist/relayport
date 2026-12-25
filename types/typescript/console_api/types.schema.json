@@ -70,7 +70,7 @@
           "anyOf": [
             {
               "items": {
-                "$ref": "#/$defs/RelayName"
+                "type": "string"
               },
               "type": "array"
             },
@@ -144,7 +144,7 @@
           "anyOf": [
             {
               "items": {
-                "$ref": "#/$defs/RelayName"
+                "type": "string"
               },
               "type": "array"
             },
@@ -232,7 +232,7 @@
           "anyOf": [
             {
               "items": {
-                "$ref": "#/$defs/RelayName"
+                "type": "string"
               },
               "type": "array"
             },
@@ -416,11 +416,19 @@
     "RelaySummary": {
       "additionalProperties": false,
       "properties": {
-        "name": {
+        "id": {
+          "type": "string"
+        },
+        "broker": {
           "$ref": "#/$defs/RelayName"
+        },
+        "name": {
+          "type": "string"
         }
       },
       "required": [
+        "id",
+        "broker",
         "name"
       ],
       "title": "RelaySummary",

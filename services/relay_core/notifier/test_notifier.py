@@ -17,7 +17,12 @@ from relay_core.notifier import (
     notify,
 )
 from relay_core.notifier.webhook import WebhookNotifier
+from relay_core.relay_id import RelayId
 from shared import redact_url
+
+_KRAKEN = RelayId("kraken")
+
+_IBKR = RelayId("ibkr")
 
 
 class _SamplePayload(BaseModel):
@@ -312,7 +317,7 @@ class TestNotifyAlerter:
         n1.send.side_effect = RuntimeError("boom")
 
         with pytest.raises(NotificationError):
-            notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+            notify([n1], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
 
         mock_alert.assert_called_once()
         kwargs = mock_alert.call_args.kwargs
@@ -323,7 +328,7 @@ class TestNotifyAlerter:
     @patch("relay_core.notifier.send_alert")
     def test_success_does_not_alert(self, mock_alert: MagicMock) -> None:
         n1 = MagicMock()
-        notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+        notify([n1], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
         mock_alert.assert_not_called()
 
     @patch("relay_core.notifier.send_alert")
@@ -338,7 +343,7 @@ class TestNotifyAlerter:
         n_fail.send.side_effect = RuntimeError("boom")
         n_ok = MagicMock()  # succeeds
 
-        notify([n_fail, n_ok], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+        notify([n_fail, n_ok], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
 
         assert mock_alert.call_count == 1
 
@@ -357,7 +362,7 @@ class TestNotifyAlerter:
         # NotificationError must still surface. We assert the *original*
         # delivery error reaches the caller.
         with pytest.raises(NotificationError):
-            notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+            notify([n1], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
 
     @patch("relay_core.notifier.send_alert")
     def test_alert_includes_destination_and_attempts(
@@ -370,7 +375,7 @@ class TestNotifyAlerter:
         n1.send.side_effect = RuntimeError("boom")
 
         with pytest.raises(NotificationError):
-            notify([n1], _SamplePayload(symbol="AAPL"), relay_name="kraken")
+            notify([n1], _SamplePayload(symbol="AAPL"), relay_id=_KRAKEN)
 
         body = mock_alert.call_args.kwargs["body"]
         # Host kept, last path segment + query string redacted.
@@ -399,7 +404,7 @@ class TestNotifyAlerter:
         )
 
         with pytest.raises(NotificationError):
-            notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr", retries=3)
+            notify([n1], _SamplePayload(symbol="AAPL"), relay_id=_IBKR, retries=3)
 
         body = mock_alert.call_args.kwargs["body"]
         assert "Attempts:    1" in body
@@ -412,7 +417,7 @@ class TestNotifyAlerter:
         n1.send.side_effect = RuntimeError("boom")
 
         with pytest.raises(NotificationError):
-            notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+            notify([n1], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
 
         assert mock_alert.call_args.kwargs["key"] == "MagicMock:ibkr:_2"
 
@@ -429,7 +434,7 @@ class TestNotifyAlerter:
         n1.send.side_effect = RuntimeError("boom")
 
         with pytest.raises(NotificationError):
-            notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+            notify([n1], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
 
         kwargs = mock_alert.call_args.kwargs
         assert kwargs["key"] == "MagicMock:ibkr:3f2a9c"
@@ -448,7 +453,7 @@ class TestNotifyAlerter:
         n1.send.side_effect = RuntimeError("boom")
 
         with pytest.raises(NotificationError):
-            notify([n1], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+            notify([n1], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
 
         body = mock_alert.call_args.kwargs["body"]
         assert "Suffix:      (none)" in body
@@ -467,7 +472,7 @@ class TestNotifyAlerter:
             )
         with patch("relay_core.notifier.webhook.httpx.post", side_effect=RuntimeError("boom")), \
              pytest.raises(NotificationError):
-            notify([notifier], _SamplePayload(symbol="AAPL"), relay_name="ibkr")
+            notify([notifier], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
 
         body = mock_alert.call_args.kwargs["body"]
         assert "Destination: https://example.com/hook/***" in body

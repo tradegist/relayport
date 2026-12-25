@@ -1,5 +1,5 @@
-import type { Notifier, RelayName } from "../api/types";
-import { relayListInSentence } from "./format";
+import type { Notifier, RelaySummary } from "../api/types";
+import { listInSentence, relayLabel } from "./format";
 
 /**
  * Which relays have no enabled notifier, so their trades are sent nowhere:
@@ -14,22 +14,23 @@ export type RelaysWithoutNotifier =
   // No enabled notifier at all.
   | { kind: "all" }
   // These relays have none in scope.
-  | { kind: "relays"; relays: RelayName[] };
+  | { kind: "relays"; relays: RelaySummary[] };
 
 /** At least one relay has no enabled notifier: some trades have nowhere to go. */
 export type SomeRelaysWithoutNotifier = Exclude<RelaysWithoutNotifier, { kind: "none" }>;
 
 type NotifierScope = Pick<Notifier, "enabled" | "relays">;
 
+/** *relays* are the relays the instance runs. A notifier's scope lists relay ids. */
 export function findRelaysWithoutNotifier(
-  relays: readonly RelayName[],
+  relays: readonly RelaySummary[],
   notifiers: readonly NotifierScope[],
 ): RelaysWithoutNotifier {
   const enabled = notifiers.filter((notifier) => notifier.enabled);
   if (enabled.length === 0) return { kind: "all" };
   const without = relays.filter(
     (relay) =>
-      !enabled.some((notifier) => notifier.relays === null || notifier.relays.includes(relay)),
+      !enabled.some((notifier) => notifier.relays === null || notifier.relays.includes(relay.id)),
   );
   return without.length === 0 ? { kind: "none" } : { kind: "relays", relays: without };
 }
@@ -42,7 +43,7 @@ export function findRelaysWithoutNotifier(
  * already had no notifier.
  */
 export function relaysLeftWithoutNotifier(
-  relays: readonly RelayName[],
+  relays: readonly RelaySummary[],
   before: readonly NotifierScope[],
   after: readonly NotifierScope[],
 ): SomeRelaysWithoutNotifier | null {
@@ -51,7 +52,9 @@ export function relaysLeftWithoutNotifier(
   if (withoutAfter.kind === "none" || withoutBefore.kind === "all") return null;
   if (withoutAfter.kind === "all") return withoutAfter;
   const alreadyWithout = withoutBefore.kind === "relays" ? withoutBefore.relays : [];
-  const newlyWithout = withoutAfter.relays.filter((relay) => !alreadyWithout.includes(relay));
+  const newlyWithout = withoutAfter.relays.filter(
+    (relay) => !alreadyWithout.some((already) => already.id === relay.id),
+  );
   return newlyWithout.length === 0 ? null : { kind: "relays", relays: newlyWithout };
 }
 
@@ -68,7 +71,8 @@ export function summariseRelaysWithoutNotifier(
   withoutNotifier: SomeRelaysWithoutNotifier,
   moment: RelaysWithoutNotifierMoment,
 ): string {
-  const names = withoutNotifier.kind === "all" ? null : relayListInSentence(withoutNotifier.relays);
+  const names =
+    withoutNotifier.kind === "all" ? null : listInSentence(withoutNotifier.relays.map(relayLabel));
   if (moment === "now") {
     return names === null ? "No trades are being sent" : `Trades from ${names} are not being sent`;
   }
@@ -91,7 +95,7 @@ export function describeRelaysWithoutNotifier(
       : "No notifier will be left enabled. Trades will still be received and marked as " +
           "processed, but they will not be sent anywhere, and will not be sent later.";
   }
-  const names = relayListInSentence(withoutNotifier.relays);
+  const names = listInSentence(withoutNotifier.relays.map(relayLabel));
   const isOne = withoutNotifier.relays.length === 1;
   const possessive = isOne ? "Its" : "Their";
   if (isNow) {

@@ -30,7 +30,12 @@ from relay_core.deliveries.store import (
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.records import WebhookRecord, build_notifier, row_from_record
 from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.relay_id import RelayId
 from shared import BuySell, Trade
+
+_IBKR = RelayId("ibkr")
+# A relay with an id of its own on the same broker: its payloads also say "ibkr".
+_SECOND_RELAY_ON_IBKR = RelayId("3f9c2a7d")
 
 _NOW = 1_800_000_000
 _URL = "https://example.com/hook?token=do-not-log"
@@ -101,10 +106,11 @@ class _RetryTestCase(unittest.TestCase):
         *,
         next_attempt_at: int = _NOW,
         has_debug_override: bool = False,
+        relay_id: RelayId = _IBKR,
     ) -> None:
         with connect() as conn:
             record_send_outcome(
-                conn, key, notifier_name="Prod hook", relay="ibkr", state="retrying",
+                conn, key, notifier_name="Prod hook", relay_id=relay_id, state="retrying",
                 attempts=1, error="HTTP 503", now=_NOW - 60,
                 payload_json=_PAYLOAD.model_dump_json(), next_attempt_at=next_attempt_at,
                 has_debug_override=has_debug_override,
@@ -256,6 +262,22 @@ class TestRetryDueDeliveries(_RetryTestCase):
         self.mock_send.assert_called_once_with(_PAYLOAD)
         self.assertEqual(self._row()["state"], "delivered")
 
+    def test_retry_of_a_second_relay_on_the_broker_goes_to_its_own_notifier(self) -> None:
+        """The scope is checked against the relay id; the payload's relay is the broker."""
+        self._store_notifier(relays=[_SECOND_RELAY_ON_IBKR])
+        self._queue(relay_id=_SECOND_RELAY_ON_IBKR)
+        self._run()
+        self.mock_send.assert_called_once_with(_PAYLOAD)
+        self.assertEqual(self._row()["state"], "delivered")
+
+    def test_notifier_of_the_other_relay_on_the_broker_does_not_get_the_retry(self) -> None:
+        """Same broker, different relay: a broker name must not put it in scope."""
+        self._store_notifier(relays=[_IBKR])
+        self._queue(relay_id=_SECOND_RELAY_ON_IBKR)
+        self._run()
+        self.mock_send.assert_not_called()
+        self.assertEqual(self._row()["state"], "skipped")
+
     def test_notifier_moved_to_another_relay_ends_the_retry_as_skipped(self) -> None:
         self._store_notifier(relays=["kraken"])
         self._queue()
@@ -294,7 +316,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
         self._store_notifier()
         with connect() as conn:
             record_send_outcome(
-                conn, _KEY, notifier_name="Prod hook", relay="ibkr", state="retrying",
+                conn, _KEY, notifier_name="Prod hook", relay_id=_IBKR, state="retrying",
                 attempts=1, error="HTTP 503", now=_NOW - 60,
                 payload_json='{"relay":"ibkr","account":"SECRET-ACCOUNT"}',
                 next_attempt_at=_NOW,
@@ -330,7 +352,7 @@ class TestPruneAndSettings(_RetryTestCase):
     def test_prune_uses_the_retention_setting(self) -> None:
         with connect() as conn:
             record_send_outcome(
-                conn, _KEY, notifier_name="n", relay="ibkr", state="delivered",
+                conn, _KEY, notifier_name="n", relay_id=_IBKR, state="delivered",
                 attempts=1, error=None, now=_NOW - 8 * 86400,
             )
         with patch.dict(os.environ, {"DELIVERY_RETENTION_DAYS": "7"}):

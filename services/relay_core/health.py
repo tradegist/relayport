@@ -31,6 +31,8 @@ from relay_core.alerter import get_cooldown_minutes
 from relay_core.env import get_env_int
 from shared import RelayName
 
+from .relay_id import RelayId
+
 log = logging.getLogger(__name__)
 
 DEFAULT_OUTAGE_ALERT_MINUTES = 15
@@ -114,17 +116,17 @@ class OutageTracker:
 
     def __init__(
         self,
-        relay_name: RelayName,
+        relay_id: RelayId,
         component: str,
         alert_after_s: int,
         *,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._relay_name = relay_name
+        self._relay_id = relay_id
         self._component = component
         self._alert_after_s = alert_after_s
         self._clock = clock
-        self._key = f"outage:{relay_name}:{component}"
+        self._key = f"outage:{relay_id}:{component}"
         self._lock = threading.Lock()
         self._down_since: float | None = None
         self._down_since_utc = ""
@@ -168,12 +170,12 @@ class OutageTracker:
         if needs_action:
             if first_alert:
                 log.error(
-                    "[%s] %s needs action: %s", self._relay_name, self._component, reason,
+                    "[%s] %s needs action: %s", self._relay_id, self._component, reason,
                 )
             return OutageAlert(
-                subject=f"[relayport] {self._relay_name}: {self._component} needs action",
+                subject=f"[relayport] {self._relay_id}: {self._component} needs action",
                 body=(
-                    f"The broker rejected the {self._relay_name} {self._component}: "
+                    f"The broker rejected the {self._relay_id} {self._component}: "
                     f"{reason}\n\n"
                     f"Retrying will not fix this. Update the relay's configuration "
                     f"(e.g. renew the API token) and redeploy. Failing since "
@@ -191,12 +193,12 @@ class OutageTracker:
         if first_alert:
             log.error(
                 "[%s] %s down for %s (%d failed checks): %s",
-                self._relay_name, self._component, duration, failures, reason,
+                self._relay_id, self._component, duration, failures, reason,
             )
         return OutageAlert(
-            subject=f"[relayport] {self._relay_name}: {self._component} down for {duration}",
+            subject=f"[relayport] {self._relay_id}: {self._component} down for {duration}",
             body=(
-                f"The {self._relay_name} {self._component} has been failing since "
+                f"The {self._relay_id} {self._component} has been failing since "
                 f"{since} ({duration}, {failures} failed checks in a row).\n\n"
                 f"Last error: {reason}\n\n"
                 f"Fills that depend on it are not being relayed until it "
@@ -221,13 +223,13 @@ class OutageTracker:
             self._alerted = False
 
         duration = format_duration(elapsed)
-        log.info("[%s] %s recovered after %s", self._relay_name, self._component, duration)
+        log.info("[%s] %s recovered after %s", self._relay_id, self._component, duration)
         if not alerted:
             return None
         return OutageAlert(
-            subject=f"[relayport] {self._relay_name}: {self._component} recovered",
+            subject=f"[relayport] {self._relay_id}: {self._component} recovered",
             body=(
-                f"The {self._relay_name} {self._component} is healthy again after "
+                f"The {self._relay_id} {self._component} is healthy again after "
                 f"{duration} (down since {since}).\n\n"
                 f"Check that fills executed during the outage were delivered: a "
                 f"poller catches up within its lookback window, but fills only "

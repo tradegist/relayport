@@ -36,7 +36,11 @@ from relay_core.poller_engine import (
     set_bridge_cursor,
     set_last_poll_ts,
 )
+from relay_core.relay_id import RelayId
 from shared import BuySell, Fill, Trade, to_epoch
+
+_IBKR = RelayId("ibkr")
+_KRAKEN = RelayId("kraken")
 
 # ── Fixtures ─────────────────────────────────────────────────────────
 
@@ -139,7 +143,7 @@ def _noop_parse(raw: str) -> tuple[list[Fill], list[str]]:
 
 def _set_poller(cfg: Any) -> None:
     """Set the poller config on the test relay in the context."""
-    relay = get_relay("ibkr")
+    relay = get_relay(_IBKR)
     relay.poller_configs = [cfg]
 
 
@@ -164,16 +168,16 @@ def _MockPollerConfig(
 
 class TestNamespaceHelpers:
     def test_meta_key_default_index(self) -> None:
-        assert _meta_key("ibkr", 0) == "ibkr:last_poll_ts"
+        assert _meta_key(_IBKR, 0) == "ibkr:last_poll_ts"
 
     def test_meta_key_secondary_poller(self) -> None:
-        assert _meta_key("ibkr", 1) == "ibkr:1:last_poll_ts"
+        assert _meta_key(_IBKR, 1) == "ibkr:1:last_poll_ts"
 
     def test_prefix_ids(self) -> None:
-        assert _prefix_ids("ibkr", ["a", "b"]) == ["ibkr:a", "ibkr:b"]
+        assert _prefix_ids(_IBKR, ["a", "b"]) == ["ibkr:a", "ibkr:b"]
 
     def test_strip_prefix(self) -> None:
-        assert _strip_prefix("ibkr", {"ibkr:a", "ibkr:b"}) == {"a", "b"}
+        assert _strip_prefix(_IBKR, {"ibkr:a", "ibkr:b"}) == {"a", "b"}
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -204,44 +208,44 @@ class TestInitDb:
 
 class TestBridgeCursor:
     def test_unset(self, meta_db: sqlite3.Connection) -> None:
-        assert get_last_bridge_seq(meta_db, "ibkr") == 0
-        assert get_last_bridge_id(meta_db, "ibkr") is None
+        assert get_last_bridge_seq(meta_db, _IBKR) == 0
+        assert get_last_bridge_id(meta_db, _IBKR) is None
 
     def test_set_and_get(self, meta_db: sqlite3.Connection) -> None:
-        set_bridge_cursor(meta_db, "ibkr", 42, "bridge-a")
-        assert get_last_bridge_seq(meta_db, "ibkr") == 42
-        assert get_last_bridge_id(meta_db, "ibkr") == "bridge-a"
+        set_bridge_cursor(meta_db, _IBKR, 42, "bridge-a")
+        assert get_last_bridge_seq(meta_db, _IBKR) == 42
+        assert get_last_bridge_id(meta_db, _IBKR) == "bridge-a"
 
     def test_none_id_clears_stored_id(self, meta_db: sqlite3.Connection) -> None:
-        set_bridge_cursor(meta_db, "ibkr", 42, "bridge-a")
-        set_bridge_cursor(meta_db, "ibkr", 43, None)
-        assert get_last_bridge_seq(meta_db, "ibkr") == 43
-        assert get_last_bridge_id(meta_db, "ibkr") is None
+        set_bridge_cursor(meta_db, _IBKR, 42, "bridge-a")
+        set_bridge_cursor(meta_db, _IBKR, 43, None)
+        assert get_last_bridge_seq(meta_db, _IBKR) == 43
+        assert get_last_bridge_id(meta_db, _IBKR) is None
 
     def test_relays_are_isolated(self, meta_db: sqlite3.Connection) -> None:
-        set_bridge_cursor(meta_db, "ibkr", 42, "bridge-a")
-        assert get_last_bridge_seq(meta_db, "kraken") == 0
-        assert get_last_bridge_id(meta_db, "kraken") is None
+        set_bridge_cursor(meta_db, _IBKR, 42, "bridge-a")
+        assert get_last_bridge_seq(meta_db, _KRAKEN) == 0
+        assert get_last_bridge_id(meta_db, _KRAKEN) is None
 
 
 class TestTimestampWatermark:
     def test_get_returns_zero_when_unset(self, meta_db: sqlite3.Connection) -> None:
-        assert get_last_poll_ts(meta_db, "ibkr") == 0
+        assert get_last_poll_ts(meta_db, _IBKR) == 0
 
     def test_set_and_get(self, meta_db: sqlite3.Connection) -> None:
-        set_last_poll_ts(meta_db, 1743681600, "ibkr")
-        assert get_last_poll_ts(meta_db, "ibkr") == 1743681600
+        set_last_poll_ts(meta_db, 1743681600, _IBKR)
+        assert get_last_poll_ts(meta_db, _IBKR) == 1743681600
 
     def test_update_overwrites(self, meta_db: sqlite3.Connection) -> None:
-        set_last_poll_ts(meta_db, 1743508800, "ibkr")
-        set_last_poll_ts(meta_db, 1743681600, "ibkr")
-        assert get_last_poll_ts(meta_db, "ibkr") == 1743681600
+        set_last_poll_ts(meta_db, 1743508800, _IBKR)
+        set_last_poll_ts(meta_db, 1743681600, _IBKR)
+        assert get_last_poll_ts(meta_db, _IBKR) == 1743681600
 
     def test_different_relays_isolated(self, meta_db: sqlite3.Connection) -> None:
-        set_last_poll_ts(meta_db, 1743508800, "ibkr")
-        set_last_poll_ts(meta_db, 1746057600, "ibkr", poller_index=1)
-        assert get_last_poll_ts(meta_db, "ibkr") == 1743508800
-        assert get_last_poll_ts(meta_db, "ibkr", poller_index=1) == 1746057600
+        set_last_poll_ts(meta_db, 1743508800, _IBKR)
+        set_last_poll_ts(meta_db, 1746057600, _IBKR, poller_index=1)
+        assert get_last_poll_ts(meta_db, _IBKR) == 1743508800
+        assert get_last_poll_ts(meta_db, _IBKR, poller_index=1) == 1746057600
 
     def test_legacy_string_value_discarded(self, meta_db: sqlite3.Connection) -> None:
         """Pre-refactor deployments stored ISO/compact strings in the meta DB.
@@ -256,7 +260,7 @@ class TestTimestampWatermark:
             ("ibkr:last_poll_ts", "2025-04-03T12:00:00"),
         )
         meta_db.commit()
-        assert get_last_poll_ts(meta_db, "ibkr") == 0
+        assert get_last_poll_ts(meta_db, _IBKR) == 0
 
 
 class TestPruneOld:
@@ -303,7 +307,7 @@ class TestListenerTimestampCrossCheck:
         fills: list[Fill],
     ) -> None:
         _set_poller(_MockPollerConfig(parse=lambda _raw: (fills, [])))
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
     def test_warns_on_wrong_timezone(
         self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
@@ -368,17 +372,17 @@ class TestPollOnce:
         parse = MagicMock(return_value=([], []))
         _set_poller(_MockPollerConfig(fetch=failing_fetch, parse=parse))
         with pytest.raises(FetchError, match=r"\[1012\] Token has expired"):
-            poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+            poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         parse.assert_not_called()
         mock_notify.assert_not_called()
-        assert get_last_poll_ts(meta_db, "ibkr") == 0
+        assert get_last_poll_ts(meta_db, _IBKR) == 0
 
     def test_no_fills_returns_empty(
         self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
         cfg = _MockPollerConfig()
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert result == []
 
     @patch("relay_core.poller_engine.notify")
@@ -392,7 +396,7 @@ class TestPollOnce:
             parse=lambda _: ([fill], []),
         )
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert len(result) == 1
         assert result[0].symbol == "AAPL"
         mock_notify.assert_called_once()
@@ -411,7 +415,7 @@ class TestPollOnce:
             parse=lambda _: ([fill], []),
         )
         _set_poller(cfg)
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         # Verify stored with prefix
         found = get_processed_ids(dedup_db, {"ibkr:TX99"})
@@ -435,7 +439,7 @@ class TestPollOnce:
             parse=lambda _: ([fill], []),
         )
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert result == []
         mock_notify.assert_not_called()
 
@@ -450,15 +454,15 @@ class TestPollOnce:
             parse=lambda _: ([fill], []),
         )
         _set_poller(cfg)
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
-        assert get_last_poll_ts(meta_db, "ibkr") == to_epoch("2025-04-03T15:00:00")
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
+        assert get_last_poll_ts(meta_db, _IBKR) == to_epoch("2025-04-03T15:00:00")
 
     @patch("relay_core.poller_engine.notify")
     def test_watermark_pre_filters_old_fills(
         self, mock_notify: MagicMock,
         dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
-        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), "ibkr")
+        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), _IBKR)
 
         old_fill = _make_fill(execId="OLD", timestamp="2025-04-03T10:00:00")
         new_fill = _make_fill(execId="NEW", timestamp="2025-04-03T13:00:00")
@@ -468,7 +472,7 @@ class TestPollOnce:
             parse=lambda _: ([old_fill, new_fill], []),
         )
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert len(result) == 1
 
         # Only NEW should be processed (with prefix)
@@ -487,7 +491,7 @@ class TestPollOnce:
             parse=lambda _: ([fill], ["Unknown attr: fakeField"]),
         )
         _set_poller(cfg)
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         sent_payload = mock_notify.call_args[0][1]
         assert "Unknown attr: fakeField" in sent_payload.errors
 
@@ -505,7 +509,7 @@ class TestPollOnce:
         )
         _set_poller(cfg)
         result = poll_once(
-            "ibkr", dedup_conn=dedup_db, meta_conn=meta_db,
+            _IBKR, dedup_conn=dedup_db, meta_conn=meta_db,
             replay=1,
         )
         assert len(result) == 1
@@ -526,11 +530,11 @@ class TestPollOnce:
 
         # Process as ibkr
         _set_poller(cfg)
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         # Same exec ID as ibkr should now be deduped
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert result == []
 
     @patch("relay_core.poller_engine.notify")
@@ -546,7 +550,7 @@ class TestPollOnce:
             parse=lambda _: ([f1, f2], []),
         )
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert len(result) == 2
         mock_notify.assert_called_once()
         sent_payload = mock_notify.call_args[0][1]
@@ -560,11 +564,11 @@ class TestPollOnce:
         dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
         """Fill with timestamp == watermark passes the >= filter and is processed."""
-        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), "ibkr")
+        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), _IBKR)
         fill = _make_fill(execId="BOUNDARY", timestamp="2025-04-03T12:00:00")
         cfg = _MockPollerConfig(parse=lambda _: ([fill], []))
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert len(result) == 1
         assert "ibkr:BOUNDARY" in get_processed_ids(dedup_db, {"ibkr:BOUNDARY"})
 
@@ -579,11 +583,11 @@ class TestPollOnce:
         that was never processed should still be absent from the dedup DB after
         being filtered out, confirming it never reached that layer.
         """
-        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), "ibkr")
+        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), _IBKR)
         old_fill = _make_fill(execId="OLD_UNSEEN", timestamp="2025-04-03T11:00:00")
         cfg = _MockPollerConfig(parse=lambda _: ([old_fill], []))
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert result == []
         mock_notify.assert_not_called()
         assert "ibkr:OLD_UNSEEN" not in get_processed_ids(dedup_db, {"ibkr:OLD_UNSEEN"})
@@ -599,13 +603,13 @@ class TestPollOnce:
         in a previous cycle, its timestamp equals the watermark (the common case
         because watermark is set to max_ts of the last processed batch).
         """
-        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), "ibkr")
+        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), _IBKR)
         mark_processed_batch(dedup_db, ["ibkr:TX1"])
 
         fill = _make_fill(execId="TX1", timestamp="2025-04-03T12:00:00")
         cfg = _MockPollerConfig(parse=lambda _: ([fill], []))
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert result == []
         mock_notify.assert_not_called()
 
@@ -619,17 +623,17 @@ class TestPollOnce:
         When a candidate with a higher timestamp is blocked by dedup, the watermark
         must not advance past the highest timestamp that was actually processed.
         """
-        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), "ibkr")
+        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), _IBKR)
         mark_processed_batch(dedup_db, ["ibkr:ALREADY_SEEN"])
 
         already_seen = _make_fill(execId="ALREADY_SEEN", timestamp="2025-04-03T15:00:00")
         new_fill = _make_fill(execId="NEW", timestamp="2025-04-03T13:00:00")
         cfg = _MockPollerConfig(parse=lambda _: ([already_seen, new_fill], []))
         _set_poller(cfg)
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         # Watermark reflects max of new fills only, not the dedup-blocked one
-        assert get_last_poll_ts(meta_db, "ibkr") == to_epoch("2025-04-03T13:00:00")
+        assert get_last_poll_ts(meta_db, _IBKR) == to_epoch("2025-04-03T13:00:00")
 
     @patch("relay_core.poller_engine.notify")
     def test_all_fills_filtered_by_watermark_no_webhook_no_dedup_write(
@@ -637,15 +641,15 @@ class TestPollOnce:
         dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
         """When all fills are older than the watermark: no webhook, watermark unchanged, nothing written to dedup."""
-        set_last_poll_ts(meta_db, to_epoch("2025-04-03T15:00:00"), "ibkr")
+        set_last_poll_ts(meta_db, to_epoch("2025-04-03T15:00:00"), _IBKR)
         old1 = _make_fill(execId="OLD1", timestamp="2025-04-03T10:00:00")
         old2 = _make_fill(execId="OLD2", timestamp="2025-04-03T11:00:00")
         cfg = _MockPollerConfig(parse=lambda _: ([old1, old2], []))
         _set_poller(cfg)
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert result == []
         mock_notify.assert_not_called()
-        assert get_last_poll_ts(meta_db, "ibkr") == to_epoch("2025-04-03T15:00:00")
+        assert get_last_poll_ts(meta_db, _IBKR) == to_epoch("2025-04-03T15:00:00")
         assert len(get_processed_ids(dedup_db, {"ibkr:OLD1", "ibkr:OLD2"})) == 0
 
     @patch("relay_core.poller_engine.notify")
@@ -659,21 +663,21 @@ class TestPollOnce:
         a full poll_once() cycle on index 1 (no watermark) and confirms the
         fill is processed and only the index 1 watermark is updated.
         """
-        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), "ibkr", poller_index=0)
+        set_last_poll_ts(meta_db, to_epoch("2025-04-03T12:00:00"), _IBKR, poller_index=0)
 
         fill = _make_fill(execId="TX_IDX1", timestamp="2025-04-03T10:00:00")
         cfg_idx1 = _MockPollerConfig(parse=lambda _: ([fill], []))
-        relay = get_relay("ibkr")
+        relay = get_relay(_IBKR)
         relay.poller_configs = [_MockPollerConfig(), cfg_idx1]
 
-        result = poll_once("ibkr", poller_index=1, dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, poller_index=1, dedup_conn=dedup_db, meta_conn=meta_db)
         assert len(result) == 1
         mock_notify.assert_called_once()
 
         # Index 0 watermark untouched
-        assert get_last_poll_ts(meta_db, "ibkr", poller_index=0) == to_epoch("2025-04-03T12:00:00")
+        assert get_last_poll_ts(meta_db, _IBKR, poller_index=0) == to_epoch("2025-04-03T12:00:00")
         # Index 1 watermark now reflects what it processed
-        assert get_last_poll_ts(meta_db, "ibkr", poller_index=1) == to_epoch("2025-04-03T10:00:00")
+        assert get_last_poll_ts(meta_db, _IBKR, poller_index=1) == to_epoch("2025-04-03T10:00:00")
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -704,7 +708,7 @@ class TestOrderLevelDedup:
         cfg = _MockPollerConfig(parse=lambda _: ([rest_fill], []))
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert result == []
         mock_notify.assert_not_called()
@@ -722,7 +726,7 @@ class TestOrderLevelDedup:
         cfg = _MockPollerConfig(parse=lambda _: ([fill], []))
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert len(result) == 1
         mock_notify.assert_called_once()
@@ -740,7 +744,7 @@ class TestOrderLevelDedup:
         cfg = _MockPollerConfig(parse=lambda _: ([fill], []))
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert len(result) == 1
         mock_notify.assert_called_once()
@@ -763,7 +767,7 @@ class TestOrderLevelDedup:
         cfg = _MockPollerConfig(parse=lambda _: ([fill], []), interval=60)
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert len(result) == 1
         mock_notify.assert_called_once()
@@ -797,7 +801,7 @@ class TestDispatchOrdering:
 
         cfg = _MockPollerConfig(parse=lambda _: ([f_late, f_early, f_mid], []))
         _set_poller(cfg)
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         sent_payload = mock_notify.call_args[0][1]
         timestamps = [t.timestamp for t in sent_payload.data]
@@ -824,7 +828,7 @@ class TestDispatchOrdering:
 
         cfg = _MockPollerConfig(parse=lambda _: ([f_late, f_early, f_mid], []))
         _set_poller(cfg)
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db, replay=3)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db, replay=3)
 
         sent_payload = mock_notify.call_args[0][1]
         timestamps = [t.timestamp for t in sent_payload.data]
@@ -858,14 +862,14 @@ class TestInFlightDeferral:
         cfg = _MockPollerConfig(parse=lambda _: ([fill], []))
         _set_poller(cfg)
 
-        INFLIGHT_ORDERS.register("ibkr", {"ORD1"})
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        INFLIGHT_ORDERS.register(_IBKR, {"ORD1"})
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert result == []
         mock_notify.assert_not_called()
         assert get_processed_ids(dedup_db, {"ibkr:TX1"}) == set()
         # Watermark untouched — the fill must survive the pre-filter next cycle.
-        assert get_last_poll_ts(meta_db, "ibkr") == 0
+        assert get_last_poll_ts(meta_db, _IBKR) == 0
 
     @patch("relay_core.poller_engine.notify")
     def test_released_order_sent_on_next_cycle(
@@ -876,11 +880,11 @@ class TestInFlightDeferral:
         cfg = _MockPollerConfig(parse=lambda _: ([fill], []))
         _set_poller(cfg)
 
-        INFLIGHT_ORDERS.register("ibkr", {"ORD1"})
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
-        INFLIGHT_ORDERS.release("ibkr", {"ORD1"})
+        INFLIGHT_ORDERS.register(_IBKR, {"ORD1"})
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
+        INFLIGHT_ORDERS.release(_IBKR, {"ORD1"})
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert len(result) == 1
         mock_notify.assert_called_once()
         assert get_processed_ids(dedup_db, {"ibkr:TX1"}) == {"ibkr:TX1"}
@@ -897,8 +901,8 @@ class TestInFlightDeferral:
         cfg = _MockPollerConfig(parse=lambda _: ([held, free], []))
         _set_poller(cfg)
 
-        INFLIGHT_ORDERS.register("ibkr", {"ORD_HELD"})
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        INFLIGHT_ORDERS.register(_IBKR, {"ORD_HELD"})
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert [t.orderId for t in result] == ["ORD_FREE"]
         sent_payload = mock_notify.call_args[0][1]
@@ -920,14 +924,14 @@ class TestInFlightDeferral:
         cfg = _MockPollerConfig(parse=lambda _: ([held, free], []))
         _set_poller(cfg)
 
-        INFLIGHT_ORDERS.register("ibkr", {"ORD_HELD"})
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        INFLIGHT_ORDERS.register(_IBKR, {"ORD_HELD"})
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
-        assert get_last_poll_ts(meta_db, "ibkr") == to_epoch("2025-04-03T10:00:00")
+        assert get_last_poll_ts(meta_db, _IBKR) == to_epoch("2025-04-03T10:00:00")
 
         # Listener failed and released without marking → next cycle delivers.
-        INFLIGHT_ORDERS.release("ibkr", {"ORD_HELD"})
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        INFLIGHT_ORDERS.release(_IBKR, {"ORD_HELD"})
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert [t.orderId for t in result] == ["ORD_HELD"]
 
     @patch("relay_core.poller_engine.notify")
@@ -945,10 +949,10 @@ class TestInFlightDeferral:
         cfg = _MockPollerConfig(parse=lambda _: ([free, held], []))
         _set_poller(cfg)
 
-        INFLIGHT_ORDERS.register("ibkr", {"ORD_HELD"})
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        INFLIGHT_ORDERS.register(_IBKR, {"ORD_HELD"})
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
-        assert get_last_poll_ts(meta_db, "ibkr") == to_epoch("2025-04-03T10:00:00")
+        assert get_last_poll_ts(meta_db, _IBKR) == to_epoch("2025-04-03T10:00:00")
 
 
 # ═════════════════════════════════════════════════════════════════════
@@ -986,12 +990,12 @@ class TestBookTradeCrossPathDedup:
         dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
         # Listener notified the assignment first (bridge-first ordering).
-        mark_book_trade_keys(dedup_db, "ibkr", "ws", [_TSLA_KEY])
-        get_relay("ibkr").book_trade_key = _bt_key
+        mark_book_trade_keys(dedup_db, _IBKR, "ws", [_TSLA_KEY])
+        get_relay(_IBKR).book_trade_key = _bt_key
         cfg = _MockPollerConfig(parse=lambda _: ([_assignment_fill()], []))
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert result == []
         mock_notify.assert_not_called()
@@ -1009,11 +1013,11 @@ class TestBookTradeCrossPathDedup:
     ) -> None:
         # Poller-first ordering (the production incident): fill must
         # notify normally and leave a poll-source key for the listener.
-        get_relay("ibkr").book_trade_key = _bt_key
+        get_relay(_IBKR).book_trade_key = _bt_key
         cfg = _MockPollerConfig(parse=lambda _: ([_assignment_fill()], []))
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert len(result) == 1
         mock_notify.assert_called_once()
@@ -1028,12 +1032,12 @@ class TestBookTradeCrossPathDedup:
     ) -> None:
         # Two identical single-path events (partial assignment tranches)
         # must both notify — a poll key must not suppress a poll fill.
-        mark_book_trade_keys(dedup_db, "ibkr", "poll", [_TSLA_KEY])
-        get_relay("ibkr").book_trade_key = _bt_key
+        mark_book_trade_keys(dedup_db, _IBKR, "poll", [_TSLA_KEY])
+        get_relay(_IBKR).book_trade_key = _bt_key
         cfg = _MockPollerConfig(parse=lambda _: ([_assignment_fill()], []))
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert len(result) == 1
         mock_notify.assert_called_once()
@@ -1043,13 +1047,13 @@ class TestBookTradeCrossPathDedup:
         self, mock_notify: MagicMock,
         dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
-        mark_book_trade_keys(dedup_db, "ibkr", "ws", [_TSLA_KEY])
-        get_relay("ibkr").book_trade_key = _bt_key
+        mark_book_trade_keys(dedup_db, _IBKR, "ws", [_TSLA_KEY])
+        get_relay(_IBKR).book_trade_key = _bt_key
         normal = _make_fill(execId="N1", symbol="TSLA", volume=100.0, price=335.0)
         cfg = _MockPollerConfig(parse=lambda _: ([normal], []))
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         # Normal fill (no book-trade marker) never touches the key —
         # notified, key row untouched.
@@ -1064,14 +1068,14 @@ class TestBookTradeCrossPathDedup:
         self, mock_notify: MagicMock,
         dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
-        mark_book_trade_keys(dedup_db, "ibkr", "ws", [_TSLA_KEY])
-        get_relay("ibkr").book_trade_key = _bt_key
+        mark_book_trade_keys(dedup_db, _IBKR, "ws", [_TSLA_KEY])
+        get_relay(_IBKR).book_trade_key = _bt_key
         bt = _assignment_fill()
         normal = _make_fill(execId="N1", symbol="MSFT")
         cfg = _MockPollerConfig(parse=lambda _: ([bt, normal], []))
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert [t.symbol for t in result] == ["MSFT"]
         mock_notify.assert_called_once()
@@ -1083,11 +1087,11 @@ class TestBookTradeCrossPathDedup:
     ) -> None:
         # Default relay (book_trade_key=None): tagged fills flow through
         # untouched even when a matching ws key exists.
-        mark_book_trade_keys(dedup_db, "ibkr", "ws", [_TSLA_KEY])
+        mark_book_trade_keys(dedup_db, _IBKR, "ws", [_TSLA_KEY])
         cfg = _MockPollerConfig(parse=lambda _: ([_assignment_fill()], []))
         _set_poller(cfg)
 
-        result = poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert len(result) == 1
         mock_notify.assert_called_once()
@@ -1129,7 +1133,7 @@ class TestDeliveryRecording:
             return dict(conn.execute("SELECT notifier_id, state FROM deliveries"))
 
     def _set_relay(self, notifiers: list[MagicMock], fill: Fill) -> None:
-        relay = get_relay("ibkr")
+        relay = get_relay(_IBKR)
         relay.records_deliveries = True
         relay.notifiers = list(notifiers)
         _set_poller(_MockPollerConfig(fetch=lambda: "<xml/>", parse=lambda _: ([fill], [])))
@@ -1141,8 +1145,8 @@ class TestDeliveryRecording:
     ) -> None:
         paused = [PausedNotifier(id="p", name="Sheet")]
         self._set_relay([], _make_fill())
-        get_relay("ibkr").paused_notifiers = paused
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        get_relay(_IBKR).paused_notifiers = paused
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         kwargs = mock_notify.call_args.kwargs
         assert kwargs["record_deliveries"] is True
         assert kwargs["paused_notifiers"] is paused
@@ -1153,7 +1157,7 @@ class TestDeliveryRecording:
         dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
         _set_poller(_MockPollerConfig(fetch=lambda: "<xml/>", parse=lambda _: ([_make_fill()], [])))
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert mock_notify.call_args.kwargs["record_deliveries"] is False
 
     @patch("relay_core.poller_engine.notify")
@@ -1164,7 +1168,7 @@ class TestDeliveryRecording:
         """A replay re-sends on purpose; a recorded row would hold it back."""
         mark_processed_batch(dedup_db, ["ibkr:TX1"])
         self._set_relay([], _make_fill(execId="TX1"))
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db, replay=1)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db, replay=1)
         mock_notify.assert_called_once()
         assert "record_deliveries" not in mock_notify.call_args.kwargs
         assert "paused_notifiers" not in mock_notify.call_args.kwargs
@@ -1175,10 +1179,10 @@ class TestDeliveryRecording:
         fill = _make_fill(execId="P1")
         self._set_relay([_console_notifier("a"), _console_notifier("b", _http_503())], fill)
 
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert get_processed_ids(dedup_db, {"ibkr:P1"}) == {"ibkr:P1"}
-        assert get_last_poll_ts(meta_db, "ibkr") == to_epoch(fill.timestamp)
+        assert get_last_poll_ts(meta_db, _IBKR) == to_epoch(fill.timestamp)
         assert self._delivery_states() == {"a": "delivered", "b": "retrying"}
 
     def test_next_cycle_does_not_resend_a_queued_delivery(
@@ -1186,8 +1190,8 @@ class TestDeliveryRecording:
     ) -> None:
         a, b = _console_notifier("a"), _console_notifier("b", _http_503())
         self._set_relay([a, b], _make_fill(execId="P1"))
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert a.send.call_count == 1
         assert b.send.call_count == 1
 
@@ -1201,10 +1205,10 @@ class TestDeliveryRecording:
             "relay_core.deliveries.recorder.DeliveryRecorder.queue_retry",
             side_effect=RetryNotQueuedError("cannot queue"),
         ), pytest.raises(RetryNotQueuedError):
-            poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+            poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert get_processed_ids(dedup_db, {"ibkr:Q1"}) == set()
-        assert get_last_poll_ts(meta_db, "ibkr") == 0
+        assert get_last_poll_ts(meta_db, _IBKR) == 0
 
     def test_resend_after_unqueued_retry_skips_the_notifier_that_has_it(
         self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
@@ -1215,10 +1219,10 @@ class TestDeliveryRecording:
             "relay_core.deliveries.recorder.DeliveryRecorder.queue_retry",
             side_effect=RetryNotQueuedError("cannot queue"),
         ), pytest.raises(RetryNotQueuedError):
-            poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+            poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         b.send.side_effect = None
-        poll_once("ibkr", dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
         assert a.send.call_count == 1
         assert b.send.call_count == 2

@@ -179,13 +179,13 @@ describe("mapServerErrors", () => {
       mapServerErrors({
         "settings.url": "URL has no host",
         "secrets.secret": "String should have at least 1 character",
-        "relays.0": "Input should be 'ibkr' or 'kraken'",
+        "relays.0": "Unknown relay",
       }),
     ).toEqual({
       errors: {
         url: "URL has no host",
         secret: "String should have at least 1 character",
-        relays: "Input should be 'ibkr' or 'kraken'",
+        relays: "Unknown relay",
       },
       unmapped: [],
     });

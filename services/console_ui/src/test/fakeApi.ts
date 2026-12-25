@@ -7,7 +7,9 @@ import type {
   NotifierListResponse,
   NotifierPatch,
   NotifierTestResult,
+  RelayId,
   RelayName,
+  RelaySummary,
   SecretStatus,
 } from "../api/types";
 
@@ -60,6 +62,11 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
   });
 }
 
+/** A relay defined in env: its env name is its id, its broker and its name. */
+export function envRelay(name: RelayName): RelaySummary {
+  return { id: name, broker: name, name };
+}
+
 /**
  * An in-memory stand-in for the console API, installed over `fetch`.
  *
@@ -69,7 +76,7 @@ function json(status: number, body: unknown, headers: Record<string, string> = {
  */
 export class FakeApi {
   notifiers: Notifier[];
-  relays: RelayName[];
+  relays: RelaySummary[];
   /** Notifier id → delivery summary; null = the delivery records are unreadable. */
   deliverySummaries: NotifierListResponse["deliverySummaries"] = {};
   debugOverrideActive = false;
@@ -88,12 +95,12 @@ export class FakeApi {
   constructor(
     options: {
       notifiers?: Notifier[];
-      relays?: RelayName[];
+      relays?: RelaySummary[];
       signedIn?: boolean;
     } = {},
   ) {
     this.notifiers = options.notifiers ?? [makeNotifier()];
-    this.relays = options.relays ?? ["ibkr"];
+    this.relays = options.relays ?? [envRelay("ibkr")];
     this.signedIn = options.signedIn ?? true;
   }
 
@@ -153,7 +160,7 @@ export class FakeApi {
       return new Response(null, { status: 204 });
     }
     if (method === "GET" && path === "/relays") {
-      return json(200, { relays: this.relays.map((name) => ({ name })) });
+      return json(200, { relays: this.relays });
     }
     if (path === "/notifiers") {
       if (method === "GET") {
@@ -164,7 +171,10 @@ export class FakeApi {
         };
         return json(200, list);
       }
-      const created = this.create(body as NotifierCreate);
+      const payload = body as NotifierCreate;
+      const unknown = this.findUnknownRelays(payload.relays, []);
+      if (unknown !== null) return json(400, { error: "Invalid request", fields: unknown });
+      const created = this.create(payload);
       this.notifiers = [...this.notifiers, created];
       return json(201, created);
     }
@@ -181,9 +191,31 @@ export class FakeApi {
       this.notifiers = this.notifiers.filter((notifier) => notifier.id !== id);
       return new Response(null, { status: 204 });
     }
-    const updated = this.patch(existing, body as NotifierPatch);
+    const patch = body as NotifierPatch;
+    if ("relays" in patch) {
+      const unknown = this.findUnknownRelays(patch.relays ?? null, existing.relays ?? []);
+      if (unknown !== null) return json(400, { error: "Invalid request", fields: unknown });
+    }
+    const updated = this.patch(existing, patch);
     this.notifiers = this.notifiers.map((notifier) => (notifier.id === id ? updated : notifier));
     return json(200, updated);
+  }
+
+  /**
+   * As the real API: a scope may only name relays the instance runs. A relay
+   * the notifier is already scoped to may stay, even when it no longer runs.
+   */
+  private findUnknownRelays(
+    scope: readonly RelayId[] | null,
+    alreadyInScope: readonly RelayId[],
+  ): Record<string, string> | null {
+    const fields: Record<string, string> = {};
+    (scope ?? []).forEach((id, position) => {
+      const isRunning = this.relays.some((relay) => relay.id === id);
+      if (!isRunning && !alreadyInScope.includes(id))
+        fields[`relays.${position}`] = "Unknown relay";
+    });
+    return Object.keys(fields).length === 0 ? null : fields;
   }
 
   private session(): Response {

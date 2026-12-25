@@ -31,6 +31,8 @@ is guarded by a ``threading.Lock`` (never an ``asyncio.Lock``).
 import threading
 from collections.abc import Iterable
 
+from .relay_id import RelayId
+
 
 class InFlightOrders:
     """Process-wide, thread-safe multiset of orders currently being notified."""
@@ -40,33 +42,33 @@ class InFlightOrders:
         self._counts: dict[str, int] = {}
 
     @staticmethod
-    def _key(relay_name: str, order_id: str) -> str:
-        return f"{relay_name}:{order_id}"
+    def _key(relay_id: RelayId, order_id: str) -> str:
+        return f"{relay_id}:{order_id}"
 
-    def register(self, relay_name: str, order_ids: Iterable[str]) -> None:
+    def register(self, relay_id: RelayId, order_ids: Iterable[str]) -> None:
         """Mark orders as in flight. Pair every call with ``release`` in a finally."""
         with self._lock:
             for oid in order_ids:
-                key = self._key(relay_name, oid)
+                key = self._key(relay_id, oid)
                 self._counts[key] = self._counts.get(key, 0) + 1
 
-    def release(self, relay_name: str, order_ids: Iterable[str]) -> None:
+    def release(self, relay_id: RelayId, order_ids: Iterable[str]) -> None:
         """Undo one ``register`` for each order. Safe on unknown ids."""
         with self._lock:
             for oid in order_ids:
-                key = self._key(relay_name, oid)
+                key = self._key(relay_id, oid)
                 count = self._counts.get(key, 0)
                 if count <= 1:
                     self._counts.pop(key, None)
                 else:
                     self._counts[key] = count - 1
 
-    def intersect(self, relay_name: str, order_ids: Iterable[str]) -> set[str]:
-        """Return the subset of *order_ids* currently in flight for *relay_name*."""
+    def intersect(self, relay_id: RelayId, order_ids: Iterable[str]) -> set[str]:
+        """Return the subset of *order_ids* currently in flight for *relay_id*."""
         with self._lock:
             return {
                 oid for oid in order_ids
-                if self._key(relay_name, oid) in self._counts
+                if self._key(relay_id, oid) in self._counts
             }
 
 
