@@ -13,7 +13,7 @@ _FALSE = ("0", "false", "no", "")
 def is_web_console_enabled() -> bool:
     """Read WEB_CONSOLE_ENABLED (default: off).
 
-    When on, notifiers come from the console's config store instead of env
+    When on, notifiers come from the console db instead of env
     vars, and the console API is served.
 
     Raises:

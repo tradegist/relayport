@@ -20,7 +20,7 @@ from collections.abc import Callable
 from pydantic import ValidationError
 
 from relay_core.alerter import send_alert
-from relay_core.console_db.connection import connect as connect_config_store
+from relay_core.console_db.connection import connect as connect_console_db
 from relay_core.console_db.notifiers import list_notifiers
 from relay_core.notifier import is_retryable_error, short_failure_reason
 from relay_core.notifier.base import BaseNotifier
@@ -40,7 +40,7 @@ PRUNE_INTERVAL_S = 24 * 3600
 
 
 def _load_notifier_records() -> dict[str, NotifierRecord]:
-    with connect_config_store() as conn:
+    with connect_console_db() as conn:
         return {record.id: record for record in load_records(list_notifiers(conn))}
 
 

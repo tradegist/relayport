@@ -141,7 +141,7 @@ async def amain() -> None:
     """Load all relays, start API server, pollers, and listeners."""
     configure_logging()
     if is_web_console_enabled():
-        # Before anything reads the console's config store: sign-in needs
+        # Before anything reads the console db: sign-in needs
         # the admin's row, and a password changed in env must end the
         # admin's sessions before the API serves a request.
         sync_admin_from_env(now=int(time.time()))
@@ -170,7 +170,7 @@ async def amain() -> None:
         relay.poll_locks = [asyncio.Lock() for _ in relay.poller_configs]
 
     # The deliveries db exists only with the web console: its rows are
-    # keyed on the notifier ids of the console's config store.
+    # keyed on the notifier ids of the console db.
     deliveries_db_enabled = is_web_console_enabled()
     if deliveries_db_enabled:
         validate_delivery_settings()

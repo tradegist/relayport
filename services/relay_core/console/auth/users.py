@@ -39,7 +39,7 @@ def sync_admin_from_env(*, now: int, db_path: str | None = None) -> UserId:
 
     Raises:
         SystemExit: When ``CONSOLE_USER`` or ``CONSOLE_PASSWORD`` is invalid,
-            or the config store cannot be read or written.
+            or the console db cannot be read or written.
     """
     sign_in_name = get_admin_sign_in_name()
     password = get_console_password()
@@ -66,7 +66,7 @@ def sync_admin_from_env(*, now: int, db_path: str | None = None) -> UserId:
     except (sqlite3.Error, OSError) as exc:
         # The type only: the message can hold the file path.
         raise SystemExit(
-            "Cannot create or update the web console admin in the config store "
+            "Cannot create or update the web console admin in the console db "
             f"({type(exc).__name__}) — check CONSOLE_DB_PATH and the relay-config volume"
         ) from exc
 

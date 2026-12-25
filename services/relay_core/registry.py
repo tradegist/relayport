@@ -132,7 +132,7 @@ def load_relays() -> list[BrokerRelay]:
     """Load all configured relays from RELAYS env var.
 
     Notifiers come from env vars, or — when ``WEB_CONSOLE_ENABLED`` is on —
-    from the web console's config store (seeded from env on first boot).
+    from the console db (seeded from env on first boot).
     Relays named in ``FAKE_FILL_RELAYS`` (development only) are loaded after
     them, without their broker adapter.
 
@@ -159,7 +159,7 @@ def load_relays() -> list[BrokerRelay]:
         else:
             notifiers = notifiers_for_relay(console_records, name)
             log.info(
-                "Relay %s: %d notifier(s) from the web console store",
+                "Relay %s: %d notifier(s) from the console db",
                 name, len(notifiers),
             )
         retries, retry_delay_ms = load_retry_config(prefix=prefix)

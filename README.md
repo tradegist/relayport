@@ -383,7 +383,7 @@ Configuration is split across three environment files, plus an optional fourth f
 | `ALERT_EMAIL_FROM`                  | No       | `onboarding@resend.dev` | Optional sender address (must be verified in Resend for production use)                                                        |
 | `ALERT_COOLDOWN_MINUTES`            | No       | `60`                    | Suppress duplicate alerts with the same key within this window (also the reminder cadence of outage alerts)                    |
 | `OUTAGE_ALERT_MINUTES`              | No       | `15`                    | Email when a poller or listener keeps failing this long (see [Outage alerts](#operational-alerts)). `0` disables. Relay override: `{RELAY}_OUTAGE_ALERT_MINUTES` |
-| `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Turn on the [Web Console](#web-console): notifiers are managed in a web UI at `/console/` and kept in a config store instead of env vars |
+| `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Turn on the [Web Console](#web-console): notifiers are managed in a web UI at `/console/` and kept in the console db instead of env vars |
 | `CONSOLE_USER`                      | No       | `admin`                 | Web console admin's user name. No `@`, no spaces; not case-sensitive                                                           |
 | `CONSOLE_PASSWORD`                  | No\*     | —                       | Web console admin's password, 15 to 256 characters (required when `WEB_CONSOLE_ENABLED=true`). Only a hash of it is stored     |
 | `CONSOLE_SESSION_HOURS`             | No       | `24`                    | Hours a web console login stays valid (1–720)                                                                                  |
@@ -855,7 +855,7 @@ Outage state is in-memory. Restarting the relay mid-outage (e.g. `make sync`) re
 
 A web UI to manage notifiers, at `https://trade.example.com/console/`. It is off unless `WEB_CONSOLE_ENABLED=true`, and is being built in phases ([plan](docs/console-plan.md)): today it covers **notifiers** — list, add, edit, pause, delete, send a test delivery, and see each notifier's last delivery. Relays, alerts and trade history come later.
 
-With the console enabled, notifiers are no longer read from env vars. They live in a config store, and **every change applies to the running relays at once — no redeploy, no restart**. The relay also keeps a record of every delivery per notifier, and retries a notifier that failed while another one succeeded (see [Delivery records and retries](#delivery-records-and-retries)).
+With the console enabled, notifiers are no longer read from env vars. They live in the console db, and **every change applies to the running relays at once — no redeploy, no restart**. The relay also keeps a record of every delivery per notifier, and retries a notifier that failed while another one succeeded (see [Delivery records and retries](#delivery-records-and-retries)).
 
 ### Enabling it
 
@@ -868,16 +868,16 @@ CONSOLE_PASSWORD=<at least 15 characters — openssl rand -base64 24>
 
 > **Upgrading:** `CONSOLE_PASSWORD` needed 12 characters before and needs 15 now. With a shorter one the relay does not start, and `make sync` stops before pushing it. Replace it before deploying. Everyone signs in again once after the upgrade.
 
-On the **first boot** with the flag on, the notifiers configured in env (`NOTIFIERS`, `TARGET_WEBHOOK_URL`, `WEBHOOK_SECRET`, … including relay-prefixed overrides) are imported into the store **once**:
+On the **first boot** with the flag on, the notifiers configured in env (`NOTIFIERS`, `TARGET_WEBHOOK_URL`, `WEBHOOK_SECRET`, … including relay-prefixed overrides) are imported into the console db **once**:
 
 - A relay with no relay-prefixed notifier var uses the generic config. If every relay does, it becomes one notifier for **all relays**; otherwise it is scoped to the relays that use it.
 - A relay with any relay-prefixed notifier var (e.g. `IBKR_TARGET_WEBHOOK_URL`) gets its own notifier, scoped to that relay.
 
 Then deploy with `make sync LOCAL_FILES=1` (or `make deploy`) and open `https://trade.example.com/console/`. If the droplet already runs a version that includes the console, `make sync` is enough.
 
-From then on **the store wins on every boot**. The notifier env vars are ignored — a startup warning names the ones still set — and `make sync` no longer fails on them. It only warns, at the end of its output, when they would fail the first-boot import, because it cannot tell whether the store on the droplet is already seeded. Turning the flag back off returns to env-only behaviour; the store is kept but not read. The console API stops answering at once, but the `console` container (the static UI) is not removed by `make sync` — remove it on the droplet with `docker compose rm -sf console`.
+From then on **the console db wins on every boot**. The notifier env vars are ignored — a startup warning names the ones still set — and `make sync` no longer fails on them. It only warns, at the end of its output, when they would fail the first-boot import, because it cannot tell whether the console db on the droplet is already seeded. Turning the flag back off returns to env-only behaviour; the console db is kept but not read. The console API stops answering at once, but the `console` container (the static UI) is not removed by `make sync` — remove it on the droplet with `docker compose rm -sf console`.
 
-The store is a SQLite file on the `relay-config` Docker volume, so it survives deploys. Notifier secrets in it are stored in plaintext, owner-readable only — the same trust boundary as `.env` on the droplet. The admin's password is stored as an Argon2id hash.
+The console db is a SQLite file on the `relay-config` Docker volume, so it survives deploys. Notifier secrets in it are stored in plaintext, owner-readable only — the same trust boundary as `.env` on the droplet. The admin's password is stored as an Argon2id hash.
 
 ### Using it
 
@@ -899,7 +899,7 @@ Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASS
 
 ### Delivery records and retries
 
-With the console enabled, the relay writes one record per payload and notifier to a deliveries db (`deliveries.db`, next to the config store on the `relay-config` volume). A record is in one of four states:
+With the console enabled, the relay writes one record per payload and notifier to a deliveries db (`deliveries.db`, next to the console db on the `relay-config` volume). A record is in one of four states:
 
 | State       | Meaning                                                                                                   |
 | ----------- | --------------------------------------------------------------------------------------------------------- |

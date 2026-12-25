@@ -177,7 +177,7 @@ class TestSyncAdminFailsFast(_AdminTestCase):
         self.assertIn("CONSOLE_USER", str(ctx.exception))
         self.assertFalse(Path(self.db_path).exists())
 
-    def test_unusable_config_store(self) -> None:
+    def test_unusable_console_db(self) -> None:
         blocker = Path(self.db_path).parent / "not-a-directory"
         blocker.write_text("")
         with self.assertRaises(SystemExit) as ctx:
@@ -187,7 +187,7 @@ class TestSyncAdminFailsFast(_AdminTestCase):
 
 
 class TestStoreFromBeforeUsers(_AdminTestCase):
-    """A config store written by a build that had one shared password."""
+    """A console db written by a build that had one shared password."""
 
     def setUp(self) -> None:
         super().setUp()

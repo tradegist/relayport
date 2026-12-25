@@ -111,7 +111,7 @@ def _env_notifier_import_warnings() -> list[str]:
     """Web console on: warn, never block, when the first-boot import would fail.
 
     On its first boot with the console on, the relays service imports the
-    env notifier config into the console store (``records_from_env``) and
+    env notifier config into the console db (``records_from_env``) and
     exits if that fails. Once the store is seeded, the env notifier vars are
     ignored. The CLI cannot see whether the remote store is seeded, so a
     failure here is a warning, not a pre-deploy error.
@@ -127,7 +127,7 @@ def _env_notifier_import_warnings() -> list[str]:
         return [
             f"{exc}\n"
             "  On its first boot with WEB_CONSOLE_ENABLED on, the relays service "
-            "imports the env notifier config into the web console store, and it "
+            "imports the env notifier config into the console db, and it "
             "will not start while that import fails. If the store was seeded on "
             "an earlier boot, the env notifier vars are ignored and this can be "
             "disregarded; otherwise fix .env / .env.relays and sync again."
@@ -136,7 +136,7 @@ def _env_notifier_import_warnings() -> list[str]:
 
 
 def _pre_sync_hook() -> list[str]:
-    # Web console on: notifiers live in the console's config store, so the
+    # Web console on: notifiers live in the console db, so the
     # env notifier vars are only read by the one-time first-boot import —
     # checked as a warning, which sync prints at the end. The admin's login
     # (CONSOLE_USER, CONSOLE_PASSWORD) is validated: the relay refuses to

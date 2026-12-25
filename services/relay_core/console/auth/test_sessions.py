@@ -34,7 +34,7 @@ _OTHER_PASSWORD_HASH = hash_password(_OTHER_PASSWORD)
 
 
 class _UsersTestCase(unittest.TestCase):
-    """A throwaway config store holding an admin and one other user."""
+    """A throwaway console db holding an admin and one other user."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()

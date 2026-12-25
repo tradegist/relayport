@@ -1,4 +1,4 @@
-"""One-time import of the env-defined notifiers into the config store.
+"""One-time import of the env-defined notifiers into the console db.
 
 Runs on the first boot with the web console on. From then on the store is
 the source of truth and the notifier env vars are ignored.
@@ -93,7 +93,7 @@ def _record_from_env_config(
         )
         raise SystemExit(
             f"Cannot import the env-defined webhook notifier for {scope} into "
-            f"the web console store — {problems}"
+            f"the console db — {problems}"
         ) from None
     return WebhookRecord(
         id=new_notifier_id(),
@@ -187,4 +187,4 @@ def load_records_at_startup(
         try:
             return load_records(list_notifiers(conn))
         except StoreCorruptError as exc:
-            raise SystemExit(f"Web console config store is corrupted — {exc}") from exc
+            raise SystemExit(f"The console db is corrupted — {exc}") from exc

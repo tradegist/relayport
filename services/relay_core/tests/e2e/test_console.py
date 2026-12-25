@@ -1,7 +1,7 @@
 """Web console E2E — login, notifier CRUD and a real test delivery.
 
 Runs against the test stack, where docker-compose.test.yml turns the console
-on. The stack's config-store volume outlives a run, so every test removes
+on. The stack's console-db volume outlives a run, so every test removes
 what it creates and none depends on the store being empty.
 """
 

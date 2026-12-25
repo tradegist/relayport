@@ -1,4 +1,4 @@
-"""Unit tests for the notifiers table of the config store."""
+"""Unit tests for the notifiers table of the console db."""
 
 import dataclasses
 import tempfile

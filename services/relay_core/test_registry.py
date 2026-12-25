@@ -229,7 +229,7 @@ class TestFakeFillRelays(unittest.TestCase):
 
 
 class TestLoadRelaysWithWebConsole(unittest.TestCase):
-    """With WEB_CONSOLE_ENABLED on, notifiers come from the config store."""
+    """With WEB_CONSOLE_ENABLED on, notifiers come from the console db."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()

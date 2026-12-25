@@ -64,7 +64,7 @@ def create_body(**overrides: Any) -> dict[str, Any]:
 
 
 class ConsoleTestCase(AioHTTPTestCase):
-    """Console enabled, a throwaway config store, and two relays."""
+    """Console enabled, a throwaway console db, and two relays."""
 
     relay_names: tuple[str, ...] = ("ibkr", "kraken")
     extra_env: dict[str, str] = {}  # noqa: RUF012 — read-only class-level test config

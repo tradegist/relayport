@@ -1,4 +1,4 @@
-"""Unit tests for opening the web console config store file."""
+"""Unit tests for opening the console db file."""
 
 import stat
 import tempfile

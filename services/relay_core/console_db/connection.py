@@ -26,7 +26,7 @@ from .users import create_users_table
 
 
 def init_db(db_path: str | None = None) -> sqlite3.Connection:
-    """Open (or create) the config store and return a connection.
+    """Open (or create) the console db and return a connection.
 
     Called on every connection open, so the steady state must stay cheap:
     ``CREATE TABLE IF NOT EXISTS`` is a no-op once the tables exist, and a

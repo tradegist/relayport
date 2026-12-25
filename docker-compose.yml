@@ -44,7 +44,7 @@ services:
       # Fill audit log (relay_core/notifier/audit.py) — a named volume so the
       # 30-day history survives deploys, which recreate the container.
       - relay-logs:/data/logs
-      # Web console config store (relay_core/console/store.py) — notifiers and
+      # Console db (relay_core/console_db) — notifiers and
       # sessions. Only written when WEB_CONSOLE_ENABLED is on.
       - relay-config:/data/config
 
