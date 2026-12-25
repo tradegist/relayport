@@ -44,7 +44,6 @@ interface NotifierFormProps {
   /** Every stored notifier, to tell what a change leaves undelivered. */
   allNotifiers: readonly Notifier[];
   /** Relays the instance runs; null while that is not known. */
-  /** The relays this instance runs; null when they could not be loaded. */
   relays: readonly RelaySummary[] | null;
   debugOverrideActive: boolean;
   onSaved: () => void;

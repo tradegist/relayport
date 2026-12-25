@@ -30,7 +30,6 @@ from .webhook_settings import WebhookSecrets, WebhookSettings
 _WEBHOOK_TYPE = "webhook"
 
 
-
 @dataclass(frozen=True, slots=True)
 class WebhookRecord:
     """A stored webhook notifier, fully typed, secrets included."""

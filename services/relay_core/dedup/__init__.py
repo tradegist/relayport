@@ -57,7 +57,7 @@ def get_retention_days() -> int:
 # paths here via per-fill *economic* keys.
 #
 # Key rows are stored in ``processed_fills`` as synthetic exec_ids of
-# the form ``{relay}:bt:{src}:{key}`` (``order_id`` NULL). Real broker
+# the form ``{relay_id}:bt:{src}:{key}`` (``order_id`` NULL). Real broker
 # exec ids never start with ``bt:`` — that namespace is reserved by
 # convention for these rows. ``src`` is the engine that notified the
 # fill; a fill only ever consumes a key written by the OPPOSITE engine,

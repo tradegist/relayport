@@ -580,6 +580,30 @@ class TestScopeByRelayId(ConsoleTestCase):
         self.assertEqual(json.loads(mock_post.call_args.kwargs["content"])["relay"], "ibkr")
 
     @patch("relay_core.notifier.webhook.httpx.post")
+    async def test_saved_notifier_scoped_to_a_relay_that_no_longer_runs_can_be_tested(
+        self, mock_post: MagicMock,
+    ) -> None:
+        mock_post.return_value = MagicMock(status_code=200)
+        auth = await self._login()
+        created = await self._create(auth, relays=["ibkr"])
+        with connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE notifiers SET relays = ? WHERE id = ?",
+                (json.dumps(["not-running"]), created["id"]),
+            )
+            conn.commit()
+
+        # A body may repeat an absent relay that is already in the stored scope.
+        resp = await self.client.post(
+            f"{NOTIFIERS_PATH}/{created['id']}/test",
+            json={"relays": ["not-running"]}, headers=auth,
+        )
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertTrue((await resp.json())["ok"])
+        # No scoped relay runs, so the payload carries a running relay's broker.
+        self.assertEqual(json.loads(mock_post.call_args.kwargs["content"])["relay"], "ibkr")
+
+    @patch("relay_core.notifier.webhook.httpx.post")
     async def test_test_delivery_to_an_unknown_relay_is_refused_before_sending(
         self, mock_post: MagicMock,
     ) -> None:

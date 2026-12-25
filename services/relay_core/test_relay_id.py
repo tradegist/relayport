@@ -20,7 +20,12 @@ import pytest
 
 from relay_core import BrokerRelay, PollerConfig
 from relay_core.context import _reset, get_relay, init_relays
-from relay_core.dedup import _book_trade_row_id, get_processed_ids, init_db
+from relay_core.dedup import (
+    _book_trade_row_id,
+    get_processed_ids,
+    init_db,
+    mark_processed_batch_with_orders,
+)
 from relay_core.health import OutageTracker
 from relay_core.inflight import INFLIGHT_ORDERS
 from relay_core.listener_engine import _send_and_mark
@@ -33,7 +38,7 @@ from relay_core.poller_engine import (
     set_last_poll_ts,
 )
 from relay_core.relay_id import RelayId, env_relay_id
-from shared import BuySell, Fill
+from shared import BuySell, Fill, to_epoch
 
 # The relay that env defines as RELAYS=ibkr, and a second relay on the same
 # broker with an id of its own, as relays stored in the console db will have.
@@ -143,6 +148,23 @@ class TestKeysAreBuiltFromTheIdNotTheBroker:
         # The public contract: receivers get the broker, never the relay id.
         assert payload.relay == "ibkr"
         assert mock_notify.call_args.kwargs["relay_id"] == _SECOND_RELAY
+
+    @patch("relay_core.poller_engine.notify")
+    def test_timestamp_warning_names_the_brokers_env_variable(
+        self, mock_notify: MagicMock,
+        dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Listener times are looked up under the id; env variables are per broker."""
+        mark_processed_batch_with_orders(
+            dedup_db, [("3f9c2a7d:TX1", "ORD1")],
+            {"3f9c2a7d:TX1": to_epoch("2025-04-03T14:00:00")},
+        )
+        with caplog.at_level("WARNING", logger="poller.3f9c2a7d"):
+            poll_once(_SECOND_RELAY, dedup_conn=dedup_db, meta_conn=meta_db)
+
+        assert "Timestamp mismatch: 1 of 1 fill(s)" in caplog.text
+        assert "check IBKR_ACCOUNT_TIMEZONE" in caplog.text
 
     @patch("relay_core.poller_engine.notify")
     def test_two_relays_on_one_broker_each_send_the_same_fill(

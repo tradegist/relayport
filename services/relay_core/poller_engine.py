@@ -254,6 +254,7 @@ def prune_old(dedup_conn: sqlite3.Connection, days: int = DEFAULT_RETENTION_DAYS
 def _check_listener_timestamps(
     relay_log: logging.Logger,
     relay_id: RelayId,
+    broker: RelayName,
     dedup_conn: sqlite3.Connection,
     fills: list[Fill],
 ) -> None:
@@ -264,6 +265,7 @@ def _check_listener_timestamps(
     ``TIMESTAMP_MISMATCH_TOLERANCE_S`` means the poller path reads the
     broker's timestamps in the wrong zone — e.g. a wrong
     ``IBKR_ACCOUNT_TIMEZONE``, since IBKR Flex times carry none.
+    *broker* gives the prefix of the env variable the warning names.
     Diagnostic only: logs, never raises, never blocks the poll.
     """
     try:
@@ -286,7 +288,7 @@ def _check_listener_timestamps(
         " %+.2f h off on this poller (median) — its broker timestamps are"
         " probably read in the wrong timezone; check %s_ACCOUNT_TIMEZONE",
         len(mismatched), len(offsets), statistics.median(mismatched) / 3600,
-        relay_id.upper(),
+        broker.upper(),
     )
 
 
@@ -334,7 +336,7 @@ def poll_once(
 
         all_fills, parse_errors = config.parse(raw_data)
         relay_log.info("Parsed %d individual fill(s)", len(all_fills))
-        _check_listener_timestamps(relay_log, relay_id, dedup_conn, all_fills)
+        _check_listener_timestamps(relay_log, relay_id, relay.broker, dedup_conn, all_fills)
 
         if parse_errors:
             for err in parse_errors:
@@ -387,7 +389,7 @@ def poll_once(
         # Audit log before dedup so duplicates are visible in the log.
         log_fills(relay_id, candidates)
 
-        # Dedup remaining candidates against stored exec IDs (prefixed by relay name)
+        # Dedup remaining candidates against stored exec IDs (prefixed by relay id)
         candidate_ids = {f.execId for f in candidates}
         prefixed_candidates = _prefix_id_set(relay_id, candidate_ids)
         already_seen_prefixed = get_processed_ids(dedup_conn, prefixed_candidates)

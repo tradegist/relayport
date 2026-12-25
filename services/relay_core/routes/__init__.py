@@ -2,8 +2,8 @@
 
 Routes:
     GET  /health                                — unauthenticated status check
-    POST /relays/{relay_id}/poll/{poll_idx}   — authenticated on-demand poll
-    POST /relays/{relay_id}/fake-fill         — development only, registered
+    POST /relays/{relay_id}/poll/{poll_idx}     — authenticated on-demand poll
+    POST /relays/{relay_id}/fake-fill           — development only, registered
                                                   while DEBUG_WEBHOOK_PATH is set
                                                   (see ``fake_fill.py``)
 

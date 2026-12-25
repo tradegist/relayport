@@ -328,7 +328,7 @@ Implementation choices made while building it, on 2026-12-25. They are in the co
 
 ### Chosen during the tenancy foundation, part 2 (relay id)
 
-Implementation choices made while building it, on 2026-12-26. They are in the code; change them deliberately. Rules for working with relay ids are in [services/relay_core/CLAUDE.md](../services/relay_core/CLAUDE.md) ("Relay ids").
+Implementation choices made while building it, on 2026-12-25. They are in the code; change them deliberately. Rules for working with relay ids are in [services/relay_core/CLAUDE.md](../services/relay_core/CLAUDE.md) ("Relay ids").
 
 | Topic                     | Choice                                                                                                                                                                                  | Reason                                                                                                                                                         |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -573,7 +573,7 @@ Agreed on 2026-12-24, after the multi-tenancy decision. The phases below keep th
 
 ### Tenancy foundation
 
-**Parts 1 and 2 of 3 implemented.** Part 1 (users and sessions) was merged in #76 on 2026-12-25; part 2 (the relay id) was built on 2026-12-26 and is not merged. Neither is deployed. It is built in the three parts named at the end of this section; part 3 (ownership and the store) is not started. Together they make everything stored by the console belong to a user, while the admin is the only user.
+**Parts 1 and 2 of 3 implemented.** Part 1 (users and sessions) was merged in #76 on 2026-12-25; part 2 (the relay id) was built on 2026-12-25 and is not merged. Neither is deployed. It is built in the three parts named at the end of this section; part 3 (ownership and the store) is not started. Together they make everything stored by the console belong to a user, while the admin is the only user.
 
 What it contains:
 
@@ -644,7 +644,7 @@ What was checked:
 - **Two relays on one broker**, with ids that differ from the broker, go through both engines in tests: each marks under its own id, each sends the same fill once, and both payloads say `ibkr`. The same is checked for in-flight orders, the IBKR bridge cursor, delivery rows, the retry worker's scope check, the live reload and the poll route.
 - Eight guarantees were removed one at a time (a key or a scope built from the broker, a payload carrying the id, unknown relays accepted, an env id that is not the env name). A test failed for each.
 - The generated TypeScript for the public webhook contract is unchanged; only the console API's types changed.
-- **By hand in a browser, on the local stack** (2026-12-26): the project owner went through the notifiers UI and reported that it passed.
+- **By hand in a browser, on the local stack** (2026-12-25): the project owner went through the notifiers UI and reported that it passed.
 
 What was not checked:
 
