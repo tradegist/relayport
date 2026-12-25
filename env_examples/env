@@ -110,9 +110,15 @@ POLL_INTERVAL=600
 # Default: off — notifiers come from env vars exactly as documented above.
 #WEB_CONSOLE_ENABLED=false
 
-# Login password for the console. Required when WEB_CONSOLE_ENABLED is on;
-# at least 12 characters (generate with: openssl rand -base64 24).
-# Changing it signs out every existing session.
+# The console admin's login. Every start of the relay updates the admin from
+# these two variables, so this file is where the login is changed.
+# User name to sign in with (default: admin). No "@", no spaces; not
+# case-sensitive.
+#CONSOLE_USER=admin
+
+# The admin's password. Required when WEB_CONSOLE_ENABLED is on; 15 to 256
+# characters (generate with: openssl rand -base64 24). Only a hash of it is
+# stored. Changing it signs the admin out everywhere at the next start.
 #CONSOLE_PASSWORD=your_console_password
 
 # Hours a console login stays valid (default: 24, max: 720).

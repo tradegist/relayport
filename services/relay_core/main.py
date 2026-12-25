@@ -10,9 +10,11 @@ import asyncio
 import logging
 import os
 import sys
+import time
 
 from . import BrokerRelay, StartupContext
 from .alerter import send_alert
+from .console.auth.users import sync_admin_from_env
 from .console.settings import is_web_console_enabled
 from .context import init_relays
 from .dedup import get_retention_days
@@ -138,6 +140,11 @@ async def _run_listener(relay: BrokerRelay) -> None:
 async def amain() -> None:
     """Load all relays, start API server, pollers, and listeners."""
     configure_logging()
+    if is_web_console_enabled():
+        # Before anything reads the console's config store: sign-in needs
+        # the admin's row, and a password changed in env must end the
+        # admin's sessions before the API serves a request.
+        sync_admin_from_env(now=int(time.time()))
     relays = load_relays()
     init_relays(relays)
     if not relays:

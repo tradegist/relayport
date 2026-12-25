@@ -11,6 +11,7 @@ import type {
   SecretStatus,
 } from "../api/types";
 
+export const TEST_SIGN_IN_NAME = "admin";
 export const TEST_PASSWORD = "test-console-password";
 
 interface Call {
@@ -133,8 +134,14 @@ export class FakeApi {
       return json(403, { error: `Missing ${CSRF_HEADER} header` });
     }
     if (method === "POST" && path === "/session") {
-      const password = (body as { password?: unknown } | undefined)?.password;
-      if (password !== TEST_PASSWORD) return json(401, { error: "Invalid password" });
+      const login = body as { signInName?: unknown; password?: unknown } | undefined;
+      // As the real API: the name is compared without regard to case, and
+      // a wrong name and a wrong password get the same answer.
+      const signInName =
+        typeof login?.signInName === "string" ? login.signInName.trim().toLowerCase() : null;
+      if (signInName !== TEST_SIGN_IN_NAME || login?.password !== TEST_PASSWORD) {
+        return json(401, { error: "Invalid user name or password" });
+      }
       this.signedIn = true;
       return this.session();
     }

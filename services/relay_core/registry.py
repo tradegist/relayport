@@ -10,9 +10,9 @@ import logging
 import os
 from typing import cast, get_args
 
-from relay_core.console.notifiers import (
-    NotifierRecord,
-    load_records_at_startup,
+from relay_core.console.notifiers.env_import import load_records_at_startup
+from relay_core.console.notifiers.records import NotifierRecord
+from relay_core.console.notifiers.relay_scope import (
     notifiers_for_relay,
     paused_notifiers_for_relay,
 )

@@ -1,0 +1,61 @@
+"""Test delivery — one marked payload sent to a notifier on request."""
+
+import logging
+import time
+
+import httpx
+
+from relay_core.notifier.models import WebhookPayloadTrades
+from shared import RelayName, safe_http_error_context
+
+from ..models import NotifierTestResult
+from .records import NotifierRecord, build_notifier, now_iso
+
+log = logging.getLogger("console.notifiers.delivery_tester")
+
+
+def send_test(record: NotifierRecord, relay_name: RelayName) -> NotifierTestResult:
+    """Deliver one clearly-marked test payload and report what happened.
+
+    The payload carries no trades, so a receiver that books trades cannot
+    record a fake one. It bypasses ``notify()`` on purpose: no retries, no
+    audit-log entry and no alert email for a test.
+
+    Blocking (HTTP, up to the notifier's timeout) — call from a worker thread.
+    Never raises.
+    """
+    sent_at = now_iso()
+    payload = WebhookPayloadTrades(
+        relay=relay_name,
+        data=[],
+        errors=[
+            f"RelayPort test delivery sent {sent_at} from the web console — "
+            "not a real error, and this payload carries no trades."
+        ],
+    )
+    started = time.monotonic()
+    ok = False
+    try:
+        build_notifier(record).send(payload)
+    except httpx.HTTPStatusError as exc:
+        response = exc.response
+        detail = f"HTTP {response.status_code} {response.reason_phrase}".strip()
+        context = safe_http_error_context(response)
+        if context:
+            detail = f"{detail} — {context}"
+        log.info("Test delivery rejected: HTTP %d", response.status_code)
+    except httpx.HTTPError as exc:
+        # Type only: the message of a transport error embeds the full URL.
+        detail = f"Could not reach the destination ({type(exc).__name__})"
+        log.info("Test delivery failed: %s", type(exc).__name__)
+    except Exception:
+        log.exception("Test delivery failed unexpectedly")
+        detail = "Unexpected error — see the relay logs"
+    else:
+        ok = True
+        detail = "Delivered"
+    return NotifierTestResult(
+        ok=ok,
+        detail=detail,
+        durationMs=int((time.monotonic() - started) * 1000),
+    )

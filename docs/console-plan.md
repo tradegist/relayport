@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). The Google Sheet notifier and phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24, reviewed and amended on 2026-12-25, and is not built; the next step is the "Tenancy foundation" pull request. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). The Google Sheet notifier and phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. Of the "Tenancy foundation", **part 1 (users and sessions) is implemented** (not merged, not deployed); the next step is its part 2, the relay id. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -62,10 +62,10 @@ Implementation choices made while building the backend. They are in the code; ch
 | Topic            | Choice                                                                                             | Reason                                                                                      |
 | ---------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | Session lifetime | 24 hours, `CONSOLE_SESSION_HOURS` (1–720)                                                          | Short enough for a console holding secrets; adjustable without a code change                |
-| Password         | At least 12 characters, checked at boot                                                            | It is the only barrier in front of a public API                                             |
+| Password         | At least 12 characters, checked at boot. 15 since the tenancy foundation, part 1                   | It is the only barrier in front of a public API                                             |
 | Login throttle   | 5 attempts per client in 15 minutes, then `429`                                                    | In memory; keyed on the first `X-Forwarded-For` hop, which Caddy sets                       |
 | CSRF             | State-changing requests need an `X-RelayPort-Console` header                                       | Holds even where `SameSite` is not enforced                                                 |
-| Session binding  | A session stores a fingerprint of the password                                                     | Changing `CONSOLE_PASSWORD` signs everyone out                                              |
+| Session binding  | A session stores a fingerprint of the password. Replaced in the tenancy foundation, part 1         | Changing `CONSOLE_PASSWORD` signs everyone out                                              |
 | Machine token    | `API_TOKEN` is not accepted on console routes                                                      | One auth path; the bearer token keeps its current reach                                     |
 | Secret hint      | Last 4 characters, only for secrets of 16+ characters                                              | Enough to tell which secret is set without helping to guess it                              |
 | Test payload     | The normal trades payload with `data: []` and a marker in `errors`                                 | A receiver that books trades has nothing to book; no contract change                        |
@@ -300,7 +300,31 @@ Two independent reviews were run on 2026-12-24 and 2026-12-25, one on multi-tena
 - **Google sign-in:** tie the OAuth `state` to the session, or an attacker can attach their own Google account to someone else's notifier. A `SameSite=Strict` cookie is not sent on the redirect back from Google, so the return address must be a page that then calls the API.
 - **Tell users to create read-only broker keys.** What a Kraken key may do is the user's choice.
 
-**Not verified by the reviews:** whether IBKR's Flex lockout after repeated failures applies per source address (one user's bad token would then lock Flex for everyone on the droplet; test before phase 5); whether cloud metadata is reachable from the containers; the default parameters of `argon2-cffi`; whether the droplet has log rotation or backups set up outside the repo.
+**Not verified by the reviews:** whether IBKR's Flex lockout after repeated failures applies per source address (one user's bad token would then lock Flex for everyone on the droplet; test before phase 5); whether cloud metadata is reachable from the containers; the default parameters of `argon2-cffi` (checked on 2026-12-25 while building part 1 of the foundation: version 25.1.0 defaults to 64 MiB, 3 passes and 4 lanes, so the explicit parameters are needed); whether the droplet has log rotation or backups set up outside the repo.
+
+### Chosen during the tenancy foundation, part 1 (users and sessions)
+
+Implementation choices made while building it, on 2026-12-25. They are in the code; change them deliberately. Where one departs from a "Chosen during phase 0" row, this table is what the code does.
+
+| Topic                    | Choice                                                                                                                                                                              | Reason                                                                                                                                                              |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Where users are stored   | A `users` table in the existing `console.db`, added in place. No new file name and no schema version yet                                                                            | Both come with `owner_id` in part 3. Its migration copies this file, so the admin and its id carry over                                                             |
+| Sessions table           | Still named `sessions`, with a `user_id` column. A table that still has the old `password_fp` column is dropped when the store is opened, and everyone signs in again once          | Its rows hold a fingerprint of the shared password and belong to no user. Going back to an older build on the same file is not supported: nothing is deployed       |
+| Package layout           | One package per feature under `relay_core/console/` (`auth/`, `notifiers/`), each with its own store, logic, routes and tests; shared modules at the root (`db`, `api`, `state`, `app`) | Asked for by the project owner on 2026-12-25: the flat layout put every feature's SQL in one `store.py` and every handler in one `routes.py`. Rules are in `services/relay_core/CLAUDE.md` |
+| User id                  | 32 lowercase hex characters, random, typed `UserId`                                                                                                                                 | Permanent: it does not change with the name or the password, and `owner_id` will be this value                                                                      |
+| Name of the login field  | "Sign-in name" in the code and the API (`sign_in_name`, `signInName`), "User name" on the page                                                                                      | The same column will hold an email address for every user but the admin                                                                                             |
+| `CONSOLE_USER`           | Default `admin`; 1 to 64 characters; no `@`, no white space; stored and compared in lower case                                                                                      | A phone keyboard capitalises the first letter. The value is never echoed in an error, in case someone put an email address there                                    |
+| When env is read         | At startup only: `sync_admin_from_env()` is the first step of `amain()`. Sign-in and the middleware read the users table                                                            | Before, every request read `CONSOLE_PASSWORD`. Env cannot change without a restart, so nothing is lost                                                              |
+| A changed `CONSOLE_USER` | Keeps the admin's id, password hash and sessions                                                                                                                                    | Only a changed password ends sessions                                                                                                                               |
+| Argon2id                 | `argon2-cffi` 25.1.0; 19 MiB, 2 passes, 1 lane, 16-byte salt, 32-byte hash. A hash made with other parameters is replaced at the next start without ending sessions                 | As agreed under "Authentication"                                                                                                                                    |
+| Password length          | 15 to 256 characters, for `CONSOLE_PASSWORD` and for what the login accepts                                                                                                         | The cap bounds what an unauthenticated request can make the relay hash; the same cap on env keeps the admin from setting a password the login would refuse          |
+| Password check queue     | 2 checks at once, 8 waiting, then `429` with `Retry-After: 5`. Checks run in Python's default thread pool                                                                           | The console's own pool comes with the fair queue. Two checks cannot starve the 5 threads the engines share                                                          |
+| Unknown sign-in name     | One Argon2 hash is computed and thrown away; the answer is the same `401` as for a wrong password                                                                                   | Same message and about the same time, as agreed                                                                                                                     |
+| Sign-in during a change  | The session row is inserted only while the user still has the hash the password was checked against                                                                                 | A sign-in that overlaps a password change cannot leave a session issued under the old password                                                                      |
+| Deleted user             | No foreign key: the session check joins `users`, so a session without its user is never valid                                                                                       | SQLite enforces foreign keys per connection only when asked, and the table rebuild in part 3 is simpler without them                                                |
+| Dates on a user          | `created_at`, `password_changed_at`, `last_sign_in_at`, in epoch seconds                                                                                                            | The users section needs the sign-up and last sign-in dates                                                                                                          |
+| Session response         | Unchanged. It does not say who is signed in or whether they are the admin                                                                                                           | Nothing in the UI needs it before the users section                                                                                                                 |
+| Login throttle           | Unchanged: 5 attempts per client in 15 minutes                                                                                                                                      | The two limits per user name come before registration opens                                                                                                         |
 
 ## Architecture
 
@@ -324,7 +348,7 @@ Caddy ──── /console/api/* ───▶ relays:8000          (aiohttp, ex
 
 ### Config store
 
-- `services/relay_core/console/store.py`, with its SQLite file at `/data/config/console.db` on the `relay-config` named volume.
+- `services/relay_core/console/db.py` opens the SQLite file at `/data/config/console.db` on the `relay-config` named volume. Each feature keeps its tables and queries in its own `store.py` (`auth/store.py`, `notifiers/store.py`).
 - It follows the existing SQLite rules: connections created inside the worker thread, explicit `commit()` after every write, PRAGMA-gated and race-safe migrations.
 - Notifier row: `id`, `type`, `name`, `enabled`, `relays` (null means all relays), `settings` (non-secret fields), `secrets`, `created_at`, `updated_at`.
 - The API never returns secrets. It returns "set" plus a short hint (for example the last four characters).
@@ -354,11 +378,14 @@ Implemented in the first part of phase 2, in `services/relay_core/deliveries/`. 
 
 ### Auth
 
-- `CONSOLE_PASSWORD` is read by a single getter that fails fast when the flag is on and the value is empty. The login handler rejects an empty configured password before any comparison, for the same reason the token middleware does.
-- Sessions are server-side rows with a random token, stored hashed, with an expiry.
+As built in phase 0 and changed by the tenancy foundation, part 1.
+
+- A user signs in with a sign-in name and a password. The password is checked against the Argon2id hash in the `users` table (`console/auth/passwords.py`).
+- The admin is the only user. At each start, `console/auth/users.py` creates it or updates it from `CONSOLE_USER` and `CONSOLE_PASSWORD`, each read by a single getter that fails fast on a bad value. A changed password ends the admin's sessions.
+- Sessions are server-side rows with a random token, stored hashed, with an expiry and the id of their user. The middleware puts the session, with that id, on the request.
 - Cookie: `HttpOnly`, `Secure`, `SameSite=Strict`, `Path=/console`.
-- Login attempts are rate limited. Comparison uses `hmac.compare_digest`.
-- `CONSOLE_PASSWORD` is conditional, so it cannot go into `required_env`. Validate it in `_pre_sync_hook` when the flag is on.
+- Login attempts are rate limited per client, and at most 2 passwords are checked at a time.
+- `CONSOLE_USER` and `CONSOLE_PASSWORD` are conditional, so they cannot go into `required_env`. `_pre_sync_hook` validates them when the flag is on.
 
 ### API
 
@@ -508,7 +535,7 @@ Agreed on 2026-12-24, after the multi-tenancy decision. The phases below keep th
 
 ### Tenancy foundation
 
-**Not started.** The pull request makes everything stored by the console belong to a user, while the admin is the only user.
+**Part 1 of 3 implemented** (users and sessions, on 2026-12-25; not merged, not deployed). It is built in the three parts named at the end of this section; parts 2 (the relay id) and 3 (ownership and the store) are not started. Together they make everything stored by the console belong to a user, while the admin is the only user.
 
 What it contains:
 
@@ -542,7 +569,30 @@ Done when:
 - With the flag on, a database from before the pull request opens with its notifiers and deliveries owned by the admin, and nothing is sent again.
 - Two users created in a test cannot see, change, test or receive anything of each other's, and removing one owner filter makes a test fail.
 
-If it is too large to review, split it in three: users and sessions, then the relay id, then ownership and the store.
+If it is too large to review, split it in three: users and sessions, then the relay id, then ownership and the store. The project owner asked for that split on 2026-12-25.
+
+**Part 1, users and sessions: implemented.** Code: `services/relay_core/console/auth/`, the startup call in `services/relay_core/main.py`, the `CONSOLE_USER` check in `cli/__init__.py`, and the sign-in page in `services/console/src/auth/`. Decisions are in "Chosen during the tenancy foundation, part 1".
+
+It covers the first three items of the list above (users table, login with a user name, sessions tied to a user) and their share of "Around it". Nothing is owned yet: notifiers and deliveries have no `owner_id`, and no file is renamed or versioned.
+
+The same change reorganised `services/relay_core/console/` into one package per feature (see "Package layout" in the table of choices). The notifier code moved to `console/notifiers/` without a change in behaviour.
+
+Before deploying it: a `CONSOLE_PASSWORD` of 12 to 14 characters must be replaced, or the relay does not start. `make sync` stops on it; `make deploy` does not check (see "Open questions"). The `relays` image gains a dependency, so the deploy must sync files (`make sync LOCAL_FILES=1`), and a local stack must be rebuilt.
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass (1522 Python tests, 109 UI tests).
+- Type safety was checked by breaking it: mypy rejected a sign-in name where a `UserId` is expected, and `tsc` rejected a login request without `signInName`.
+- The E2E suite passes (15 passed; the 2 listener tests are skipped as usual). One test was added: an unknown user name is answered like a wrong password.
+- **A config store from before this change**, twice: a unit test builds one with the old `sessions` table and a notifier; and the E2E stack's volume, which held a store written by the previous build, was opened by the new image. In both, the admin was created, the notifiers were kept and the old sessions were gone.
+- In the `relays` image on the development machine, one Argon2 hash took about 11 ms.
+
+What was not checked:
+
+- **Argon2 on the droplet.** The design asks for the parameters to be measured there. One hash will take longer on its shared CPU than the 11 ms above; how much is not known.
+- **Not deployed.** The upgrade of a real droplet's store was not run on a droplet.
+- **The sign-in page in a browser.** It is covered by the UI's flow tests only; a password manager filling the new user name field was not tried.
+- **Two relay processes starting at the same time** on one store. The admin is saved in one `BEGIN IMMEDIATE` transaction for that case; no test runs two processes.
 
 ### Before registration opens
 
@@ -659,7 +709,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - **The fake-fill route and a future non-webhook notifier.** The route exists only while `DEBUG_WEBHOOK_PATH` is set, because that setting sends every webhook to the debug inbox. A Google Sheet notifier is not a webhook, so a made-up trade would be written to a real sheet unless the debug setting covers it too. Decide with the Google Sheet notifier.
 - **No Caddy or browser in CI.** The routing and the browser run above were done by hand. The E2E stack still has no Caddy and no console container.
 - **Flag turned off.** The `console` container keeps serving the static UI until it is removed by hand (see "Build and deploy"). The CLI could remove it; not done.
-- **`make deploy` does not validate the console env.** `_pre_sync_hook` (which checks `CONSOLE_PASSWORD`) runs on `make sync` only. A first `make deploy` with the flag on and no password starts a relay that exits at boot.
+- **`make deploy` does not validate the console env.** `_pre_sync_hook` (which checks `CONSOLE_USER` and `CONSOLE_PASSWORD`) runs on `make sync` only. A first `make deploy` with the flag on and no password starts a relay that exits at boot. Since the tenancy foundation, part 1, the same happens with a password of 12 to 14 characters, which was valid before.
 - **Session expiry under an open form.** A `401` on save sends the operator to the login and the unsaved form is lost. Acceptable with a 24-hour session; revisit if forms grow.
 - **Test payload type.** A test delivery reuses the trades payload with no trades and a marker in `errors`. A dedicated `type: "test"` payload would be cleaner, but it changes the public webhook contract that receivers parse. Not decided.
 - **Login throttle is in memory.** A relay restart clears it. Kept in memory by the tenancy design, with two more limits.

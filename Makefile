@@ -225,7 +225,7 @@ dev: $(LOCAL_ENV) $(CONSOLE_DEPS) ## Local dev: stack + backend restart on chang
 	was_up=$$($(LOCAL_COMPOSE) ps -q relays 2>/dev/null); \
 	$(LOCAL_COMPOSE) up -d --build || exit 1; \
 	$(local_urls); \
-	echo "  Console:     http://localhost:5173/console/  (password: CONSOLE_PASSWORD in $(LOCAL_ENV))"; \
+	echo "  Console:     http://localhost:5173/console/  (user name: admin, password: CONSOLE_PASSWORD in $(LOCAL_ENV))"; \
 	echo ""; \
 	$(LOCAL_COMPOSE) watch --no-up & watch_pid=$$!; \
 	cleanup() { \

@@ -1,4 +1,14 @@
-import { Alert, Button, Center, Paper, PasswordInput, Stack, Text, Title } from "@mantine/core";
+import {
+  Alert,
+  Button,
+  Center,
+  Paper,
+  PasswordInput,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+} from "@mantine/core";
 import { IconAlertCircle } from "@tabler/icons-react";
 import { type SubmitEvent, useState } from "react";
 import { Navigate, useLocation } from "react-router";
@@ -7,7 +17,8 @@ import { type ApiError, isApiError } from "../api/client";
 import { useLogin, useSession } from "../api/queries/session";
 
 function loginErrorMessage(error: ApiError): string {
-  if (error.status === 401) return "Wrong password.";
+  // The server does not say which of the two is wrong, on purpose.
+  if (error.status === 401) return "Wrong user name or password.";
   if (error.status === 429) {
     const minutes = error.retryAfterS === null ? null : Math.ceil(error.retryAfterS / 60);
     const wait = minutes === null ? "later" : `in ${minutes} minute${minutes === 1 ? "" : "s"}`;
@@ -29,6 +40,7 @@ export function LoginPage() {
   const session = useSession();
   const login = useLogin();
   const location = useLocation();
+  const [signInName, setSignInName] = useState("");
   const [password, setPassword] = useState("");
 
   if (session.data) {
@@ -37,8 +49,8 @@ export function LoginPage() {
 
   const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (password === "") return;
-    login.mutate({ password });
+    if (signInName.trim() === "" || password === "") return;
+    login.mutate({ signInName: signInName.trim(), password });
   };
 
   const error = login.error;
@@ -53,7 +65,7 @@ export function LoginPage() {
                 RelayPort Console
               </Title>
               <Text c="dimmed" size="sm">
-                Sign in with the console password.
+                Sign in with your user name and password.
               </Text>
             </div>
             {error !== null && (
@@ -61,20 +73,24 @@ export function LoginPage() {
                 {isApiError(error) ? loginErrorMessage(error) : "Sign-in failed. Reload the page."}
               </Alert>
             )}
-            {/* A username lets password managers save and fill the entry. */}
-            <input
-              type="text"
+            <TextInput
+              label="User name"
               name="username"
               autoComplete="username"
-              value="relayport"
-              readOnly
-              hidden
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              autoFocus
+              required
+              value={signInName}
+              onChange={(event) => {
+                setSignInName(event.currentTarget.value);
+              }}
             />
             <PasswordInput
               label="Password"
               name="password"
               autoComplete="current-password"
-              autoFocus
               required
               value={password}
               onChange={(event) => {

@@ -1,21 +1,42 @@
 import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { installFakeApi, TEST_PASSWORD } from "../test/fakeApi";
+import { installFakeApi, TEST_PASSWORD, TEST_SIGN_IN_NAME } from "../test/fakeApi";
 import { renderConsole } from "../test/render";
+
+type ConsoleUser = ReturnType<typeof renderConsole>["user"];
+
+async function submitSignIn(user: ConsoleUser, signInName: string, password: string) {
+  await user.type(await screen.findByLabelText(/^User name/), signInName);
+  await user.type(screen.getByLabelText(/^Password/), password);
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+}
 
 describe("signing in", () => {
   it("shows the login to a visitor with no session, and the dashboard after signing in", async () => {
     const api = installFakeApi({ signedIn: false });
     const { user } = renderConsole("/");
 
-    await user.type(await screen.findByLabelText(/^Password/), TEST_PASSWORD);
-    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await submitSignIn(user, TEST_SIGN_IN_NAME, TEST_PASSWORD);
 
     expect(await screen.findByRole("link", { name: "Prod hook" })).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
     expect(api.callsTo("POST /session")[0]?.body).toEqual({
+      signInName: TEST_SIGN_IN_NAME,
       password: TEST_PASSWORD,
+    });
+  });
+
+  it("sends the user name trimmed and the password as typed", async () => {
+    const api = installFakeApi({ signedIn: false });
+    const { user } = renderConsole("/");
+
+    await submitSignIn(user, ` ${TEST_SIGN_IN_NAME} `, "not the password ");
+
+    await screen.findByRole("alert");
+    expect(api.callsTo("POST /session")[0]?.body).toEqual({
+      signInName: TEST_SIGN_IN_NAME,
+      password: "not the password ",
     });
   });
 
@@ -23,11 +44,30 @@ describe("signing in", () => {
     installFakeApi({ signedIn: false });
     const { user } = renderConsole("/");
 
-    await user.type(await screen.findByLabelText(/^Password/), "not-the-password");
+    await submitSignIn(user, TEST_SIGN_IN_NAME, "not-the-password");
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wrong user name or password.");
+    expect(screen.getByTestId("location")).toHaveTextContent("/login");
+  });
+
+  it("gives the same answer for a user name that does not exist", async () => {
+    installFakeApi({ signedIn: false });
+    const { user } = renderConsole("/");
+
+    await submitSignIn(user, "nobody", TEST_PASSWORD);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("Wrong user name or password.");
+    expect(screen.getByTestId("location")).toHaveTextContent("/login");
+  });
+
+  it("sends nothing while the user name is empty", async () => {
+    const api = installFakeApi({ signedIn: false });
+    const { user } = renderConsole("/");
+
+    await user.type(await screen.findByLabelText(/^Password/), TEST_PASSWORD);
     await user.click(screen.getByRole("button", { name: "Sign in" }));
 
-    expect(await screen.findByRole("alert")).toHaveTextContent("Wrong password.");
-    expect(screen.getByTestId("location")).toHaveTextContent("/login");
+    expect(api.callsTo("POST /session")).toHaveLength(0);
   });
 
   it("tells a throttled operator how long to wait", async () => {
@@ -39,8 +79,7 @@ describe("signing in", () => {
     });
     const { user } = renderConsole("/");
 
-    await user.type(await screen.findByLabelText(/^Password/), TEST_PASSWORD);
-    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await submitSignIn(user, TEST_SIGN_IN_NAME, TEST_PASSWORD);
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Too many sign-in attempts. Try again in 14 minutes.",
@@ -51,8 +90,7 @@ describe("signing in", () => {
     installFakeApi({ signedIn: false });
     const { user } = renderConsole("/notifiers/n1");
 
-    await user.type(await screen.findByLabelText(/^Password/), TEST_PASSWORD);
-    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await submitSignIn(user, TEST_SIGN_IN_NAME, TEST_PASSWORD);
 
     expect(await screen.findByRole("dialog", { name: "Prod hook" })).toBeInTheDocument();
     expect(screen.getByTestId("location")).toHaveTextContent("/notifiers/n1");
@@ -121,7 +159,7 @@ describe("session end", () => {
     const { user } = renderConsole("/");
     await screen.findByRole("link", { name: "Prod hook" });
 
-    // The session expired, or CONSOLE_PASSWORD was changed.
+    // The session expired, or the user's password was changed.
     api.signedIn = false;
     await user.click(screen.getByRole("button", { name: "Refresh" }));
 

@@ -12,10 +12,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
+from relay_core.console.db import connect as connect_config_store
 from relay_core.console.models import WebhookSecrets, WebhookSettings
-from relay_core.console.notifiers import WebhookRecord, build_notifier, row_from_record
-from relay_core.console.store import connect as connect_config_store
-from relay_core.console.store import insert_notifier, update_notifier
+from relay_core.console.notifiers.records import WebhookRecord, build_notifier, row_from_record
+from relay_core.console.notifiers.store import insert_notifier, update_notifier
 from relay_core.deliveries import retries as retries_module
 from relay_core.deliveries.retries import (
     prune_old_deliveries,

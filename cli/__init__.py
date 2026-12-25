@@ -14,8 +14,10 @@ from pathlib import Path
 from typing import Any
 
 from cli.core import CoreConfig, die, env, set_config
-from relay_core.console.notifiers import now_iso, records_from_env
-from relay_core.console.settings import get_console_password, is_web_console_enabled
+from relay_core.console.auth.settings import get_admin_sign_in_name, get_console_password
+from relay_core.console.notifiers.env_import import records_from_env
+from relay_core.console.notifiers.records import now_iso
+from relay_core.console.settings import is_web_console_enabled
 from relay_core.notifier import validate_notifier_env
 from relay_core.registry import get_relay_names
 
@@ -136,11 +138,13 @@ def _env_notifier_import_warnings() -> list[str]:
 def _pre_sync_hook() -> list[str]:
     # Web console on: notifiers live in the console's config store, so the
     # env notifier vars are only read by the one-time first-boot import —
-    # checked as a warning, which sync prints at the end. The console
-    # password is validated: the relay refuses to boot without it.
+    # checked as a warning, which sync prints at the end. The admin's login
+    # (CONSOLE_USER, CONSOLE_PASSWORD) is validated: the relay refuses to
+    # boot with an invalid one.
     try:
         console_enabled = is_web_console_enabled()
         if console_enabled:
+            get_admin_sign_in_name()
             get_console_password()
     except SystemExit as exc:
         die(f"{exc} — check .env")

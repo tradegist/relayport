@@ -1,28 +1,18 @@
-"""Web console config store — SQLite persistence.
+"""Notifiers — SQLite persistence.
 
-Holds what the operator configures through the console (notifiers), the
-login sessions, and a marker recording that the one-time env import ran.
-The file lives on the ``relay-config`` named volume so it survives deploys.
+Table ``notifiers`` of the config store file (see ``relay_core.console.db``),
+plus the marker in ``console_meta`` recording that the one-time env import
+ran. Every function takes a connection that the caller opened with
+``db.connect()`` in the thread that uses it, and every write commits.
 
-Secrets are stored in plaintext — the same trust boundary as the ``.env``
-file on the same host. The file is created owner-only.
-
-Threading: a ``sqlite3.Connection`` is never shared across threads. Every
-caller opens its own connection inside the thread that uses it (see
-``connect()``) and closes it when done. Every write commits explicitly.
-
-This module is type-agnostic: notifier settings and secrets are opaque
-JSON strings here. ``relay_core.console.notifiers`` gives them their types.
+Type-agnostic: notifier settings and secrets are opaque JSON strings here.
+``records`` gives them their types. Secrets are stored in plaintext — the
+same trust boundary as the ``.env`` file on the same host.
 """
 
-import contextlib
 import json
 import sqlite3
-from collections.abc import Iterator
 from dataclasses import dataclass
-from pathlib import Path
-
-from .settings import get_console_db_path
 
 _SEEDED_KEY = "notifiers_seeded_at"
 
@@ -51,28 +41,12 @@ class NotifierRow:
     updated_at: str
 
 
-@dataclass(frozen=True, slots=True)
-class SessionRow:
-    token_hash: str
-    password_fp: str
-    expires_at: int
+def create_notifier_tables(conn: sqlite3.Connection) -> None:
+    """Create the notifiers table if it is missing. Does not commit.
 
-
-def init_db(db_path: str | None = None) -> sqlite3.Connection:
-    """Open (or create) the config store and return a connection.
-
-    Called on every connection open, so the steady state must stay cheap:
-    ``CREATE TABLE IF NOT EXISTS`` is a no-op once the tables exist. Any
-    future column migration must follow the PRAGMA-gated, race-safe
-    pattern used by ``relay_core.dedup.init_db``.
+    Called on every connection open (``db.init_db``), so it must stay cheap:
+    the statement is a no-op once the table exists.
     """
-    path = Path(db_path or get_console_db_path())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Create the file owner-only before SQLite opens it: it holds secrets.
-    # SQLite gives its -wal / -shm side files the main file's permissions.
-    path.touch(mode=0o600, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=5.0)
-    conn.execute("PRAGMA journal_mode=WAL")
     conn.execute(
         "CREATE TABLE IF NOT EXISTS notifiers ("
         "  id TEXT PRIMARY KEY,"
@@ -86,35 +60,7 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         "  updated_at TEXT NOT NULL"
         ")"
     )
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS sessions ("
-        "  token_hash TEXT PRIMARY KEY,"
-        "  password_fp TEXT NOT NULL,"
-        "  created_at INTEGER NOT NULL,"
-        "  expires_at INTEGER NOT NULL"
-        ")"
-    )
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS console_meta ("
-        "  key TEXT PRIMARY KEY,"
-        "  value TEXT NOT NULL"
-        ")"
-    )
-    conn.commit()
-    return conn
 
-
-@contextlib.contextmanager
-def connect(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
-    """Open a connection for the current thread and close it afterwards."""
-    conn = init_db(db_path)
-    try:
-        yield conn
-    finally:
-        conn.close()
-
-
-# ── Notifiers ────────────────────────────────────────────────────────
 
 _NOTIFIER_COLUMNS = (
     "id, type, name, enabled, relays, settings, secrets, created_at, updated_at"
@@ -207,9 +153,6 @@ def delete_notifier(conn: sqlite3.Connection, notifier_id: str) -> bool:
     return cursor.rowcount > 0
 
 
-# ── One-time env import marker ───────────────────────────────────────
-
-
 def is_seeded(conn: sqlite3.Connection) -> bool:
     row = conn.execute(
         "SELECT 1 FROM console_meta WHERE key = ?", (_SEEDED_KEY,),
@@ -242,42 +185,3 @@ def seed_notifiers(
         raise
     conn.commit()
     return True
-
-
-# ── Sessions ─────────────────────────────────────────────────────────
-
-
-def insert_session(
-    conn: sqlite3.Connection,
-    *,
-    token_hash: str,
-    password_fp: str,
-    created_at: int,
-    expires_at: int,
-) -> None:
-    conn.execute(
-        "INSERT INTO sessions (token_hash, password_fp, created_at, expires_at)"
-        " VALUES (?, ?, ?, ?)",
-        (token_hash, password_fp, created_at, expires_at),
-    )
-    conn.commit()
-
-
-def get_session(conn: sqlite3.Connection, token_hash: str) -> SessionRow | None:
-    raw = conn.execute(
-        "SELECT token_hash, password_fp, expires_at FROM sessions WHERE token_hash = ?",
-        (token_hash,),
-    ).fetchone()
-    if raw is None:
-        return None
-    return SessionRow(token_hash=raw[0], password_fp=raw[1], expires_at=raw[2])
-
-
-def delete_session(conn: sqlite3.Connection, token_hash: str) -> None:
-    conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
-    conn.commit()
-
-
-def delete_expired_sessions(conn: sqlite3.Connection, now: int) -> None:
-    conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
-    conn.commit()

@@ -1,23 +1,18 @@
-"""Unit tests for the web console config store."""
+"""Unit tests for the notifiers table of the config store."""
 
 import dataclasses
-import stat
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
 
-from relay_core.console.store import (
+from relay_core.console.db import connect
+from relay_core.console.notifiers.store import (
     NotifierRow,
     StoreCorruptError,
-    connect,
-    delete_expired_sessions,
     delete_notifier,
-    delete_session,
     get_notifier,
-    get_session,
     insert_notifier,
-    insert_session,
     is_seeded,
     list_notifiers,
     seed_notifiers,
@@ -46,21 +41,6 @@ class _StoreTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.db_path = str(Path(tmp.name) / "config" / "console.db")
-
-
-class TestInitDb(_StoreTestCase):
-    def test_creates_parent_dir_and_owner_only_file(self) -> None:
-        """The file holds plaintext secrets — it must not be group/world readable."""
-        with connect(self.db_path):
-            pass
-        mode = stat.S_IMODE(Path(self.db_path).stat().st_mode)
-        self.assertEqual(mode, 0o600)
-
-    def test_reopening_is_idempotent(self) -> None:
-        with connect(self.db_path) as conn:
-            insert_notifier(conn, _row())
-        with connect(self.db_path) as conn:
-            self.assertEqual(len(list_notifiers(conn)), 1)
 
 
 class TestNotifiers(_StoreTestCase):
@@ -173,36 +153,6 @@ class TestSeed(_StoreTestCase):
                 seed_notifiers(conn, [_row("dup"), _row("dup")], "2026-01-01T00:00:00Z")
             self.assertFalse(is_seeded(conn))
             self.assertEqual(list_notifiers(conn), [])
-
-
-class TestSessions(_StoreTestCase):
-    def test_insert_and_get(self) -> None:
-        with connect(self.db_path) as conn:
-            insert_session(conn, token_hash="h1", password_fp="fp", created_at=100, expires_at=200)
-            row = get_session(conn, "h1")
-        self.assertIsNotNone(row)
-        if row is not None:
-            self.assertEqual((row.token_hash, row.password_fp, row.expires_at), ("h1", "fp", 200))
-
-    def test_get_unknown_returns_none(self) -> None:
-        with connect(self.db_path) as conn:
-            self.assertIsNone(get_session(conn, "nope"))
-
-    def test_delete(self) -> None:
-        with connect(self.db_path) as conn:
-            insert_session(conn, token_hash="h1", password_fp="fp", created_at=100, expires_at=200)
-            delete_session(conn, "h1")
-            self.assertIsNone(get_session(conn, "h1"))
-
-    def test_delete_expired_keeps_live_sessions(self) -> None:
-        with connect(self.db_path) as conn:
-            insert_session(conn, token_hash="old", password_fp="fp", created_at=0, expires_at=100)
-            insert_session(conn, token_hash="edge", password_fp="fp", created_at=0, expires_at=150)
-            insert_session(conn, token_hash="live", password_fp="fp", created_at=0, expires_at=151)
-            delete_expired_sessions(conn, now=150)
-            self.assertIsNone(get_session(conn, "old"))
-            self.assertIsNone(get_session(conn, "edge"))
-            self.assertIsNotNone(get_session(conn, "live"))
 
 
 if __name__ == "__main__":

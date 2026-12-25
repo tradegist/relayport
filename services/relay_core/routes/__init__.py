@@ -18,8 +18,8 @@ import os
 from aiohttp import web
 
 from .. import BrokerRelay
-from ..console.auth import console_auth_middleware
-from ..console.routes import setup_console
+from ..console.app import setup_console
+from ..console.auth.middleware import console_auth_middleware
 from ..console.settings import is_web_console_enabled
 from ..notifier.webhook import debug_webhook_url
 from ..poller_engine import FetchError, poll_once

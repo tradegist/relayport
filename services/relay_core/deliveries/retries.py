@@ -20,14 +20,10 @@ from collections.abc import Callable
 from pydantic import ValidationError
 
 from relay_core.alerter import send_alert
-from relay_core.console.notifiers import (
-    NotifierRecord,
-    applies_to_relay,
-    build_notifier,
-    load_records,
-)
-from relay_core.console.store import connect as connect_config_store
-from relay_core.console.store import list_notifiers
+from relay_core.console.db import connect as connect_config_store
+from relay_core.console.notifiers.records import NotifierRecord, build_notifier, load_records
+from relay_core.console.notifiers.relay_scope import applies_to_relay
+from relay_core.console.notifiers.store import list_notifiers
 from relay_core.notifier import is_retryable_error, short_failure_reason
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades

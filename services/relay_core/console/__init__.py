@@ -1,14 +1,22 @@
-"""Web console backend — config store, session auth, and the console API.
+"""Web console backend — config store, users with session auth, and the console API.
 
 Active only when ``WEB_CONSOLE_ENABLED`` is set. With the flag off,
 nothing in this package runs and the relay is configured by env files
 exactly as before.
 
-Modules:
-    settings   — env getters (flag, password, session lifetime, DB path)
+One package per feature, each holding its own store (SQL), logic, routes
+and tests:
+
+    auth/       users, passwords, sessions, sign-in limits, the session middleware
+    notifiers/  stored notifiers, live reload, env import, test delivery
+
+Shared by the features:
+
+    settings   — env getters (the flag, the store's path)
     models     — the console API contract (exported to TypeScript)
-    store      — SQLite persistence (notifiers, sessions, seed marker)
-    notifiers  — typed records: env import, views, live reload, test-send
-    auth       — password check, sessions, login throttle, middleware
-    routes     — aiohttp handlers under ``CONSOLE_API_PREFIX``
+    db         — opens the config store file and creates every feature's tables
+    api        — what every handler is built with (errors, parsing, responses)
+    state      — per-application state the handlers share
+    relays     — the /relays endpoint
+    app        — registers every feature's routes
 """

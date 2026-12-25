@@ -25,6 +25,8 @@ from pydantic.config import JsonDict
 
 from shared import RelayName
 
+from .auth.settings import MAX_PASSWORD_LENGTH
+
 # Grows as notifier backends are added. Each backend's models pin their own
 # single-value ``Literal`` so the per-type models can form a discriminated
 # union on ``type``.
@@ -33,6 +35,9 @@ NotifierType = Literal["webhook"]
 _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 _Secret = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=512)]
 
+# Longest email address (RFC 5321), which is what users other than the admin
+# will sign in with.
+MAX_SIGN_IN_NAME_LENGTH = 254
 _MAX_URL_LENGTH = 2048
 _MAX_HEADER_VALUE_LENGTH = 4096
 # RFC 9110 field-name: one or more "token" characters.
@@ -327,7 +332,19 @@ class NotifierTestResult(BaseModel):
 class LoginRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    password: str
+    # What the user signs in with: the admin's CONSOLE_USER. Compared
+    # without regard to case.
+    signInName: Annotated[
+        str,
+        StringConstraints(
+            strip_whitespace=True, min_length=1, max_length=MAX_SIGN_IN_NAME_LENGTH,
+        ),
+    ]
+    # Never trimmed. The length is capped because every submitted password
+    # is hashed.
+    password: Annotated[
+        str, StringConstraints(min_length=1, max_length=MAX_PASSWORD_LENGTH),
+    ]
 
 
 class SessionResponse(BaseModel):
