@@ -10,21 +10,18 @@ import logging
 import os
 from typing import cast, get_args
 
-from relay_core.console.notifiers import (
-    NotifierRecord,
-    load_records_at_startup,
-    notifiers_for_relay,
-    paused_notifiers_for_relay,
-)
 from relay_core.console.settings import is_web_console_enabled
-from relay_core.env import get_env
-from relay_core.health import get_outage_alert_after_s
-from relay_core.notifier import load_notifiers, load_retry_config
 from relay_core.notifier.base import BaseNotifier
+from relay_core.notifier.env_import import load_records_at_startup
+from relay_core.notifier.records import NotifierRecord
+from relay_core.notifier.relay_scope import notifiers_for_relay, paused_notifiers_for_relay
 from relay_core.notifier.webhook import debug_webhook_url
 from shared import RelayName
 
 from . import BrokerRelay
+from .env import get_env
+from .health import get_outage_alert_after_s
+from .notifier import load_notifiers, load_retry_config
 
 log = logging.getLogger("relay_registry")
 
@@ -135,7 +132,7 @@ def load_relays() -> list[BrokerRelay]:
     """Load all configured relays from RELAYS env var.
 
     Notifiers come from env vars, or — when ``WEB_CONSOLE_ENABLED`` is on —
-    from the web console's config store (seeded from env on first boot).
+    from the console db (seeded from env on first boot).
     Relays named in ``FAKE_FILL_RELAYS`` (development only) are loaded after
     them, without their broker adapter.
 
@@ -162,7 +159,7 @@ def load_relays() -> list[BrokerRelay]:
         else:
             notifiers = notifiers_for_relay(console_records, name)
             log.info(
-                "Relay %s: %d notifier(s) from the web console store",
+                "Relay %s: %d notifier(s) from the console db",
                 name, len(notifiers),
             )
         retries, retry_delay_ms = load_retry_config(prefix=prefix)

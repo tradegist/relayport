@@ -20,17 +20,13 @@ from collections.abc import Callable
 from pydantic import ValidationError
 
 from relay_core.alerter import send_alert
-from relay_core.console.notifiers import (
-    NotifierRecord,
-    applies_to_relay,
-    build_notifier,
-    load_records,
-)
-from relay_core.console.store import connect as connect_config_store
-from relay_core.console.store import list_notifiers
+from relay_core.console_db.connection import connect as connect_console_db
+from relay_core.console_db.notifiers import list_notifiers
 from relay_core.notifier import is_retryable_error, short_failure_reason
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.records import NotifierRecord, build_notifier, load_records
+from relay_core.notifier.relay_scope import applies_to_relay
 from relay_core.notifier.webhook import debug_webhook_url
 
 from .settings import get_delivery_retention_days, get_delivery_retry_delays_s
@@ -44,7 +40,7 @@ PRUNE_INTERVAL_S = 24 * 3600
 
 
 def _load_notifier_records() -> dict[str, NotifierRecord]:
-    with connect_config_store() as conn:
+    with connect_console_db() as conn:
         return {record.id: record for record in load_records(list_notifiers(conn))}
 
 

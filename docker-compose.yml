@@ -44,7 +44,7 @@ services:
       # Fill audit log (relay_core/notifier/audit.py) — a named volume so the
       # 30-day history survives deploys, which recreate the container.
       - relay-logs:/data/logs
-      # Web console config store (relay_core/console/store.py) — notifiers and
+      # Console db (relay_core/console_db) — notifiers and
       # sessions. Only written when WEB_CONSOLE_ENABLED is on.
       - relay-config:/data/config
 
@@ -53,11 +53,11 @@ services:
     # by `relays`. Behind a profile so it is neither built nor started unless
     # asked for: the CLI activates the profile when WEB_CONSOLE_ENABLED is on
     # (cli/__init__.py::_compose_profiles). The image copies the pre-built
-    # bundle in services/console/dist/, which the CLI builds and ships.
+    # bundle in services/console_ui/dist/, which the CLI builds and ships.
     profiles: ["console"]
     build:
       context: .
-      dockerfile: services/console/Dockerfile
+      dockerfile: services/console_ui/Dockerfile
     restart: always
     expose:
       - "80"
@@ -83,6 +83,10 @@ services:
     deploy:
       replicas: ${DEBUG_REPLICAS:-0}
     logging:
+      # Named explicitly: the options below belong to this driver, and a
+      # daemon whose default is `local` refuses max-file 1 (it compresses
+      # rotated files, which needs at least two).
+      driver: json-file
       options:
         max-size: "10k"
         max-file: "1"

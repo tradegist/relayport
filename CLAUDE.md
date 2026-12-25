@@ -16,7 +16,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 | `services/relays/kraken/` | [services/relays/kraken/CLAUDE.md](services/relays/kraken/CLAUDE.md) |
 | `services/market_data/` | [services/market_data/CLAUDE.md](services/market_data/CLAUDE.md) — Yahoo client, error hierarchy |
 | `services/debug/` | [services/debug/CLAUDE.md](services/debug/CLAUDE.md) |
-| `services/console/` | [services/console/CLAUDE.md](services/console/CLAUDE.md) — web console UI (React): generated API types, write-only secrets, tests, image |
+| `services/console_ui/` | [services/console_ui/CLAUDE.md](services/console_ui/CLAUDE.md) — web console UI (React): generated API types, write-only secrets, tests, image |
 | `services/shared/` | [services/shared/CLAUDE.md](services/shared/CLAUDE.md) |
 | `infra/` | [infra/CLAUDE.md](infra/CLAUDE.md) — Caddy snippets, `route_prefixes` |
 | `types/` | [types/CLAUDE.md](types/CLAUDE.md) — TS + Python types regeneration |
@@ -34,7 +34,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 - **No unused imports.** After any edit, verify every `import` is used. Remove what isn't.
 - **No `__all__`.** All imports are explicit (`from module import X`); star-imports are never used.
 - **No `assert` for runtime guards.** `assert` is stripped under `python -O`. Use `if … raise RuntimeError(...)` (or `die()`) for invariants that must hold at runtime.
-- **Run `make lint` after every code change.** Ruff enforces unused imports (F401), import ordering (I001), unused variables, bugbear pitfalls, and modern idioms. `make lint FIX=1` auto-fixes safe issues. It also formats the web console (`services/console/`) with Prettier — it rewrites files there — and CI fails if lint or tests leave any `git diff`.
+- **Run `make lint` after every code change.** Ruff enforces unused imports (F401), import ordering (I001), unused variables, bugbear pitfalls, and modern idioms. `make lint FIX=1` auto-fixes safe issues. It also formats the web console (`services/console_ui/`) with Prettier — it rewrites files there — and CI fails if lint or tests leave any `git diff`.
 - **Centralise env var reads into typed getter functions.** Each env var is read in exactly one place — a getter in the module that owns it (e.g. `_get_flex_token()` in `relays/ibkr/__init__.py`). Getters apply `.strip()` and type conversion. Never call `os.environ.get()` inline outside a getter.
 - **Getters must validate and fail fast.** Every getter must validate and `raise SystemExit("<descriptive message>")` on bad input — never propagate silently. Wrap `int()` / `float()` in `try/except ValueError`. Check emptiness on required strings. Callers should never have to validate a getter's return value.
 - **Prefer pure functions over side-effect functions.** Never write `apply_*()` / `set_*()` that silently mutates `os.environ`, globals, or module-level caches. Compute and return; let the caller decide. If a side-effect is truly unavoidable, add an inline comment at every call site: `# Mutates X to enable Y`.
@@ -58,7 +58,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 ## Type Safety (MANDATORY)
 
 - **Python >= 3.11.** Uses `X | None` union syntax natively (no `from __future__ import annotations`). Docker images use `python:3.11-slim`.
-- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. `make typecheck` also runs `tsc --noEmit` on `types/typescript/`. All three also cover the web console UI in `services/console/` (tsc, Vitest, ESLint), which needs Node.js and installs its npm dependencies on first use.
+- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. `make typecheck` also runs `tsc --noEmit` on `types/typescript/`. All three also cover the web console UI in `services/console_ui/` (tsc, Vitest, ESLint), which needs Node.js and installs its npm dependencies on first use.
 - **Run E2E tests after modifying any E2E test OR infrastructure file** (`docker-compose*.yml`, `Dockerfile`, `Caddyfile`, anything under `infra/`). Workflow:
   1. `make e2e-up` — start the stack (idempotent).
   2. `make e2e-run` — run tests.
@@ -66,7 +66,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
   4. `make e2e-down` — tear down **only after all tests pass**, never between iterations.
 - **Every Python file must be covered by `make typecheck`.** New service/package/standalone script → add to the mypy invocation in the Makefile. Files inside an existing whole-directory target (`cli/`, `services/relay_core/`) are covered automatically.
 - **Register new modules in `pyproject.toml`.** When adding a new Python service/package under `services/` or `types/python/`: add to (1) `tool.pytest.ini_options.testpaths`, (2) `tool.ruff.src`, (3) `tool.ruff.lint.isort.known-first-party`, (4) Makefile `lint:` and `typecheck:` targets. Exception: `cli/` is already covered as a whole directory.
-- After modifying any model in `services/shared/models.py`, `services/relay_core/notifier/models.py`, `services/relay_core/relay_models.py`, `services/relay_core/console/models.py`, or `services/market_data/models/dividends.py`, run `make types` to regenerate TypeScript + Python type packages.
+- After modifying any model in `services/shared/models.py`, `services/relay_core/notifier/models.py`, `services/relay_core/relay_models.py`, `services/relay_core/console/models.py`, `services/relay_core/notifier/webhook_settings.py`, or `services/market_data/models/dividends.py`, run `make types` to regenerate TypeScript + Python type packages.
 - **Always verify type safety by breaking it first.** After any refactor that touches types, deliberately introduce a type error, run `make typecheck`, confirm it **fails**. Then revert and confirm it passes. Never assume mypy catches something — prove it.
 - **Avoid `dict[str, Any]` round-trips.** Never `model_dump()` → `dict` → `Model(**data)` — mypy can't type-check `**dict[str, Any]`. Use explicit kwargs or `model_copy(update=...)`.
 - **Prefer strict `Literal` over bare `str` on Pydantic models.** Financial code demands precision — `str` silently accepts typos. Use existing `Literal` types (`BuySell`, `OrderType`, `AssetClass`) when the value set is known. Fall back to `str` only when the external source is genuinely unbounded — document why inline.

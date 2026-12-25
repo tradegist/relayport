@@ -14,18 +14,20 @@ from pathlib import Path
 from typing import Any
 
 from cli.core import CoreConfig, die, env, set_config
-from relay_core.console.notifiers import now_iso, records_from_env
-from relay_core.console.settings import get_console_password, is_web_console_enabled
+from relay_core.console.auth.settings import get_admin_sign_in_name, get_console_password
+from relay_core.console.settings import is_web_console_enabled
 from relay_core.notifier import validate_notifier_env
+from relay_core.notifier.env_import import records_from_env
+from relay_core.notifier.records import now_iso
 from relay_core.registry import get_relay_names
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 PROJECT_NAME = "relayport"
 REMOTE_DIR = f"/opt/{PROJECT_NAME}"
 
-# Web console UI (services/console): its source, and the gitignored bundle
+# Web console UI (services/console_ui): its source, and the gitignored bundle
 # the CLI builds from it and ships. The droplet never runs Node.
-CONSOLE_DIR = "services/console"
+CONSOLE_DIR = "services/console_ui"
 CONSOLE_BUNDLE_DIR = f"{CONSOLE_DIR}/dist"
 # Compose profile of the `console` service in docker-compose.yml.
 CONSOLE_PROFILE = "console"
@@ -109,7 +111,7 @@ def _env_notifier_import_warnings() -> list[str]:
     """Web console on: warn, never block, when the first-boot import would fail.
 
     On its first boot with the console on, the relays service imports the
-    env notifier config into the console store (``records_from_env``) and
+    env notifier config into the console db (``records_from_env``) and
     exits if that fails. Once the store is seeded, the env notifier vars are
     ignored. The CLI cannot see whether the remote store is seeded, so a
     failure here is a warning, not a pre-deploy error.
@@ -125,22 +127,24 @@ def _env_notifier_import_warnings() -> list[str]:
         return [
             f"{exc}\n"
             "  On its first boot with WEB_CONSOLE_ENABLED on, the relays service "
-            "imports the env notifier config into the web console store, and it "
-            "will not start while that import fails. If the store was seeded on "
-            "an earlier boot, the env notifier vars are ignored and this can be "
+            "imports the env notifier config into the console db, and it "
+            "will not start while that import fails. If the console db was seeded "
+            "on an earlier boot, the env notifier vars are ignored and this can be "
             "disregarded; otherwise fix .env / .env.relays and sync again."
         ]
     return []
 
 
 def _pre_sync_hook() -> list[str]:
-    # Web console on: notifiers live in the console's config store, so the
+    # Web console on: notifiers live in the console db, so the
     # env notifier vars are only read by the one-time first-boot import —
-    # checked as a warning, which sync prints at the end. The console
-    # password is validated: the relay refuses to boot without it.
+    # checked as a warning, which sync prints at the end. The admin's login
+    # (CONSOLE_USER, CONSOLE_PASSWORD) is validated: the relay refuses to
+    # boot with an invalid one.
     try:
         console_enabled = is_web_console_enabled()
         if console_enabled:
+            get_admin_sign_in_name()
             get_console_password()
     except SystemExit as exc:
         die(f"{exc} — check .env")

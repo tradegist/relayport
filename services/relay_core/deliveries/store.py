@@ -24,7 +24,7 @@ dispatch to the debug inbox (``has_debug_override``). Such a payload may
 hold a made-up fill, so the retry worker never sends it to the notifier's
 own destination.
 
-The file lives next to the console config store on the ``relay-config``
+The file lives next to the console db on the ``relay-config``
 volume. A ``retrying`` row holds a trade payload (account data), so the
 file is created owner-only.
 

@@ -63,7 +63,8 @@ services/                  # Business-logic services
     relay_models.py        # Re-export shim (shared + RunPollResponse, HealthResponse)
     dedup/                 # SQLite dedup library
     notifier/              # Pluggable notification backends (BaseNotifier, webhook.py)
-    console/                 # Web console backend (opt-in): config store, session auth, /console/api
+    console/                 # Web console backend (opt-in): the HTTP side — sign-in, sessions, /console/api
+    console_db/              # Console db (web console only): every SQL statement on console.db, one module per table
     deliveries/              # Deliveries db (web console only): per-notifier records, retry worker
     routes/                # HTTP API (handle_health, handle_poll, auth middleware)
     tests/e2e/             # E2E tests (smoke + listener) + conftest with two-tier preflight
@@ -143,7 +144,7 @@ Each adapter is a small package that wires broker-specific logic into the generi
 - **`NOTIFIERS` env var** controls active backends (`NOTIFIERS=webhook`). Empty = no notifications (dry-run).
 - **Prefix support** — adapters pass `IBKR_` to read from `IBKR_TARGET_WEBHOOK_URL`, etc. Enables per-relay destinations.
 - **Suffix support** — `_2` suffixed env vars enable separate destinations for multi-account pollers.
-- A notifier's constructor takes a typed config and never reads env. `from_env()` builds one from env vars; the web console builds one from its config store.
+- A notifier's constructor takes a typed config and never reads env. `from_env()` builds one from env vars; the web console builds one from its console db.
 - Adding a new backend: create `services/relay_core/notifier/<name>.py` with a class extending `BaseNotifier`, add to `REGISTRY`. Its `from_env()` must validate all required env vars and raise `SystemExit` on misconfiguration.
 - Webhook requests carry `X-Signature-256` (HMAC-SHA256 of the body) and `X-Delivery-Id` (content-derived dedup key, auto-computed on `WebhookPayloadTrades`). Delivery is at-least-once — see "Delivery semantics" in the README.
 
@@ -151,15 +152,17 @@ Each adapter is a small package that wires broker-specific logic into the generi
 
 Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and phases: [console-plan.md](console-plan.md).
 
-- **Config store** — SQLite at `/data/config/console.db` on the `relay-config` volume. Holds the notifiers, the login sessions, and a marker recording that the one-time env import ran.
-- **Deliveries db** — `services/relay_core/deliveries/`, SQLite at `/data/config/deliveries.db` on the same volume. One row per payload (`deliveryId`) and notifier: `delivered`, `retrying`, `failed` or `skipped`. `notify()` writes it while it dispatches (only from the two call sites that mark fills afterwards). When one notifier fails with a retryable error while another succeeds, its row is committed as `retrying` with the payload before the fills are marked, and a background worker (`deliveries/retries.py`, started by `main.py`) re-sends it on `DELIVERY_RETRY_DELAYS_S`. When every notifier fails, nothing is queued: the fills stay unmarked and the engines retry as they do without the console. Exists only with the console on, because its rows are keyed on the store's notifier ids.
-- **Source of truth** — with the flag on, the registry loads notifiers from the store. The first boot imports the env-defined notifiers once; after that the store wins and notifier env vars are ignored.
-- **Live reload** — a change made through the API is written to the store, then each relay's `notifiers` list is replaced with a newly built one. The engines read that list per dispatch, so the next delivery uses it. No restart.
-- **API** — `/console/api/*` in the `relays` process (it is the only process that can swap notifier instances and run a real test delivery). Session-cookie auth with a `CONSOLE_PASSWORD` login, a required custom header on state-changing requests, and a per-client login throttle.
+- **Code layout** — three packages in `services/relay_core/`, split by who needs the code. `console/` is the HTTP side only, the backend of the UI: one package per feature (`auth/`, `notifiers/`) with its routes and logic, plus shared modules (`api.py`, `app.py`, `models.py`). `console_db/` holds every SQL statement on the console db file, one module per table. What the engines use with no request involved sits with them: for notifiers, `notifier/records.py`, `relay_scope.py` and `env_import.py`. Nothing in `console_db/` or `notifier/` imports from `console/`.
+- **Console db** — SQLite at `/data/config/console.db` on the `relay-config` volume. Holds the notifiers, the users with their sign-in sessions, and a marker recording that the one-time env import ran.
+- **Deliveries db** — `services/relay_core/deliveries/`, SQLite at `/data/config/deliveries.db` on the same volume. One row per payload (`deliveryId`) and notifier: `delivered`, `retrying`, `failed` or `skipped`. `notify()` writes it while it dispatches (only from the two call sites that mark fills afterwards). When one notifier fails with a retryable error while another succeeds, its row is committed as `retrying` with the payload before the fills are marked, and a background worker (`deliveries/retries.py`, started by `main.py`) re-sends it on `DELIVERY_RETRY_DELAYS_S`. When every notifier fails, nothing is queued: the fills stay unmarked and the engines retry as they do without the console. Exists only with the console on, because its rows are keyed on the console db's notifier ids.
+- **Source of truth** — with the flag on, the registry loads notifiers from the console db. The first boot imports the env-defined notifiers once; after that the console db wins and notifier env vars are ignored.
+- **Live reload** — a change made through the API is written to the console db, then each relay's `notifiers` list is replaced with a newly built one. The engines read that list per dispatch, so the next delivery uses it. No restart.
+- **API** — `/console/api/*` in the `relays` process (it is the only process that can swap notifier instances and run a real test delivery). Session-cookie auth: a user signs in with a user name and a password, checked against an Argon2id hash in the users table, and each session belongs to a user. A required custom header on state-changing requests, a per-client login throttle, and a cap on password checks running at once.
+- **Users** — one today, the admin. `main.py` calls `console.auth.users.sync_admin_from_env()` first thing at startup (the users table itself is in `console_db/users.py`): it creates the admin or updates it from `CONSOLE_USER` / `CONSOLE_PASSWORD`, and a changed password ends the admin's sessions. The admin's id is random and permanent; it is what the notifiers and deliveries will be owned by (tenancy foundation, [console-plan.md](console-plan.md)).
 - **Contract** — `services/relay_core/console/models.py`, exported to TypeScript as the `ConsoleApi` namespace. Secrets are write-only: responses carry only a set/unset status and a short hint.
-- **UI** — `services/console/`: a React single-page app (Mantine, TanStack Query, React Router) served under `/console/`. It imports its API types from the generated `ConsoleApi` namespace, so a backend contract change it does not follow fails the typecheck. Every form is a drawer with its own route (`/console/notifiers/<id>`).
+- **UI** — `services/console_ui/`: a React single-page app (Mantine, TanStack Query, React Router) served under `/console/`. It imports its API types from the generated `ConsoleApi` namespace, so a backend contract change it does not follow fails the typecheck. Every form is a drawer with its own route (`/console/notifiers/<id>`).
 - **Routing** — `infra/caddy/sites/console.caddy` sends `/console/api/*` to `relays:8000` and the rest of `/console/*` to the `console` container. Caddy orders `handle` blocks by path specificity, so the API route wins regardless of file order.
-- **Build and delivery** — the droplet never runs Node. On `make sync LOCAL_FILES=1` / `make deploy` the CLI builds the bundle locally as its last pre-deploy check (`npm ci` + `npm run build`, in an environment stripped of the `.env` secrets) and ships `services/console/dist/` with a second rsync; the `console` image copies it in. See [cli/CLAUDE.md](../cli/CLAUDE.md).
+- **Build and delivery** — the droplet never runs Node. On `make sync LOCAL_FILES=1` / `make deploy` the CLI builds the bundle locally as its last pre-deploy check (`npm ci` + `npm run build`, in an environment stripped of the `.env` secrets) and ships `services/console_ui/dist/` with a second rsync; the `console` image copies it in. See [cli/CLAUDE.md](../cli/CLAUDE.md).
 - **On/off** — the `console` service sits behind a Compose profile. `cli/__init__.py::_compose_profiles` returns it when `WEB_CONSOLE_ENABLED` is on, so with the flag off the container is neither built nor started (which is also why the E2E and local stacks do not need a bundle).
 
 ## Dedup package
@@ -176,7 +179,7 @@ Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and ph
 | `services/shared/models.py` | CommonFill primitives | `Fill`, `Trade`, `OptionContract`, `BuySell`, `AssetClass`, `OrderType`, `Source`, `RelayName` |
 | `services/relay_core/notifier/models.py` | Notifier payload (outbound) | `WebhookPayloadTrades`, `WebhookPayload` |
 | `services/relay_core/relay_models.py` | Relay API (outbound) | Re-exports notifier payload + `RunPollResponse`, `HealthResponse` |
-| `services/relay_core/console/models.py` | Web console API (UI contract) | `NotifierView`, `NotifierCreate`, `NotifierPatch`, session and error models — TypeScript only |
+| `services/relay_core/console/models.py` | Web console API (UI contract) | `NotifierView`, `NotifierCreate`, `NotifierPatch`, session and error models — TypeScript only. `WebhookSettings` and `WebhookSecrets` are defined in `notifier/webhook_settings.py` |
 
 `shared/models.py` (key `"shared"`) and `relay_core/relay_models.py` (key `"relay_core.relay_models"`) are both listed in `schema_gen.py:SCHEMA_MODELS` so they regenerate via `make types`.
 

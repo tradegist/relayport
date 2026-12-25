@@ -1,0 +1,114 @@
+"""Unit tests for the test delivery."""
+
+import contextlib
+import dataclasses
+import json
+import os
+import unittest
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import httpx
+
+from relay_core.console.notifiers.delivery_tester import send_test
+from relay_core.notifier.records import WebhookRecord
+from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+
+_NOW = "2026-01-01T00:00:00Z"
+
+_LONG_SECRET = "0123456789abcdef-signing-key"
+
+_URL = "https://example.com/hook"
+
+
+def _record(**overrides: Any) -> WebhookRecord:
+    base = WebhookRecord(
+        id="n1",
+        name="Prod hook",
+        enabled=True,
+        relays=None,
+        settings=WebhookSettings(url=_URL),
+        secrets=WebhookSecrets(secret=_LONG_SECRET),
+        created_at=_NOW,
+        updated_at=_NOW,
+    )
+    return dataclasses.replace(base, **overrides)
+
+
+@contextlib.contextmanager
+def _env(values: dict[str, str]) -> Iterator[None]:
+    """Replace the whole environment, so no real notifier var leaks in."""
+    with patch.dict(os.environ, values, clear=True):
+        yield
+
+
+class TestSendTest(unittest.TestCase):
+    @patch("relay_core.notifier.webhook.httpx.post")
+    def test_success(self, mock_post: MagicMock) -> None:
+        mock_post.return_value = MagicMock(status_code=200)
+        with _env({}):
+            result = send_test(_record(), "ibkr")
+        self.assertTrue(result.ok)
+        self.assertEqual(result.detail, "Delivered")
+        self.assertGreaterEqual(result.durationMs, 0)
+
+    @patch("relay_core.notifier.webhook.httpx.post")
+    def test_payload_is_marked_and_carries_no_trades(self, mock_post: MagicMock) -> None:
+        """A receiver that books trades must have nothing to book."""
+        mock_post.return_value = MagicMock(status_code=200)
+        with _env({}):
+            send_test(_record(), "kraken")
+        self.assertEqual(mock_post.call_args.args[0], _URL)
+        body = json.loads(mock_post.call_args.kwargs["content"])
+        self.assertEqual(body["relay"], "kraken")
+        self.assertEqual(body["type"], "trades")
+        self.assertEqual(body["data"], [])
+        self.assertEqual(len(body["errors"]), 1)
+        self.assertIn("test delivery", body["errors"][0])
+        self.assertIn("X-Signature-256", mock_post.call_args.kwargs["headers"])
+
+    @patch("relay_core.notifier.webhook.httpx.post")
+    def test_http_rejection_reports_status_and_safe_context(self, mock_post: MagicMock) -> None:
+        request = httpx.Request("POST", _URL)
+        response = httpx.Response(401, json={"error": "bad signature"}, request=request)
+        mock_post.return_value = response
+        with _env({}):
+            result = send_test(_record(), "ibkr")
+        self.assertFalse(result.ok)
+        self.assertIn("HTTP 401", result.detail)
+        self.assertIn("bad signature", result.detail)
+        self.assertNotIn(_URL, result.detail)
+        self.assertNotIn(_LONG_SECRET, result.detail)
+
+    @patch("relay_core.notifier.webhook.httpx.post")
+    def test_transport_error_reports_type_without_the_url(self, mock_post: MagicMock) -> None:
+        mock_post.side_effect = httpx.ConnectError(f"cannot connect to {_URL}?token=SECRET")
+        with _env({}):
+            result = send_test(_record(), "ibkr")
+        self.assertFalse(result.ok)
+        self.assertIn("ConnectError", result.detail)
+        self.assertNotIn("SECRET", result.detail)
+        self.assertNotIn("example.com", result.detail)
+
+    @patch("relay_core.notifier.webhook.httpx.post")
+    def test_unexpected_error_is_reported_generically(self, mock_post: MagicMock) -> None:
+        mock_post.side_effect = RuntimeError("internal detail /app/secret/path")
+        with _env({}), self.assertLogs("console.notifiers.delivery_tester", level="ERROR"):
+            result = send_test(_record(), "ibkr")
+        self.assertFalse(result.ok)
+        self.assertNotIn("internal detail", result.detail)
+
+    @patch("relay_core.notifier.send_alert")
+    @patch("relay_core.notifier.webhook.httpx.post")
+    def test_a_failed_test_sends_no_alert_email(
+        self, mock_post: MagicMock, mock_alert: MagicMock,
+    ) -> None:
+        mock_post.side_effect = httpx.ConnectError("down")
+        with _env({}):
+            send_test(_record(), "ibkr")
+        mock_alert.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

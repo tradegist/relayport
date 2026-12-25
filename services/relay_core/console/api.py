@@ -1,0 +1,140 @@
+"""What every console route handler is built with.
+
+The path prefix, the JSON error body, ``ApiError`` with ``json_errors`` (the
+top-level try/except of a handler), request-body parsing and JSON responses.
+Every feature's ``routes`` module imports from here; this module imports
+none of them.
+"""
+
+import functools
+import logging
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import TypeVar
+
+from aiohttp import web
+from pydantic import BaseModel, ValidationError
+
+from .models import ConsoleErrorResponse
+
+log = logging.getLogger("console.api")
+
+Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
+
+CONSOLE_PREFIX = "/console"
+
+# Every console API route is registered under this prefix, and the middleware
+# uses the same constant to decide what needs a session — never hardcode it.
+CONSOLE_API_PREFIX = f"{CONSOLE_PREFIX}/api"
+
+
+def error_response(
+    status: int,
+    message: str,
+    *,
+    fields: dict[str, str] | None = None,
+    headers: dict[str, str] | None = None,
+) -> web.Response:
+    """Build the structured JSON body every non-2xx console response uses."""
+    body = ConsoleErrorResponse(error=message, fields=fields)
+    return web.json_response(
+        body.model_dump(exclude_none=True), status=status, headers=headers,
+    )
+
+
+_ModelT = TypeVar("_ModelT", bound=BaseModel)
+
+# Pydantic prefixes messages raised from validators with this.
+_VALUE_ERROR_PREFIX = "Value error, "
+
+
+class ApiError(Exception):
+    """Raised by a handler to return a structured, non-2xx JSON response."""
+
+    def __init__(
+        self,
+        status: int,
+        message: str,
+        *,
+        fields: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.message = message
+        self.fields = fields
+        self.headers = headers
+
+
+def json_errors(handler: Handler) -> Handler:
+    """Top-level error mapping for a handler.
+
+    ``ApiError`` becomes its JSON response. Anything else is logged in
+    full server-side and answered with a generic 500 — no traceback, path
+    or class name reaches the caller.
+    """
+
+    @functools.wraps(handler)
+    async def wrapper(request: web.Request) -> web.StreamResponse:
+        try:
+            return await handler(request)
+        except ApiError as exc:
+            return error_response(
+                exc.status, exc.message, fields=exc.fields, headers=exc.headers,
+            )
+        except SystemExit as exc:
+            # Env getters raise SystemExit on invalid configuration.
+            log.error("Console API %s %s: misconfigured — %s", request.method, request.path, exc)
+            return error_response(500, "Server misconfigured")
+        except Exception:
+            log.exception("Console API %s %s failed", request.method, request.path)
+            return error_response(500, "Internal server error")
+
+    return wrapper
+
+
+def _field_errors(exc: ValidationError) -> tuple[dict[str, str], list[str]]:
+    """Split validation errors into per-field messages and general ones.
+
+    Uses ``include_input=False``: the rejected input can be a secret.
+    """
+    fields: dict[str, str] = {}
+    general: list[str] = []
+    for err in exc.errors(include_input=False, include_url=False):
+        message = err["msg"].removeprefix(_VALUE_ERROR_PREFIX)
+        path = ".".join(str(part) for part in err["loc"])
+        if path:
+            fields.setdefault(path, message)
+        else:
+            general.append(message)
+    return fields, general
+
+
+def validation_error(exc: ValidationError) -> ApiError:
+    fields, general = _field_errors(exc)
+    message = "; ".join(general) if general else "Invalid request"
+    return ApiError(400, message, fields=fields or None)
+
+
+async def read_json(request: web.Request) -> object:
+    if not request.can_read_body:
+        raise ApiError(400, "Request body is required")
+    try:
+        return await request.json()
+    except Exception:
+        raise ApiError(400, "Request body must be valid JSON") from None
+
+
+def parse_model(model: type[_ModelT], data: object) -> _ModelT:
+    try:
+        return model.model_validate(data)
+    except ValidationError as exc:
+        raise validation_error(exc) from None
+
+
+def json_response(model: BaseModel, status: int = 200) -> web.Response:
+    return web.json_response(model.model_dump(mode="json"), status=status)
+
+
+def to_iso(epoch: int) -> str:
+    return datetime.fromtimestamp(epoch, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

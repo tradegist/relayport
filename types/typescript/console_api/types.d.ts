@@ -120,6 +120,7 @@ export interface NotifierTestResult {
   durationMs: number;
 }
 export interface LoginRequest {
+  signInName: string;
   password: string;
 }
 export interface SessionResponse {

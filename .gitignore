@@ -17,7 +17,7 @@ _todo.txt
 # Raw IBKR Flex dumps — contain real account/order/exec IDs.
 # Run services/relays/ibkr/fixtures/sanitize.py to produce a committable fixture.
 services/relays/ibkr/fixtures/raw*.xml
-# Web console (services/console): dependencies and the built bundle.
+# Web console (services/console_ui): dependencies and the built bundle.
 # The CLI ships dist/ to the droplet in a second rsync — see cli/CLAUDE.md.
 node_modules/
-services/console/dist/
+services/console_ui/dist/

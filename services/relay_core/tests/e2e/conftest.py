@@ -42,6 +42,7 @@ DEBUG_INBOX_BASE = "http://localhost:15012"
 DEBUG_INBOX_PATH = "/debug/webhook/test-debug-path"
 
 # Web console — hardcoded in docker-compose.test.yml, like API_TOKEN.
+CONSOLE_USER = "admin"  # the default: docker-compose.test.yml sets no CONSOLE_USER
 CONSOLE_PASSWORD = "test-console-password"
 CONSOLE_API = "/console/api"
 CONSOLE_SESSION_COOKIE = "relayport_console_session"
@@ -110,7 +111,7 @@ def console_api() -> Iterator[httpx.Client]:
     """
     login = httpx.post(
         f"{BASE_URL}{CONSOLE_API}/session",
-        json={"password": CONSOLE_PASSWORD},
+        json={"signInName": CONSOLE_USER, "password": CONSOLE_PASSWORD},
         headers={CONSOLE_CSRF_HEADER: "1"},
         timeout=15.0,
     )

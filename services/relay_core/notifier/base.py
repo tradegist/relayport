@@ -18,7 +18,7 @@ class BaseNotifier(ABC):
       ``SystemExit`` with a descriptive message on misconfiguration;
       callers may surface that message directly (for example from
       ``validate_notifier_env()``).
-    * the web console's config store (``relay_core.console.notifiers``),
+    * the console db (``relay_core.notifier.records``),
       which validates through Pydantic models at the API boundary.
     """
 

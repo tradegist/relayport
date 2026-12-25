@@ -1,0 +1,122 @@
+"""Shared base for tests that call the console API through a real application.
+
+Named ``test_*`` so that it stays out of the Docker image like every other
+test file. It holds no tests.
+"""
+
+import asyncio
+import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, cast
+from unittest.mock import patch
+
+from aiohttp import web
+from aiohttp.test_utils import AioHTTPTestCase
+
+from relay_core import BrokerRelay, PollerConfig
+from relay_core.console.api import CONSOLE_API_PREFIX
+from relay_core.console.auth.middleware import CSRF_HEADER, SESSION_COOKIE
+from relay_core.console.auth.users import sync_admin_from_env
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import list_notifiers
+from relay_core.routes import create_app
+from shared import RelayName
+
+PASSWORD = "correct-horse-battery"
+
+ADMIN_SIGN_IN_NAME = "admin"
+
+SIGNING_SECRET = "0123456789abcdef-signing-key"
+
+WEBHOOK_URL = "https://example.com/hook"
+
+CSRF_HEADERS = {CSRF_HEADER: "1"}
+
+NOTIFIERS_PATH = f"{CONSOLE_API_PREFIX}/notifiers"
+
+SESSION_PATH = f"{CONSOLE_API_PREFIX}/session"
+
+
+def make_relay(name: str = "ibkr") -> BrokerRelay:
+    config = PollerConfig(fetch=lambda: "<xml/>", parse=lambda _raw: ([], []), interval=600)
+    relay = BrokerRelay(name=cast(RelayName, name), notifiers=[], poller_configs=[config])
+    relay.poll_locks = [asyncio.Lock()]
+    return relay
+
+
+def login_body(password: str = PASSWORD, sign_in_name: str = ADMIN_SIGN_IN_NAME) -> dict[str, str]:
+    return {"signInName": sign_in_name, "password": password}
+
+
+def create_body(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "type": "webhook",
+        "name": "Prod hook",
+        "enabled": True,
+        "relays": None,
+        "settings": {"url": WEBHOOK_URL},
+        "secrets": {"secret": SIGNING_SECRET},
+    }
+    body.update(overrides)
+    return body
+
+
+class ConsoleTestCase(AioHTTPTestCase):
+    """Console enabled, a throwaway console db, and two relays."""
+
+    relay_names: tuple[str, ...] = ("ibkr", "kraken")
+    extra_env: dict[str, str] = {}  # noqa: RUF012 — read-only class-level test config
+
+    async def asyncSetUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.db_path = str(Path(tmp.name) / "console.db")
+        self.deliveries_db_path = str(Path(tmp.name) / "deliveries.db")
+        env = {
+            "WEB_CONSOLE_ENABLED": "true",
+            "CONSOLE_PASSWORD": PASSWORD,
+            "CONSOLE_DB_PATH": self.db_path,
+            "DELIVERIES_DB_PATH": self.deliveries_db_path,
+            "API_TOKEN": "test-token",
+            **self.extra_env,
+        }
+        patcher = patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        if "DEBUG_WEBHOOK_PATH" not in env:
+            os.environ.pop("DEBUG_WEBHOOK_PATH", None)
+        self.relays = {name: make_relay(name) for name in self.relay_names}
+        # What amain() does before the API serves: sign-in reads the users
+        # table, never env.
+        sync_admin_from_env(now=int(time.time()))
+        await super().asyncSetUp()
+
+    async def get_application(self) -> web.Application:
+        return create_app(list(self.relays.values()))
+
+    async def _login(
+        self, password: str = PASSWORD, sign_in_name: str = ADMIN_SIGN_IN_NAME,
+    ) -> dict[str, str]:
+        """Log in and return the headers an authenticated request needs.
+
+        The cookie is ``Secure``, so the test client's jar will not send it
+        over plain HTTP — it is attached explicitly instead.
+        """
+        resp = await self.client.post(
+            SESSION_PATH, json=login_body(password, sign_in_name), headers=CSRF_HEADERS,
+        )
+        self.assertEqual(resp.status, 200, await resp.text())
+        token = resp.cookies[SESSION_COOKIE].value
+        return {"Cookie": f"{SESSION_COOKIE}={token}", **CSRF_HEADERS}
+
+    async def _create(self, auth: dict[str, str], **overrides: Any) -> dict[str, Any]:
+        resp = await self.client.post(NOTIFIERS_PATH, json=create_body(**overrides), headers=auth)
+        self.assertEqual(resp.status, 201, await resp.text())
+        created: dict[str, Any] = await resp.json()
+        return created
+
+    def _stored_count(self) -> int:
+        with connect(self.db_path) as conn:
+            return len(list_notifiers(conn))

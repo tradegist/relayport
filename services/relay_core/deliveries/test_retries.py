@@ -12,10 +12,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
-from relay_core.console.models import WebhookSecrets, WebhookSettings
-from relay_core.console.notifiers import WebhookRecord, build_notifier, row_from_record
-from relay_core.console.store import connect as connect_config_store
-from relay_core.console.store import insert_notifier, update_notifier
+from relay_core.console_db.connection import connect as connect_console_db
+from relay_core.console_db.notifiers import insert_notifier, update_notifier
 from relay_core.deliveries import retries as retries_module
 from relay_core.deliveries.retries import (
     prune_old_deliveries,
@@ -30,6 +28,8 @@ from relay_core.deliveries.store import (
     record_send_outcome,
 )
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.records import WebhookRecord, build_notifier, row_from_record
+from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
 from shared import BuySell, Trade
 
 _NOW = 1_800_000_000
@@ -67,16 +67,16 @@ def _http_error(status: int) -> httpx.HTTPStatusError:
 
 
 class _RetryTestCase(unittest.TestCase):
-    """A throwaway deliveries db and config store; WebhookNotifier.send is mocked."""
+    """A throwaway deliveries db and console db; WebhookNotifier.send is mocked."""
 
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.deliveries_db_path = str(Path(tmp.name) / "deliveries.db")
-        self.config_path = str(Path(tmp.name) / "console.db")
+        self.console_db_path = str(Path(tmp.name) / "console.db")
         env_patcher = patch.dict(os.environ, {
             "DELIVERIES_DB_PATH": self.deliveries_db_path,
-            "CONSOLE_DB_PATH": self.config_path,
+            "CONSOLE_DB_PATH": self.console_db_path,
             "DELIVERY_RETRY_DELAYS_S": "60,300,900",
         })
         env_patcher.start()
@@ -92,7 +92,7 @@ class _RetryTestCase(unittest.TestCase):
 
     def _store_notifier(self, **overrides: Any) -> None:
         record = dataclasses.replace(_RECORD, **overrides)
-        with connect_config_store() as conn:
+        with connect_console_db() as conn:
             insert_notifier(conn, row_from_record(record))
 
     def _queue(
@@ -249,7 +249,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
         self.assertEqual(self._run(_NOW), 0)  # paused, not due yet: left alone
         self.assertEqual(self._row()["state"], "retrying")
 
-        with connect_config_store() as conn:
+        with connect_console_db() as conn:
             update_notifier(conn, row_from_record(dataclasses.replace(_RECORD, enabled=True)))
         self._run(_NOW + 300)
 

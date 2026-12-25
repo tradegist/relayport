@@ -39,7 +39,7 @@ updates:
       - "dependencies"
 
   - package-ecosystem: "docker"
-    directory: "/services/console"
+    directory: "/services/console_ui"
     schedule:
       interval: "weekly"
       day: "monday"
@@ -50,7 +50,7 @@ updates:
 
   # Web console (React). Grouped so a week of npm updates is one PR.
   - package-ecosystem: "npm"
-    directory: "/services/console"
+    directory: "/services/console_ui"
     schedule:
       interval: "weekly"
       day: "monday"

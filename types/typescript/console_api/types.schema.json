@@ -378,11 +378,19 @@
     "LoginRequest": {
       "additionalProperties": false,
       "properties": {
+        "signInName": {
+          "maxLength": 254,
+          "minLength": 1,
+          "type": "string"
+        },
         "password": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         }
       },
       "required": [
+        "signInName",
         "password"
       ],
       "title": "LoginRequest",

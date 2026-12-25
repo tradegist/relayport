@@ -1,10 +1,12 @@
-"""Tests for the web console bundle build in cli/__init__.py.
+"""Tests for cli/__init__.py: the web console bundle build, the pre-sync
+checks of the console's env, and the CLI env.
 
 The CLI's own environment holds every secret from .env once ``load_env()``
 has run, and Vite embeds any ``VITE_*`` variable in the public bundle, so the
 build must only ever see the variables npm and Node need.
 """
 
+import contextlib
 import os
 import subprocess
 import tempfile
@@ -16,6 +18,7 @@ from cli import (
     CONSOLE_BUNDLE_DIR,
     _build_console_bundle,
     _build_env,
+    _pre_sync_hook,
     call_relayport_api,
     get_cli_env,
 )
@@ -84,6 +87,53 @@ class TestBuildConsoleBundle(unittest.TestCase):
         )
         for call in run.call_args_list:
             self.assertEqual(call.kwargs["env"], _BUILD_TOOLING_ENV)
+
+
+class TestPreSyncHookWithTheWebConsoleOn(unittest.TestCase):
+    """The relay refuses to boot with an invalid admin login, so sync must not push one."""
+
+    def _run(self, **env_vars: str) -> unittest.mock.MagicMock:
+        """Run the hook with the console on; return the mock standing in for ``die``."""
+        env = {"WEB_CONSOLE_ENABLED": "true", **env_vars}
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+             unittest.mock.patch("cli.die", side_effect=SystemExit) as die, \
+             unittest.mock.patch("cli._env_notifier_import_warnings", return_value=[]), \
+             contextlib.suppress(SystemExit):  # the stand-in for die() exits like the real one
+            _pre_sync_hook()
+        return die
+
+    def test_valid_login_passes(self) -> None:
+        self._run(CONSOLE_PASSWORD="a-long-enough-password").assert_not_called()
+        self._run(
+            CONSOLE_PASSWORD="a-long-enough-password", CONSOLE_USER="operator",
+        ).assert_not_called()
+
+    def test_missing_password_stops_the_sync(self) -> None:
+        die = self._run()
+        die.assert_called_once()
+        self.assertIn("CONSOLE_PASSWORD is required", die.call_args.args[0])
+
+    def test_password_shorter_than_15_characters_stops_the_sync(self) -> None:
+        """12 to 14 characters were accepted before users existed."""
+        die = self._run(CONSOLE_PASSWORD="fourteen-chars")
+        die.assert_called_once()
+        self.assertIn("at least 15", die.call_args.args[0])
+        self.assertNotIn("fourteen-chars", die.call_args.args[0])
+
+    def test_invalid_user_name_stops_the_sync(self) -> None:
+        die = self._run(
+            CONSOLE_PASSWORD="a-long-enough-password", CONSOLE_USER="admin@example.com",
+        )
+        die.assert_called_once()
+        self.assertIn("CONSOLE_USER", die.call_args.args[0])
+
+    def test_login_is_not_checked_with_the_web_console_off(self) -> None:
+        with unittest.mock.patch.dict(
+            os.environ, {"CONSOLE_USER": "admin@example.com"}, clear=True,
+        ), unittest.mock.patch("cli.die", side_effect=SystemExit) as die, \
+             unittest.mock.patch("cli.validate_notifier_env"):
+            _pre_sync_hook()
+        die.assert_not_called()
 
 
 class TestGetCliEnv(unittest.TestCase):

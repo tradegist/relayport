@@ -1,7 +1,7 @@
 """Web console E2E — login, notifier CRUD and a real test delivery.
 
 Runs against the test stack, where docker-compose.test.yml turns the console
-on. The stack's config-store volume outlives a run, so every test removes
+on. The stack's console-db volume outlives a run, so every test removes
 what it creates and none depends on the store being empty.
 """
 
@@ -13,6 +13,8 @@ import pytest
 from relay_core.tests.e2e.conftest import (
     CONSOLE_API,
     CONSOLE_CSRF_HEADER,
+    CONSOLE_PASSWORD,
+    CONSOLE_USER,
     DEBUG_INBOX_PATH,
 )
 
@@ -59,10 +61,22 @@ def test_api_token_does_not_open_the_console(api: httpx.Client) -> None:
 def test_wrong_password_is_rejected(anon_api: httpx.Client) -> None:
     resp = anon_api.post(
         f"{CONSOLE_API}/session",
-        json={"password": "definitely-not-the-password"},
+        json={"signInName": CONSOLE_USER, "password": "definitely-not-the-password"},
         headers={CONSOLE_CSRF_HEADER: "1"},
     )
     assert resp.status_code == 401
+    assert resp.json() == {"error": "Invalid user name or password"}
+    assert "set-cookie" not in resp.headers
+
+
+def test_unknown_user_name_is_rejected_like_a_wrong_password(anon_api: httpx.Client) -> None:
+    resp = anon_api.post(
+        f"{CONSOLE_API}/session",
+        json={"signInName": "nobody", "password": CONSOLE_PASSWORD},
+        headers={CONSOLE_CSRF_HEADER: "1"},
+    )
+    assert resp.status_code == 401
+    assert resp.json() == {"error": "Invalid user name or password"}
     assert "set-cookie" not in resp.headers
 
 

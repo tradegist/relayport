@@ -3,6 +3,7 @@
 import asyncio
 import os
 import unittest
+from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from relay_core import BrokerRelay, FetchConfigError, FetchError, PollerConfig
@@ -161,10 +162,36 @@ class TestPollLoopOutageReporting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_tracker_cls.call_args, call("ibkr", "poller 2", 900))
 
 
-@patch("relay_core.main.start_api_server", new_callable=AsyncMock)
-@patch("relay_core.main.init_relays")
-@patch("relay_core.main.load_relays", return_value=[])
-@patch("relay_core.main.configure_logging")
+@dataclass(frozen=True, slots=True)
+class _StartupMocks:
+    sync_admin: MagicMock
+    load_relays: MagicMock
+    validate_delivery_settings: MagicMock
+    delivery_retry_worker: AsyncMock
+
+
+async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _StartupMocks:
+    """Run amain() until it waits forever, then stop it."""
+    with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": web_console_enabled}), \
+         patch("relay_core.main.configure_logging"), \
+         patch("relay_core.main.sync_admin_from_env") as sync_admin, \
+         patch("relay_core.main.load_relays", return_value=[]) as load_relays, \
+         patch("relay_core.main.init_relays"), \
+         patch("relay_core.main.start_api_server", new_callable=AsyncMock), \
+         patch("relay_core.main.validate_delivery_settings") as validate, \
+         patch("relay_core.main.run_delivery_retries", new_callable=AsyncMock) as worker:
+        task = asyncio.get_running_loop().create_task(amain())
+        # Everything amain awaits before its final wait is mocked, so a
+        # few loop turns reach that wait and run the tasks it started.
+        for _ in range(3):
+            await asyncio.sleep(0)
+        test.assertFalse(task.done())
+        task.cancel()
+        with test.assertRaises(asyncio.CancelledError):
+            await task
+    return _StartupMocks(sync_admin, load_relays, validate, worker)
+
+
 class TestDeliveryRetryWorkerStartup(unittest.IsolatedAsyncioTestCase):
     """The delivery retry worker runs only with the web console on.
 
@@ -173,30 +200,43 @@ class TestDeliveryRetryWorkerStartup(unittest.IsolatedAsyncioTestCase):
     does not use it.
     """
 
-    async def _start(self, web_console_enabled: str) -> tuple[MagicMock, AsyncMock]:
-        """Run amain() until it waits forever, then stop it."""
-        with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": web_console_enabled}), \
-             patch("relay_core.main.validate_delivery_settings") as validate, \
-             patch("relay_core.main.run_delivery_retries", new_callable=AsyncMock) as worker:
-            task = asyncio.get_running_loop().create_task(amain())
-            # Everything amain awaits before its final wait is mocked, so a
-            # few loop turns reach that wait and run the tasks it started.
-            for _ in range(3):
-                await asyncio.sleep(0)
-            self.assertFalse(task.done())
-            task.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await task
-        return validate, worker
+    async def test_worker_starts_with_the_web_console_on(self) -> None:
+        mocks = await _start_amain(self, "true")
+        mocks.validate_delivery_settings.assert_called_once_with()
+        mocks.delivery_retry_worker.assert_awaited_once_with()
 
-    async def test_worker_starts_with_the_web_console_on(self, *_mocks: MagicMock) -> None:
-        validate, worker = await self._start("true")
-        validate.assert_called_once_with()
-        worker.assert_awaited_once_with()
+    async def test_worker_does_not_start_with_the_web_console_off(self) -> None:
+        mocks = await _start_amain(self, "false")
+        mocks.validate_delivery_settings.assert_not_called()
+        mocks.delivery_retry_worker.assert_not_called()
 
-    async def test_worker_does_not_start_with_the_web_console_off(
-        self, *_mocks: MagicMock,
-    ) -> None:
-        validate, worker = await self._start("false")
-        validate.assert_not_called()
-        worker.assert_not_called()
+
+class TestAdminSyncAtStartup(unittest.IsolatedAsyncioTestCase):
+    """The admin's row follows env on every start — only with the web console on.
+
+    With the flag off there are no users: syncing would create console.db
+    and require a CONSOLE_PASSWORD a headless deployment does not have.
+    """
+
+    async def test_admin_is_synced_before_relays_load_with_the_web_console_on(self) -> None:
+        with patch("relay_core.main.time.time", return_value=1234.9):
+            mocks = await _start_amain(self, "true")
+        mocks.sync_admin.assert_called_once_with(now=1234)
+
+    async def test_admin_sync_comes_first(self) -> None:
+        """A failed sync must stop the start before anything else reads the store."""
+        with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "true"}), \
+             patch("relay_core.main.configure_logging"), \
+             patch(
+                 "relay_core.main.sync_admin_from_env",
+                 side_effect=SystemExit("CONSOLE_PASSWORD is required"),
+             ), \
+             patch("relay_core.main.load_relays") as load_relays, \
+             self.assertRaises(SystemExit):
+            await amain()
+        load_relays.assert_not_called()
+
+    async def test_admin_is_not_synced_with_the_web_console_off(self) -> None:
+        mocks = await _start_amain(self, "false")
+        mocks.sync_admin.assert_not_called()
+        mocks.load_relays.assert_called_once_with()
