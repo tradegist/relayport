@@ -69,7 +69,8 @@ def _trade(order_id: str = "ORD1", exec_id: str = "TX1") -> Trade:
 
 def _payload(*trades: Trade, errors: list[str] | None = None) -> WebhookPayloadTrades:
     return WebhookPayloadTrades(
-        relay="ibkr", data=list(trades) if trades or errors else [_trade()],
+        broker="ibkr", relayId="ibkr",
+        data=list(trades) if trades or errors else [_trade()],
         errors=errors or [],
     )
 
@@ -121,10 +122,11 @@ class _RecordingTestCase(unittest.TestCase):
 
 class TestRelayOfARecordedDelivery(_RecordingTestCase):
     def test_row_holds_the_relay_id_not_the_payloads_broker(self) -> None:
-        """Two relays on one broker send payloads with the same ``relay`` field."""
+        """Two relays on one broker send payloads with the same ``broker`` field."""
         second_relay_on_ibkr = RelayId("3f9c2a7d")
-        payload = _payload()
-        self.assertEqual(payload.relay, "ibkr")
+        payload = WebhookPayloadTrades(
+            broker="ibkr", relayId=second_relay_on_ibkr, data=[_trade()], errors=[],
+        )
         notify(
             [_FakeNotifier("a")], payload, relay_id=second_relay_on_ibkr, record_deliveries=True,
         )

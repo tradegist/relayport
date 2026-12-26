@@ -7,6 +7,7 @@ import httpx
 
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.records import NotifierRecord, build_notifier, now_iso
+from relay_core.relay_id import RelayId
 from shared import RelayName, safe_http_error_context
 
 from ..models import NotifierTestResult
@@ -14,8 +15,12 @@ from ..models import NotifierTestResult
 log = logging.getLogger("console.notifiers.delivery_tester")
 
 
-def send_test(record: NotifierRecord, broker: RelayName) -> NotifierTestResult:
+def send_test(
+    record: NotifierRecord, broker: RelayName, relay_id: RelayId,
+) -> NotifierTestResult:
     """Deliver one clearly-marked test payload and report what happened.
+
+    *broker* and *relay_id* are the relay the payload is sent as.
 
     The payload carries no trades, so a receiver that books trades cannot
     record a fake one. It bypasses ``notify()`` on purpose: no retries, no
@@ -26,7 +31,8 @@ def send_test(record: NotifierRecord, broker: RelayName) -> NotifierTestResult:
     """
     sent_at = now_iso()
     payload = WebhookPayloadTrades(
-        relay=broker,
+        broker=broker,
+        relayId=relay_id,
         data=[],
         errors=[
             f"RelayPort test delivery sent {sent_at} from the web console — "

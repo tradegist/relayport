@@ -6,8 +6,7 @@ A relay is identified three ways, each with its own use:
             watermarks, the bridge cursor, in-flight orders, alert cooldowns,
             the relay context and a notifier's scope are all keyed on it.
     broker  which adapter it runs (``shared.RelayName``: ``ibkr``, ``kraken``).
-            It is the ``relay`` field of the webhook payload, the public
-            contract, and several relays may share one.
+            Several relays may share one.
     name    a label for people.
 
 A relay defined in env (``RELAYS=ibkr,kraken``) has its env name as id.

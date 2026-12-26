@@ -6,8 +6,8 @@ Two guarantees:
   ``ibkr:…``. Deployed dedup and metadata databases hold those keys: a
   different key would make the relay send its trades again.
 * Keys are built from the id and never from the broker, so two relays on
-  the same broker share nothing. The payload's ``relay`` field is the
-  broker, which is the public webhook contract.
+  the same broker share nothing. The payload names both: ``broker`` and
+  ``relayId``.
 """
 
 import sqlite3
@@ -28,7 +28,7 @@ from relay_core.dedup import (
 )
 from relay_core.health import OutageTracker
 from relay_core.inflight import INFLIGHT_ORDERS
-from relay_core.listener_engine import _send_and_mark
+from relay_core.listener_engine import _send_and_mark, _send_no_mark
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.poller_engine import (
     _meta_key,
@@ -137,7 +137,7 @@ class TestKeysAreBuiltFromTheIdNotTheBroker:
         assert _keys(meta_db, "metadata", "key") == {"3f9c2a7d:last_poll_ts"}
 
     @patch("relay_core.poller_engine.notify")
-    def test_poller_payload_carries_the_broker(
+    def test_poller_payload_carries_the_broker_and_the_id(
         self, mock_notify: MagicMock,
         dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
@@ -145,9 +145,23 @@ class TestKeysAreBuiltFromTheIdNotTheBroker:
 
         payload = mock_notify.call_args.args[1]
         assert isinstance(payload, WebhookPayloadTrades)
-        # The public contract: receivers get the broker, never the relay id.
-        assert payload.relay == "ibkr"
+        assert payload.broker == "ibkr"
+        assert payload.relayId == "3f9c2a7d"
         assert mock_notify.call_args.kwargs["relay_id"] == _SECOND_RELAY
+
+    @patch("relay_core.poller_engine.notify")
+    def test_poller_replay_payload_carries_the_broker_and_the_id(
+        self, mock_notify: MagicMock,
+        dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+    ) -> None:
+        """A replay re-sends fills that are already processed."""
+        poll_once(_SECOND_RELAY, dedup_conn=dedup_db, meta_conn=meta_db)
+        mock_notify.reset_mock()
+
+        poll_once(_SECOND_RELAY, dedup_conn=dedup_db, meta_conn=meta_db, replay=1)
+
+        payload = mock_notify.call_args.args[1]
+        assert (payload.broker, payload.relayId) == ("ibkr", "3f9c2a7d")
 
     @patch("relay_core.poller_engine.notify")
     def test_timestamp_warning_names_the_brokers_env_variable(
@@ -184,7 +198,7 @@ class TestKeysAreBuiltFromTheIdNotTheBroker:
         }
 
     @patch("relay_core.listener_engine.notify")
-    def test_listener_marks_under_the_id_and_sends_the_broker(
+    def test_listener_marks_under_the_id_and_sends_the_broker_and_the_id(
         self, mock_notify: MagicMock, tmp_path: Any,
     ) -> None:
         db_path = str(tmp_path / "dedup.db")
@@ -196,8 +210,18 @@ class TestKeysAreBuiltFromTheIdNotTheBroker:
         finally:
             conn.close()
         payload = mock_notify.call_args.args[1]
-        assert payload.relay == "ibkr"
+        assert payload.broker == "ibkr"
+        assert payload.relayId == "3f9c2a7d"
         assert mock_notify.call_args.kwargs["relay_id"] == _SECOND_RELAY
+
+    @patch("relay_core.listener_engine.notify")
+    def test_listener_preliminary_payload_carries_the_broker_and_the_id(
+        self, mock_notify: MagicMock,
+    ) -> None:
+        _send_no_mark(_SECOND_RELAY, [_fill()])
+
+        payload = mock_notify.call_args.args[1]
+        assert (payload.broker, payload.relayId) == ("ibkr", "3f9c2a7d")
 
     @patch("relay_core.listener_engine.notify")
     def test_listener_fill_of_one_relay_is_new_to_the_other(

@@ -280,7 +280,7 @@ class RelaySummary(BaseModel):
     # What a notifier's ``relays`` lists. A relay defined in env has its env
     # name as id (``ibkr``).
     id: RelayId
-    # The broker it connects to, and the ``relay`` field of its payloads.
+    # The broker it connects to, and the ``broker`` field of its payloads.
     # Several relays may share one.
     broker: RelayName
     # Its label. A relay defined in env has none of its own: it is its id.

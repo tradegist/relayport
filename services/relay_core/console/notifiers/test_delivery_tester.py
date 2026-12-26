@@ -14,6 +14,7 @@ import httpx
 from relay_core.console.notifiers.delivery_tester import send_test
 from relay_core.notifier.records import WebhookRecord
 from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.relay_id import RelayId
 
 _NOW = "2026-01-01T00:00:00Z"
 
@@ -48,7 +49,7 @@ class TestSendTest(unittest.TestCase):
     def test_success(self, mock_post: MagicMock) -> None:
         mock_post.return_value = MagicMock(status_code=200)
         with _env({}):
-            result = send_test(_record(), "ibkr")
+            result = send_test(_record(), "ibkr", RelayId("ibkr"))
         self.assertTrue(result.ok)
         self.assertEqual(result.detail, "Delivered")
         self.assertGreaterEqual(result.durationMs, 0)
@@ -58,10 +59,11 @@ class TestSendTest(unittest.TestCase):
         """A receiver that books trades must have nothing to book."""
         mock_post.return_value = MagicMock(status_code=200)
         with _env({}):
-            send_test(_record(), "kraken")
+            send_test(_record(), "kraken", RelayId("3f9c2a7d"))
         self.assertEqual(mock_post.call_args.args[0], _URL)
         body = json.loads(mock_post.call_args.kwargs["content"])
-        self.assertEqual(body["relay"], "kraken")
+        self.assertEqual(body["broker"], "kraken")
+        self.assertEqual(body["relayId"], "3f9c2a7d")
         self.assertEqual(body["type"], "trades")
         self.assertEqual(body["data"], [])
         self.assertEqual(len(body["errors"]), 1)
@@ -74,7 +76,7 @@ class TestSendTest(unittest.TestCase):
         response = httpx.Response(401, json={"error": "bad signature"}, request=request)
         mock_post.return_value = response
         with _env({}):
-            result = send_test(_record(), "ibkr")
+            result = send_test(_record(), "ibkr", RelayId("ibkr"))
         self.assertFalse(result.ok)
         self.assertIn("HTTP 401", result.detail)
         self.assertIn("bad signature", result.detail)
@@ -85,7 +87,7 @@ class TestSendTest(unittest.TestCase):
     def test_transport_error_reports_type_without_the_url(self, mock_post: MagicMock) -> None:
         mock_post.side_effect = httpx.ConnectError(f"cannot connect to {_URL}?token=SECRET")
         with _env({}):
-            result = send_test(_record(), "ibkr")
+            result = send_test(_record(), "ibkr", RelayId("ibkr"))
         self.assertFalse(result.ok)
         self.assertIn("ConnectError", result.detail)
         self.assertNotIn("SECRET", result.detail)
@@ -95,7 +97,7 @@ class TestSendTest(unittest.TestCase):
     def test_unexpected_error_is_reported_generically(self, mock_post: MagicMock) -> None:
         mock_post.side_effect = RuntimeError("internal detail /app/secret/path")
         with _env({}), self.assertLogs("console.notifiers.delivery_tester", level="ERROR"):
-            result = send_test(_record(), "ibkr")
+            result = send_test(_record(), "ibkr", RelayId("ibkr"))
         self.assertFalse(result.ok)
         self.assertNotIn("internal detail", result.detail)
 
@@ -106,7 +108,7 @@ class TestSendTest(unittest.TestCase):
     ) -> None:
         mock_post.side_effect = httpx.ConnectError("down")
         with _env({}):
-            send_test(_record(), "ibkr")
+            send_test(_record(), "ibkr", RelayId("ibkr"))
         mock_alert.assert_not_called()
 
 

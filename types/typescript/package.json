@@ -1,6 +1,6 @@
 {
   "name": "@tradegist/relayport-types",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "TypeScript types for RelayPort — webhook payloads and relay API",
   "types": "index.d.ts",
   "files": [

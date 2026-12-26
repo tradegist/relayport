@@ -744,7 +744,7 @@ class TestSendNoMark(unittest.TestCase):
         payload = mock_notify.call_args[0][1]
         self.assertEqual(len(payload.data), 1)
         self.assertEqual(payload.data[0].symbol, "AAPL")
-        self.assertEqual(payload.relay, "ibkr")
+        self.assertEqual(payload.broker, "ibkr")
 
     @patch("relay_core.listener_engine.notify")
     def test_parse_errors_included_in_payload(self, mock_notify: MagicMock) -> None:

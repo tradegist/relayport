@@ -343,7 +343,9 @@ def _send_and_mark(
         # While notify is in flight nothing is marked yet, so the orders
         # are registered in the in-flight registry — a concurrent poll
         # cycle defers them instead of sending a duplicate webhook.
-        payload = WebhookPayloadTrades(relay=relay.broker, data=trades, errors=all_errors)
+        payload = WebhookPayloadTrades(
+            broker=relay.broker, relayId=relay.id, data=trades, errors=all_errors,
+        )
         # Fill times for the poller's timestamp cross-check — computed
         # before notify so a bad timestamp cannot break the mark below.
         fill_epochs = _fill_epochs(relay_id, new_fills, aliases)
@@ -441,7 +443,9 @@ def _send_no_mark(
     # recorded preliminary send would hold the real one back.
     notify(
         relay.notifiers,
-        WebhookPayloadTrades(relay=relay.broker, data=trades, errors=all_errors),
+        WebhookPayloadTrades(
+            broker=relay.broker, relayId=relay.id, data=trades, errors=all_errors,
+        ),
         retries=relay.notify_retries,
         retry_delay_ms=relay.notify_retry_delay_ms,
         relay_id=relay_id,

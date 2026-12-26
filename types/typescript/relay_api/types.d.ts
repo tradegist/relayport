@@ -12,9 +12,14 @@ export type BuySell = "buy" | "sell";
 
 /**
  * Webhook payload for trade execution events.
+ *
+ * ``broker`` is the broker the trades come from, ``relayId`` the relay
+ * that sent them. Several relays can run on one broker, so only
+ * ``relayId`` tells them apart.
  */
 export interface WebhookPayloadTrades {
-  relay: RelayName;
+  broker: RelayName;
+  relayId: string;
   type: "trades";
   deliveryId: string;
   data: Trade[];

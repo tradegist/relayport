@@ -458,7 +458,8 @@ When orders fill, the relay POSTs a JSON payload with all trades batched into a 
 
 ```json
 {
-  "relay": "ibkr",
+  "broker": "ibkr",
+  "relayId": "ibkr",
   "type": "trades",
   "deliveryId": "a3f8c91d2e074b56",
   "data": [
@@ -496,9 +497,11 @@ When orders fill, the relay POSTs a JSON payload with all trades batched into a 
 }
 ```
 
-The envelope uses a discriminated union pattern — `relay` identifies the broker and `type` identifies the event kind. Consumers should type their variables as `WebhookPayload` (the union). Currently the only variant is `WebhookPayloadTrades` (`type: "trades"`); new event types (e.g. orders, positions) will be added as new variants.
+The envelope uses a discriminated union pattern — `broker` identifies the broker and `type` identifies the event kind. Consumers should type their variables as `WebhookPayload` (the union). Currently the only variant is `WebhookPayloadTrades` (`type: "trades"`); new event types (e.g. orders, positions) will be added as new variants.
 
-`deliveryId` is a **content-derived dedup key** (also sent as the `X-Delivery-Id` header): a hash of the relay plus each trade's `orderId` and `execIds`. It is deliberately independent of prices, volumes, and timestamps, so retry attempts and next-cycle re-sends of the same trades carry the **same** `deliveryId` — deduplicate on it to make your consumer idempotent (see [Delivery semantics](#delivery-semantics) and the [known gap](#a-known-gap-you-can-safely-ignore) for brokers whose real-time and polling paths report different execution identifiers).
+`relayId` is the id of the relay that sent the payload. A relay defined in the env file (`RELAYS=ibkr,kraken`) has its name as id, so there `relayId` equals `broker`. Do not parse it: treat it as an opaque string.
+
+`deliveryId` is a **content-derived dedup key** (also sent as the `X-Delivery-Id` header): a hash of the broker plus each trade's `orderId` and `execIds`. It is deliberately independent of `relayId`, prices, volumes, and timestamps, so retry attempts and next-cycle re-sends of the same trades carry the **same** `deliveryId` — deduplicate on it to make your consumer idempotent (see [Delivery semantics](#delivery-semantics) and the [known gap](#a-known-gap-you-can-safely-ignore) for brokers whose real-time and polling paths report different execution identifiers).
 
 ### CommonFill Contract
 
@@ -575,7 +578,8 @@ Example — IBKR option trade (AVGO call, sold via Flex):
 
 ```json
 {
-  "relay": "ibkr",
+  "broker": "ibkr",
+  "relayId": "ibkr",
   "type": "trades",
   "deliveryId": "9c4e12ab7d3f8016",
   "data": [
@@ -731,7 +735,8 @@ FX_RATES_BASE_CURRENCY=EUR
 
 ```json
 {
-  "relay": "ibkr",
+  "broker": "ibkr",
+  "relayId": "ibkr",
   "type": "trades",
   "data": [{ "orderId": "123", "currency": "USD", "fxRate": null, "fxRateBase": null, "fxRateSource": null, ... }],
   "errors": ["Trade 123: historical FX unavailable (trade date 2026-04-10 < today 2026-04-19; set FX_RATE_API_KEY to enable historical lookups) — fxRate omitted"]
@@ -1169,7 +1174,8 @@ The "one webhook" outcomes above describe successful deliveries. While the liste
 
 ```json
 {
-  "relay": "kraken",
+  "broker": "kraken",
+  "relayId": "kraken",
   "type": "trades",
   "deliveryId": "5b0d77e4c2a1f938",
   "data": [

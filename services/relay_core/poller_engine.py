@@ -492,7 +492,10 @@ def poll_once(
                 # already has this delivery.
                 notify(
                     notifiers,
-                    WebhookPayloadTrades(relay=relay.broker, data=trades, errors=parse_errors),
+                    WebhookPayloadTrades(
+                        broker=relay.broker, relayId=relay.id,
+                        data=trades, errors=parse_errors,
+                    ),
                     retries=notify_retries,
                     retry_delay_ms=notify_retry_delay_ms,
                     relay_id=relay_id,
@@ -522,7 +525,10 @@ def poll_once(
         # payload or has a committed deliveries db row that owes it a retry.
         notify(
             notifiers,
-            WebhookPayloadTrades(relay=relay.broker, data=trades, errors=parse_errors),
+            WebhookPayloadTrades(
+                broker=relay.broker, relayId=relay.id,
+                data=trades, errors=parse_errors,
+            ),
             retries=notify_retries,
             retry_delay_ms=notify_retry_delay_ms,
             relay_id=relay_id,
