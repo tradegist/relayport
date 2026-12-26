@@ -3,7 +3,6 @@ import os
 import shlex
 import shutil
 import subprocess
-import sys
 
 from cli.core import (
     CoreConfig,
@@ -13,6 +12,7 @@ from cli.core import (
     env,
     is_shared,
     load_env,
+    pre_sync_checks,
     scp_file,
     shared_network,
     shared_network_compose_env,
@@ -21,6 +21,7 @@ from cli.core import (
     ssh_key_path,
 )
 from cli.core.sanity_check import post_deploy_sanity_check
+from cli.core.secret_files import check_droplet_secret_files, push_secret_files
 
 
 def _test_subprocess_env(cfg: CoreConfig) -> dict[str, str]:
@@ -124,6 +125,8 @@ def _sync_local_files(droplet_ip: str, *, strict_host_check: bool = True) -> Non
         "--exclude", ".env.relays",
         "--exclude", ".env.test",
         "--exclude", ".deployed-sha",
+        # Without its own exclude, --delete could remove it from the droplet.
+        *(["--exclude", f"/{cfg.secret_dir}/"] if cfg.secret_dir else []),
         f"{cfg.project_dir}/",
         f"root@{droplet_ip}:{cfg.remote_dir}/",
     ]
@@ -163,19 +166,13 @@ def run(args: argparse.Namespace) -> None:
     cfg = config()
 
     droplet_ip = env("DROPLET_IP")
-    warnings = cfg.pre_sync_hook() if cfg.pre_sync_hook else []
-    try:
+    with pre_sync_checks():
         _sync(args, cfg, droplet_ip)
-    finally:
-        # Last, so the pre-deploy checks and the image build cannot scroll the
-        # warnings away — and also printed when a later step fails, since a
-        # warning can explain the failure (e.g. a relay that does not start).
-        for warning in warnings:
-            print(f"WARNING: {warning}", file=sys.stderr)
 
 
 def _sync(args: argparse.Namespace, cfg: CoreConfig, droplet_ip: str) -> None:
     profiles = cfg.compose_profiles()
+    check_droplet_secret_files(droplet_ip)
 
     if args.local_files:
         _run_checks(args.skip_e2e)
@@ -211,6 +208,8 @@ def _sync(args: argparse.Namespace, cfg: CoreConfig, droplet_ip: str) -> None:
     relays_env = cfg.project_dir / ".env.relays"
     if relays_env.exists():
         scp_file(relays_env, f"{cfg.remote_dir}/.env.relays", droplet_ip)
+
+    push_secret_files(droplet_ip)
 
     ensure_shared_network(droplet_ip)
 

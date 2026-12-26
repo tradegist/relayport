@@ -107,7 +107,12 @@ POLL_INTERVAL=600
 # relay-prefixed ones in .env.relays) are imported into the console db ONCE.
 # After that the console db wins: NOTIFIERS / TARGET_WEBHOOK_URL / WEBHOOK_*
 # are ignored, and a startup warning names the ones still set.
-# Default: off — notifiers come from env vars exactly as documented above.
+# It needs an encryption key for the secrets it stores. The key is a file, not
+# a variable, so that no other container gets it: create it with
+# `make encryption-key ENV=prod`, and keep a copy of .secrets/encryption_key
+# somewhere else. `make sync` sends it to the droplet.
+# Default: off — notifiers come from env vars exactly as documented above, and
+# no key is needed.
 #WEB_CONSOLE_ENABLED=false
 
 # The console admin's login. Every start of the relay updates the admin from

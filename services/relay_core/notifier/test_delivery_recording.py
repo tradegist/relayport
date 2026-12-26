@@ -12,7 +12,8 @@ import httpx
 from pydantic import BaseModel
 
 from relay_core.deliveries.recorder import PausedNotifier, RetryNotQueuedError
-from relay_core.deliveries.store import OwnedDeliveries, connect
+from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries, connect
+from relay_core.encryption.stored_value import StoredValueError
 from relay_core.notifier import NotificationError, NotifierOwnerMismatchError, notify
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
@@ -261,8 +262,11 @@ class TestRecordedOutcomes(_RecordingTestCase):
         self.assertEqual(rows["b"]["retry_count"], 0)
         # First retry after the first configured delay (60 s by default).
         self.assertEqual(rows["b"]["next_attempt_at"] - rows["b"]["updated_at"], 60)
-        stored = WebhookPayloadTrades.model_validate_json(rows["b"]["payload"])
-        self.assertEqual(stored, payload)
+        with connect(self.db_path) as conn:
+            stored = OwnedDeliveries(conn, _OWNER).get_retry_payload(
+                DeliveryKey(relay_id=_IBKR, delivery_id=payload.deliveryId, notifier_id="b"),
+            )
+        self.assertEqual(stored, payload.model_dump_json())
         self.mock_alert.assert_called_once()
 
     def test_partial_failure_order_does_not_matter(self) -> None:
@@ -450,6 +454,16 @@ class TestDeliveriesDbProblems(_RecordingTestCase):
             )
         # "a" is recorded, so the engine's re-send will not send it again.
         self.assertEqual({k: r["state"] for k, r in self._rows().items()}, {"a": "delivered"})
+
+    def test_retry_that_cannot_be_encrypted_raises(self) -> None:
+        """The fills must stay unmarked, as when the row cannot be written."""
+        with patch(
+            "relay_core.deliveries.store.encrypt_value",
+            side_effect=StoredValueError("it cannot be encrypted"),
+        ), self.assertRaisesRegex(RetryNotQueuedError, "cannot queue the retry"):
+            self._notify(
+                [_FakeNotifier("a"), _FakeNotifier("b", errors=[_http_error(503)])], _payload(),
+            )
 
     def test_delivered_row_that_cannot_be_written_does_not_fail_the_delivery(self) -> None:
         with patch.object(

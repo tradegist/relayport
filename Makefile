@@ -1,4 +1,4 @@
-.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down local-up local-down dev logs stats ssh help console-deps console-lint console-typecheck console-test console-build console-dev
+.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill encryption-key test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down local-up local-down dev logs stats ssh help console-deps console-lint console-typecheck console-test console-build console-dev
 
 PROJECT = relayport
 PYTHON ?= .venv/bin/python3
@@ -20,6 +20,10 @@ E2E_COMPOSE = docker compose -f docker-compose.yml -f docker-compose.test.yml -p
 E2E_COMPOSE_DOWN = docker compose -f docker-compose.yml -f docker-compose.test.yml -p $(PROJECT)-test --env-file $(E2E_ENV)
 # Local-only overrides, layered over .env (see env_examples/env.local). Optional.
 LOCAL_ENV = .env.local
+# Encryption keys of the local and E2E stacks, created when missing (the rules
+# are next to `encryption-key`). The droplet's is .secrets/encryption_key.
+LOCAL_KEY = .secrets.local/encryption_key
+E2E_KEY = .secrets.test/encryption_key
 # When $(LOCAL_ENV) exists it is also passed as an --env-file (after .env, so it
 # wins), which is what makes Compose's own ${VAR} interpolation see it; the
 # env_file entry in docker-compose.local.yml puts it in the containers. The
@@ -106,6 +110,16 @@ poll: ## Trigger an immediate poll (RELAY=ibkr, IDX=1, V=1 verbose, REPLAY=N res
 
 fake-fill: ## Send a made-up fill through a relay's notifiers, debug mode only; local stack unless ENV=prod (RELAY=ibkr SIDE=buy SYMBOL= VOLUME= PRICE= EXEC_ID= ORDER_ID=)
 	@$(PYTHON) -m cli fake-fill $(if $(ENV),--env $(ENV)) $(if $(RELAY),--relay $(RELAY)) $(if $(SIDE),--side $(SIDE)) $(if $(SYMBOL),--symbol $(SYMBOL)) $(if $(VOLUME),--volume $(VOLUME)) $(if $(PRICE),--price $(PRICE)) $(if $(EXEC_ID),--exec-id $(EXEC_ID)) $(if $(ORDER_ID),--order-id $(ORDER_ID))
+
+encryption-key: ## Create the key that encrypts the secrets stored by the web console [CHANGE=1 | FINISH=1] [ENV=local]
+	@$(_RESOLVE_ENV) \
+	$(PYTHON) -m cli encryption-key --env $$env $(if $(CHANGE),--change) $(if $(FINISH),--finish)
+
+$(LOCAL_KEY):
+	@$(PYTHON) -m cli encryption-key --env local
+
+$(E2E_KEY):
+	@$(PYTHON) -m cli encryption-key --env e2e
 
 reset-db: ## Drop dedup and meta tables (fresh state) [ENV=local, Y=1 to skip prompt]
 	@$(_RESOLVE_ENV) \
@@ -219,7 +233,7 @@ $(LOCAL_ENV):
 # service when its source changes, and the console's Vite dev server. Ctrl-C
 # ends all three; the stack is left running only if it was up before. The dev
 # server runs in a subshell so the cleanup's compose calls run from the repo root.
-dev: $(LOCAL_ENV) $(CONSOLE_DEPS) ## Local dev: stack + backend restart on change + console UI with hot reload (Ctrl-C stops it)
+dev: $(LOCAL_ENV) $(LOCAL_KEY) $(CONSOLE_DEPS) ## Local dev: stack + backend restart on change + console UI with hot reload (Ctrl-C stops it)
 	@test -f .env || { echo "ERROR: .env not found — run 'make setup' first"; exit 1; }
 	@$(auto_debug_replicas); \
 	was_up=$$($(LOCAL_COMPOSE) ps -q relays 2>/dev/null); \
@@ -239,7 +253,7 @@ dev: $(LOCAL_ENV) $(CONSOLE_DEPS) ## Local dev: stack + backend restart on chang
 	trap cleanup EXIT; trap 'exit 0' INT TERM; \
 	(cd $(CONSOLE_DIR) && npm run dev)
 
-e2e-up: ## Start E2E test stack (relays + debug)
+e2e-up: $(E2E_KEY) ## Start E2E test stack (relays + debug)
 	@test -f $(E2E_ENV) || { echo "ERROR: $(E2E_ENV) not found — cp env_examples/env.test .env.test and set real paper-account values"; exit 1; }
 	@if curl -sf http://localhost:15011/health | grep -q '"status": "ok"'; then \
 		echo "Stack already running and connected"; \
@@ -263,7 +277,7 @@ e2e-up: ## Start E2E test stack (relays + debug)
 e2e-down: ## Stop and remove E2E test stack
 	$(E2E_COMPOSE_DOWN) down
 
-e2e-run: ## Run E2E tests (stack must be up; recreates containers to pick up .env.test changes)
+e2e-run: $(E2E_KEY) ## Run E2E tests (stack must be up; recreates containers to pick up .env.test changes)
 	@$(E2E_COMPOSE) up -d --force-recreate --wait relays debug > /dev/null 2>&1
 	$(PYTHON) -m pytest services/relay_core/tests/e2e/ -v
 

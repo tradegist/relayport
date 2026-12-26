@@ -11,6 +11,8 @@ import os
 from typing import cast, get_args
 
 from relay_core.console.settings import is_web_console_enabled
+from relay_core.dedup.hashed_book_trade_keys import with_hashed_book_trade_key
+from relay_core.encryption.loaded_key import get_loaded_key
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.env_import import load_records_at_startup
 from relay_core.notifier.records import NotifierRecord
@@ -202,6 +204,10 @@ def load_relays(env_relays_owner_id: OwnerId | None = None) -> list[BrokerRelay]
                 console_records,
                 relay_id=env_relay_id(name), relay_owner_id=env_relays_owner_id,
             )
+            if relay.book_trade_key is not None:
+                relay.book_trade_key = with_hashed_book_trade_key(
+                    relay.book_trade_key, relay.id, get_loaded_key(),
+                )
         # Set here, after the adapter built the relay: an adapter never
         # decides whose relay it is.
         relay.owner_id = env_relays_owner_id

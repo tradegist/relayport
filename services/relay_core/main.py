@@ -9,29 +9,20 @@ Reads RELAYS env var, loads each adapter via the registry, then:
 import asyncio
 import logging
 import os
-import sqlite3
 import sys
 import time
 
 from . import BrokerRelay, StartupContext
 from .alerter import send_alert
-from .console.auth.users import sync_admin_from_env
 from .console.settings import is_web_console_enabled
-from .console_db.connection import connect as connect_console_db
-from .console_db.migration import adopt_legacy_notifiers, copy_legacy_console_db
-from .console_db.settings import LEGACY_CONSOLE_DB_FILE_NAME
-from .console_db.users import owner_id_of_user
+from .console_dbs import prepare_console_dbs
 from .context import init_relays
 from .dedup import get_retention_days
-from .deliveries.migration import migrate_legacy_deliveries_db
 from .deliveries.recorder import RetryNotQueuedError
 from .deliveries.retries import run_delivery_retries, validate_delivery_settings
-from .deliveries.settings import LEGACY_DELIVERIES_DB_FILE_NAME
-from .deliveries.store import connect as connect_deliveries_db
 from .health import OutageAlert, OutageTracker, format_duration
 from .listener_engine import start_listener
 from .notifier import NotificationError
-from .owner_id import OwnerId
 from .poller_engine import (
     FetchConfigError,
     FetchError,
@@ -41,7 +32,6 @@ from .poller_engine import (
 )
 from .registry import load_relays
 from .routes import start_api_server
-from .versioned_db import SchemaVersionError
 
 log = logging.getLogger("relays")
 
@@ -147,83 +137,23 @@ async def _run_listener(relay: BrokerRelay) -> None:
         log.exception("[%s] Listener crashed — pollers continue", relay.id)
 
 
-def prepare_console_dbs(*, now: int) -> OwnerId:
-    """Bring the console db and the deliveries db to this build's schema.
+def hide_request_urls_in_logs() -> None:
+    """Stop httpx from logging the URL of every request it sends.
 
-    The first thing a start does with the web console on, before anything
-    else opens either file:
-
-    1. A console db without a schema version (``console.db``) is copied into
-       the console db.
-    2. The admin is created or updated from env. Sign-in needs its row, and
-       a password changed in env must end the admin's sessions before the
-       API serves a request.
-    3. The notifiers of that copied file, and the rows of a deliveries db
-       without a schema version (``deliveries.db``), are given to the admin.
-
-    Each step is safe to run again: a start that was interrupted is
-    finished by the next one. Nothing here touches the dedup or the
-    metadata db, so no trade is sent again.
-
-    Blocking (SQLite, Argon2).
-
-    Returns the admin's owner id: the admin owns every relay defined in env.
-
-    Raises:
-        SystemExit: When a file has a schema version this build does not
-            read, or cannot be read or written.
+    It logs them at INFO. With the web console on, a webhook URL is a value
+    that is stored encrypted, so it must not be readable in the logs.
     """
-    try:
-        if copy_legacy_console_db():
-            log.info(
-                "Web console: the console db was made from the file of an "
-                "earlier version, which is left as it is"
-            )
-        owner_id = owner_id_of_user(sync_admin_from_env(now=now))
-        with connect_console_db() as conn:
-            adopted_count = adopt_legacy_notifiers(conn, owner_id)
-        if adopted_count:
-            log.info(
-                "Web console: %d notifier(s) of the earlier console db now "
-                "belong to the admin", adopted_count,
-            )
-        if migrate_legacy_deliveries_db(owner_id):
-            log.info(
-                "Web console: the deliveries db was made from the file of an "
-                "earlier version, with its rows given to the admin"
-            )
-        # Opened once here so that a file this build cannot read stops the
-        # start, not the first delivery.
-        with connect_deliveries_db():
-            pass
-    except SchemaVersionError as exc:
-        raise SystemExit(
-            f"{exc}. A file written by a newer RelayPort needs that version. If "
-            "CONSOLE_DB_PATH or DELIVERIES_DB_PATH names a file kept from an "
-            "older RelayPort, set it to a new file name in the same directory, "
-            f"and name the older file {LEGACY_CONSOLE_DB_FILE_NAME} (console db) "
-            f"or {LEGACY_DELIVERIES_DB_FILE_NAME} (deliveries db): only a file "
-            "with that name is copied into the new one. If a file with the older "
-            "file's name plus -wal is next to it, rename that one the same way: "
-            "it can hold rows not yet in the older file."
-        ) from exc
-    except (sqlite3.Error, OSError) as exc:
-        # The type only: the message can hold a file path.
-        raise SystemExit(
-            "Cannot prepare the web console's databases "
-            f"({type(exc).__name__}) — check CONSOLE_DB_PATH, DELIVERIES_DB_PATH "
-            "and the relay-config volume"
-        ) from exc
-    return owner_id
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 
 async def amain() -> None:
     """Load all relays, start API server, pollers, and listeners."""
     configure_logging()
-    # With the web console on, the admin owns every relay defined in env.
-    env_relays_owner_id = (
-        prepare_console_dbs(now=int(time.time())) if is_web_console_enabled() else None
-    )
+    env_relays_owner_id = None
+    if is_web_console_enabled():
+        hide_request_urls_in_logs()
+        # The admin owns every relay defined in env.
+        env_relays_owner_id = prepare_console_dbs(now=int(time.time()))
     relays = load_relays(env_relays_owner_id)
     init_relays(relays)
     if not relays:

@@ -8,6 +8,17 @@ from pydantic import BaseModel
 from relay_core.owner_id import OwnerId
 
 
+def describe_notifier(notifier: "BaseNotifier") -> str:
+    """How log lines name *notifier*: its type and, when the web console built it, its id.
+
+    The id leads back to the notifier and its URL in the web console
+    (``/console/notifiers/<id>``). The operator-given name is left out: it
+    is free text.
+    """
+    kind = type(notifier).__name__
+    return kind if notifier.owner_id is None else f"{kind} {notifier.instance_label}"
+
+
 class BaseNotifier(ABC):
     """Interface all notifier backends must implement.
 

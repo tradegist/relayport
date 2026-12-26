@@ -12,17 +12,31 @@ Every connection is one the caller opened with ``connection.connect()`` in
 the thread that uses it, and every write commits.
 
 Type-agnostic: notifier settings and secrets are opaque JSON strings here.
-``relay_core.notifier.records`` gives them their types. Secrets are stored in plaintext — the
-same trust boundary as the ``.env`` file on the same host.
+``relay_core.notifier.records`` gives them their types. Both are stored
+encrypted, the settings too: a webhook URL is often a secret by itself.
+``OwnedNotifiers`` encrypts what it writes and decrypts what it reads.
 """
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Literal, get_args
 
+from relay_core.encryption.keys import EncryptionKeys
+from relay_core.encryption.loaded_key import get_loaded_key
+from relay_core.encryption.stored_value import (
+    StoredValueError,
+    StoredValuePlace,
+    decrypt_value,
+    encrypt_value,
+)
 from relay_core.owner_id import OwnerId
 
 _SEEDED_KEY = "notifiers_seeded_at"
+
+# The columns of a notifier that are stored encrypted.
+EncryptedColumn = Literal["settings", "secrets"]
+ENCRYPTED_COLUMNS: tuple[EncryptedColumn, ...] = get_args(EncryptedColumn)
 
 
 class StoreCorruptError(Exception):
@@ -35,7 +49,7 @@ class StoreCorruptError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class NotifierRow:
-    """One stored notifier, exactly as persisted."""
+    """One stored notifier, with its settings and secrets decrypted."""
 
     id: str
     owner_id: OwnerId
@@ -44,10 +58,20 @@ class NotifierRow:
     enabled: bool
     # None = every relay of the same owner.
     relays: list[str] | None
-    settings_json: str
-    secrets_json: str
+    # Both hold secrets, so neither is in the ``repr``.
+    settings_json: str = field(repr=False)
+    secrets_json: str = field(repr=False)
     created_at: str
     updated_at: str
+
+
+def notifier_value_place(
+    column: EncryptedColumn, owner_id: OwnerId, notifier_id: str,
+) -> StoredValuePlace:
+    """Where one encrypted value of a notifier is stored."""
+    return StoredValuePlace(
+        table="notifiers", column=column, owner_id=owner_id, row_key=(notifier_id,),
+    )
 
 
 def create_notifiers_table(conn: sqlite3.Connection) -> None:
@@ -105,11 +129,31 @@ class OwnedNotifiers:
     Every statement names ``owner_id``, bound to the owner given here.
     A caller cannot reach another owner's rows through it, whatever
     notifier id it passes.
+
+    Settings and secrets are encrypted and decrypted with the key loaded at
+    startup.
     """
 
     def __init__(self, conn: sqlite3.Connection, owner_id: OwnerId) -> None:
         self._conn = conn
         self._owner_id = owner_id
+        self._key = get_loaded_key()
+
+    def _encrypt(self, column: EncryptedColumn, notifier_id: str, value: str) -> str:
+        return encrypt_value(
+            value, notifier_value_place(column, self._owner_id, notifier_id), self._key,
+        )
+
+    def _decrypt(self, column: EncryptedColumn, notifier_id: str, stored: str) -> str:
+        try:
+            return decrypt_value(
+                stored, notifier_value_place(column, self._owner_id, notifier_id),
+                EncryptionKeys(self._key),
+            )
+        except StoredValueError as exc:
+            raise StoreCorruptError(
+                f"Notifier {notifier_id}: stored {column} cannot be read: {exc}"
+            ) from None
 
     def _to_row(
         self, raw: tuple[str, str, str, int, str | None, str, str, str, str],
@@ -122,8 +166,8 @@ class OwnedNotifiers:
             name=name,
             enabled=bool(enabled),
             relays=_decode_relays(relays, notifier_id),
-            settings_json=settings,
-            secrets_json=secrets,
+            settings_json=self._decrypt("settings", notifier_id, settings),
+            secrets_json=self._decrypt("secrets", notifier_id, secrets),
             created_at=created,
             updated_at=updated,
         )
@@ -163,7 +207,9 @@ class OwnedNotifiers:
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 self._owner_id, row.id, row.type, row.name, int(row.enabled),
-                _encode_relays(row.relays), row.settings_json, row.secrets_json,
+                _encode_relays(row.relays),
+                self._encrypt("settings", row.id, row.settings_json),
+                self._encrypt("secrets", row.id, row.secrets_json),
                 row.created_at, row.updated_at,
             ),
         )
@@ -180,8 +226,9 @@ class OwnedNotifiers:
             " secrets = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
             (
                 row.name, int(row.enabled), _encode_relays(row.relays),
-                row.settings_json, row.secrets_json, row.updated_at, row.id,
-                self._owner_id,
+                self._encrypt("settings", row.id, row.settings_json),
+                self._encrypt("secrets", row.id, row.secrets_json),
+                row.updated_at, row.id, self._owner_id,
             ),
         )
         self._conn.commit()

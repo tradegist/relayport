@@ -383,7 +383,7 @@ Configuration is split across three environment files, plus an optional fourth f
 | `ALERT_EMAIL_FROM`                  | No       | `onboarding@resend.dev` | Optional sender address (must be verified in Resend for production use)                                                        |
 | `ALERT_COOLDOWN_MINUTES`            | No       | `60`                    | Suppress duplicate alerts with the same key within this window (also the reminder cadence of outage alerts)                    |
 | `OUTAGE_ALERT_MINUTES`              | No       | `15`                    | Email when a poller or listener keeps failing this long (see [Outage alerts](#operational-alerts)). `0` disables. Relay override: `{RELAY}_OUTAGE_ALERT_MINUTES` |
-| `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Turn on the [Web Console](#web-console): notifiers are managed in a web UI at `/console/` and kept in the console db instead of env vars |
+| `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Turn on the [Web Console](#web-console): notifiers are managed in a web UI at `/console/` and kept in the console db instead of env vars. Needs an [encryption key](#encryption-of-stored-secrets) (`make encryption-key`) |
 | `CONSOLE_USER`                      | No       | `admin`                 | Web console admin's user name. No `@`, no spaces; not case-sensitive                                                           |
 | `CONSOLE_PASSWORD`                  | No\*     | —                       | Web console admin's password, 15 to 256 characters (required when `WEB_CONSOLE_ENABLED=true`). Only a hash of it is stored     |
 | `CONSOLE_SESSION_HOURS`             | No       | `24`                    | Hours a web console login stays valid (1–720)                                                                                  |
@@ -834,6 +834,8 @@ ALERT_REPORT_EMAIL_TO=ops@example.com
 - Attempt count and the underlying exception message — including the receiver's response body excerpt (e.g. `"You've exceeded your daily quota"`)
 - Timestamp and a CTA pointing the operator at logs
 
+For a notifier managed in the [Web Console](#web-console), the alert gives its name and id in place of the suffix, and only a short failure reason (`HTTP 503`, `ReadTimeout`): the full message contains the webhook URL, which the console keeps encrypted. The relay logs name the same id on every line about a delivery. Open `https://trade.example.com/console/notifiers/<id>` to see which notifier it is and where it sends.
+
 **Listener drop alerts.** The IBKR/Kraken listener also emails when it drops fills instead of delivering them (see [Operational notes](#operational-notes)):
 
 - **Stale fills ignored** — fills executed more than `LISTENER_MAX_FILL_AGE_HOURS` ago (typically a WS feed replaying old events). One email per relay per cooldown window; every dropped fill is logged.
@@ -871,7 +873,13 @@ CONSOLE_PASSWORD=<at least 15 characters — openssl rand -base64 24>
 #CONSOLE_USER=admin   # the user name to sign in with; "admin" unless set
 ```
 
-> **Upgrading:** `CONSOLE_PASSWORD` needed 12 characters before and needs 15 now. With a shorter one the relay does not start, and `make sync` stops before pushing it. Replace it before deploying. Everyone signs in again once after the upgrade.
+```bash
+make encryption-key ENV=prod   # creates .secrets/encryption_key on this machine
+```
+
+The relay encrypts the secrets it stores with that key and does not start without it. Keep a copy of the file away from this machine and from the droplet, for example in a password manager: see [Encryption of stored secrets](#encryption-of-stored-secrets).
+
+> **Upgrading:** `CONSOLE_PASSWORD` needed 12 characters before and needs 15 now. With a shorter one the relay does not start, and `make sync` stops before pushing it. Replace it before deploying. Everyone signs in again once after the upgrade. A deployment that already runs the console also needs the encryption key above: `make sync` and `make deploy` stop before sending anything when it is missing.
 
 On the **first boot** with the flag on, the notifiers configured in env (`NOTIFIERS`, `TARGET_WEBHOOK_URL`, `WEBHOOK_SECRET`, … including relay-prefixed overrides) are imported into the console db **once**:
 
@@ -882,11 +890,11 @@ Then deploy with `make sync LOCAL_FILES=1` (or `make deploy`) and open `https://
 
 From then on **the console db wins on every boot**. The notifier env vars are ignored — a startup warning names the ones still set — and `make sync` no longer fails on them. It only warns, at the end of its output, when they would fail the first-boot import, because it cannot tell whether the console db on the droplet is already seeded. Turning the flag back off returns to env-only behaviour; the console db is kept but not read. The console API stops answering at once, but the `console` container (the static UI) is not removed by `make sync` — remove it on the droplet with `docker compose rm -sf console`.
 
-The console db is a SQLite file (`console.sqlite`) on the `relay-config` Docker volume, so it survives deploys. Notifier secrets in it are stored in plaintext, owner-readable only — the same trust boundary as `.env` on the droplet. The admin's password is stored as an Argon2id hash.
+The console db is a SQLite file (`console.sqlite`) on the `relay-config` Docker volume, so it survives deploys. The settings and secrets of every notifier are [encrypted](#encryption-of-stored-secrets) in it. The admin's password is stored as an Argon2id hash.
 
 Every notifier and every delivery record belongs to a user. The admin is the only user today and owns all of them.
 
-**Upgrading from a version that kept `console.db` and `deliveries.db`.** Those two files have no schema version and no owners. On its first start, the relay copies each one into a new file next to it (`console.sqlite`, `deliveries.sqlite`) and gives every notifier and delivery record to the admin. Nothing is sent again: the copy keeps the delivery records, and the dedup data is not touched. The old files are not changed and are no longer read; they are what an older version would run on, without the changes made since. Delete them once you no longer need that. The relay refuses to start on a console or deliveries file written by a newer version.
+**Upgrading from a version that kept `console.db` and `deliveries.db`.** Those two files have no schema version and no owners. On its first start, the relay copies each one into a new file next to it (`console.sqlite`, `deliveries.sqlite`), encrypts what is secret in it, and gives every notifier and delivery record to the admin. Nothing is sent again: the copy keeps the delivery records. **Once everything in the new files was read back, the relay deletes the two old ones, because they hold the secrets in readable form. There is no way back to an older version from then on**, unless you kept a backup of the `relay-config` volume. An old file that was copied by an earlier version is not deleted: a warning at each start names it, and you delete it by hand. The relay refuses to start on a console or deliveries file written by a newer version.
 
 ### Using it
 
@@ -905,6 +913,70 @@ Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASS
 - **With no enabled notifier, the relay is in dry-run:** fills are still marked processed and are **not** delivered anywhere, exactly like an empty `NOTIFIERS` today. Deleting or disabling your last notifier silently stops delivery.
 - **A notifier's scope** is either all relays (including relays added later) or a list of relays.
 - **`DEBUG_WEBHOOK_PATH` still overrides every webhook destination.** The console shows a banner while it is set (the API reports it as `debugOverrideActive`).
+
+### Encryption of stored secrets
+
+With the console enabled, the relay encrypts these before it stores them (AES-256-GCM):
+
+- the settings and secrets of every notifier: URL, signing secret, header name and value;
+- the payload of a delivery that waits for a retry.
+
+It also replaces the dedup keys of option assignments, exercises and expiries, which contain the account id and the price, with a keyed hash. Names, states, dates and short failure reasons stay readable, so **do not put a secret in a notifier's name**.
+
+**The key** is a file, `.secrets/encryption_key`, that you create on your machine with `make encryption-key`. `make sync`, `make deploy` and `make resume` send it to the droplet, where only the `relays` container can read it. It is in no env var, image or commit. The local stack and the E2E stack have their own keys (`.secrets.local/`, `.secrets.test/`), which `make dev` and `make e2e-up` create and which are never sent anywhere. For `make local-up` with the console on, create it with `make encryption-key ENV=local`. With the console off, no key is needed and none is sent.
+
+> **Keep a copy of `.secrets/encryption_key` outside your machine and the droplet.** Without it nobody can read the stored secrets, not even with a backup of the databases. Do not keep it in the same place as those backups.
+
+A key is never replaced by accident: these commands stop, with nothing sent, when the droplet uses another key than the one on your machine, and the relay stops, with nothing changed, when the key is not the one its databases were encrypted with.
+
+**What it protects against:** someone who gets a copy of the databases, such as a volume backup, or a bug that exposes stored rows. **What it does not protect against:**
+
+- Someone with root on the droplet, control of the relay, or a snapshot of the droplet, which includes the one `make pause` makes: they hold both the key and the data.
+- Someone who can change the database files: they can put an old value back, or delete one. They can also replace a value with one of their own, by making a file look like one from before encryption: at its next start the relay encrypts what it finds in such a file and uses it from then on. That can change where a notifier sends trades, or what a waiting retry sends.
+- Older copies: snapshots and backups made before the upgrade, and disk blocks the file system has freed but not yet reused.
+- `.env`, where the webhook secrets you configured before the import stay readable until you remove them.
+- The fill audit log on the `relay-logs` volume, which holds trades in readable form for 30 days.
+
+#### Changing the key
+
+```bash
+make encryption-key ENV=prod CHANGE=1   # new key; the old one becomes encryption_key.previous
+make sync                               # sends both; the relay encrypts everything again
+make encryption-key ENV=prod FINISH=1   # deletes the old key, here and on the droplet
+```
+
+The last command asks the relay first, and keeps the old key if anything still needs it. Backups made before the change can only be read with the old key: keep your copy of it for as long as you keep them. If somebody may have both an old key and an old copy of the databases, changing the key does not help: replace the webhook secrets at the receivers.
+
+Turning the console on or off, or changing the key, while an option is assigned, exercised or expires can produce one duplicate webhook for that trade. No trade is lost.
+
+#### If the key is lost
+
+If only the file on your machine is gone, the droplet still has the key: copy it back.
+
+```bash
+scp -i ~/.ssh/relayport root@1.2.3.4:/opt/relayport/.secrets/encryption_key .secrets/
+chmod 600 .secrets/encryption_key
+```
+
+With no copy left anywhere, the stored secrets cannot be recovered. Trades keep flowing if you turn `WEB_CONSOLE_ENABLED` off and run `make sync`: the relay then uses the notifiers defined in env. To start the console again with empty databases, create a new key and move the encrypted files away. For a console db the relay reports as damaged, only move the files away: the key stays the same.
+
+```bash
+# On your machine
+make encryption-key ENV=prod
+
+# On the droplet (make ssh), in /opt/relayport
+docker compose stop relays
+docker compose run --rm --no-deps relays sh -c \
+  'cd /data/config && mkdir unreadable && mv *.sqlite* unreadable/'
+rm -f .secrets/encryption_key .secrets/encryption_key.previous
+
+# On your machine
+make sync
+```
+
+The relay then imports the notifiers from env again, as on a first boot. The delivery history and the retries that were waiting are gone. Trades already marked as processed are not sent again. If a `console.db` of an older version is still on the volume, the new files are made from it.
+
+A local or E2E stack keeps its databases when you delete its key file, and then does not start. Restore the file, or delete that stack's `relay-config` volume.
 
 ### Delivery records and retries
 
@@ -928,7 +1000,7 @@ What this changes, and what it does not:
 - **A retried payload can arrive after newer ones.** Trades are in time order within one payload, not across payloads.
 - **A retry that comes due while its notifier is paused is dropped** (recorded as `skipped`). Turning the notifier back on before then lets the retry go ahead. Deleting a notifier ends its pending retries as `failed`.
 - **A retry queued while `DEBUG_WEBHOOK_PATH` is set only ever goes to the debug inbox.** If the relay runs without it by the time the retry is due, the record ends as `failed` and nothing is sent.
-- A payload waiting for a retry is stored in the deliveries db until it is delivered or given up on, then removed. Records are kept `DELIVERY_RETENTION_DAYS` (default 30). The file is owner-readable only.
+- A payload waiting for a retry is stored, encrypted, in the deliveries db until it is delivered or given up on, then removed. Records are kept `DELIVERY_RETENTION_DAYS` (default 30). The file is owner-readable only.
 - `poll --replay`, test deliveries and the listener's preliminary (no-commission) sends are not recorded.
 
 If the deliveries db itself cannot be written, deliveries still go out. The one exception: when a notifier fails while another succeeds and the retry cannot be stored, the fills are left unmarked and the relay re-sends them, so the notifier that succeeded can receive the payload twice.
@@ -1010,7 +1082,7 @@ Then open `http://localhost:5173/console/` and sign in with the user name `admin
 
 `make dev` runs three things in one terminal:
 
-- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on, **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. One relay is loaded without its broker adapter so that [fake fills](#trying-notifiers-with-fake-fills) have somewhere to go. Remove a line from `.env.local` to switch that part back on: `RELAYS=` to connect your brokers, `DEBUG_WEBHOOK_PATH` to deliver to the real targets as the droplet does. Remove `FAKE_FILL_RELAYS` too when you remove `DEBUG_WEBHOOK_PATH` or connect the relay it names; otherwise the `relays` container exits at startup.
+- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on (with its own encryption key in `.secrets.local/`), **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. One relay is loaded without its broker adapter so that [fake fills](#trying-notifiers-with-fake-fills) have somewhere to go. Remove a line from `.env.local` to switch that part back on: `RELAYS=` to connect your brokers, `DEBUG_WEBHOOK_PATH` to deliver to the real targets as the droplet does. Remove `FAKE_FILL_RELAYS` too when you remove `DEBUG_WEBHOOK_PATH` or connect the relay it names; otherwise the `relays` container exits at startup.
 - **`docker compose watch`**, which restarts a service a few seconds after one of its Python files changes (test files are ignored). Read the server's output with `make logs ENV=local`.
 - **The Vite dev server**, with hot reload, proxying `/console/api` to the local `relays` container.
 
@@ -1271,6 +1343,8 @@ make pause
 make resume
 ```
 
+With the [web console](#web-console) enabled, the snapshot contains the encryption key together with the data it protects. `make resume` compares that key with the one on your machine, like `make sync`.
+
 **Costs while paused:**
 
 - Droplet: **$0** (deleted)
@@ -1316,7 +1390,7 @@ make sanity-check-deployment
 - Firewall restricts SSH (22) to the deployer's IP only
 - HTTP/HTTPS open (Caddy auto-redirects HTTP → HTTPS)
 - Webhook payloads are HMAC-SHA256 signed
-- Web console (opt-in): password login, server-side sessions, throttled logins, write-only secrets, and a UI served with a strict Content-Security-Policy (no third-party origins)
+- Web console (opt-in): password login, server-side sessions, throttled logins, secrets that are write-only and encrypted at rest, and a UI served with a strict Content-Security-Policy (no third-party origins)
 - No credentials stored in the repository
 
 ## Current Status

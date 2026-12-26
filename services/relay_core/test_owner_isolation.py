@@ -122,6 +122,7 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                     _KEY, notifier_name="Prod hook", state="retrying", attempts=1,
                     error="HTTP 503", now=_NOW, payload_json="{}", next_attempt_at=_NOW + 60,
                 ),
+                "get_retry_payload": lambda: deliveries.get_retry_payload(_KEY),
                 "get_delivery_states": lambda: deliveries.get_delivery_states(_IBKR, "d1"),
                 "record_retry_outcome": lambda: deliveries.record_retry_outcome(
                     _KEY, state="delivered", was_sent=True, error=None, now=_NOW + 60,

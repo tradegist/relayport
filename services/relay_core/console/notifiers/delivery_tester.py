@@ -49,13 +49,15 @@ def send_test(
         context = safe_http_error_context(response)
         if context:
             detail = f"{detail} — {context}"
-        log.info("Test delivery rejected: HTTP %d", response.status_code)
+        log.info(
+            "Test delivery to notifier %s rejected: HTTP %d", record.id, response.status_code,
+        )
     except httpx.HTTPError as exc:
         # Type only: the message of a transport error embeds the full URL.
         detail = f"Could not reach the destination ({type(exc).__name__})"
-        log.info("Test delivery failed: %s", type(exc).__name__)
+        log.info("Test delivery to notifier %s failed: %s", record.id, type(exc).__name__)
     except Exception:
-        log.exception("Test delivery failed unexpectedly")
+        log.exception("Test delivery to notifier %s failed unexpectedly", record.id)
         detail = "Unexpected error — see the relay logs"
     else:
         ok = True

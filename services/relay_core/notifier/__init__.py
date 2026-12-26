@@ -20,7 +20,7 @@ from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
 from .audit import log_payload
-from .base import BaseNotifier
+from .base import BaseNotifier, describe_notifier
 from .models import WebhookPayloadTrades
 from .webhook import WebhookNotifier, debug_webhook_url
 
@@ -221,6 +221,16 @@ def short_failure_reason(exc: Exception) -> str:
     return type(exc).__name__
 
 
+def _describe_failure(notifier: BaseNotifier, exc: Exception) -> str:
+    """The failure as logs and alert emails show it.
+
+    The exception's text helps to diagnose, but holds the destination URL.
+    That URL is a value the web console stores encrypted, so for a
+    console-built notifier only the short reason is given.
+    """
+    return str(exc) if notifier.owner_id is None else short_failure_reason(exc)
+
+
 def _format_alert_subject(
     notifier_name: str, exc: Exception, relay_id: RelayId | None,
 ) -> str:
@@ -244,7 +254,10 @@ def _format_alert_body(
     # Console-built notifiers carry an operator-given name; env-built ones
     # are told apart by their env suffix.
     if notifier.display_name:
-        instance_line = f"Name:        {notifier.display_name}\n"
+        instance_line = (
+            f"Name:        {notifier.display_name}\n"
+            f"Id:          {notifier.instance_label}\n"
+        )
     else:
         instance_line = f"Suffix:      {notifier.instance_label or '(none)'}\n"
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -254,7 +267,7 @@ def _format_alert_body(
         f"{instance_line}"
         f"Destination: {notifier.destination}\n"
         f"Attempts:    {attempts}\n"
-        f"Failure:     {exc}\n"
+        f"Failure:     {_describe_failure(notifier, exc)}\n"
         f"Time (UTC):  {timestamp}\n"
         "\n"
         "Trade payload is intentionally omitted (may contain account data).\n"
@@ -291,8 +304,8 @@ def _send_with_retries(
                 delay_s = retry_delay_ms / 1000.0
                 log.warning(
                     "Notifier %s attempt %d/%d failed: %s — retrying in %.1fs",
-                    type(notifier).__name__, attempts_made, 1 + retries,
-                    exc, delay_s,
+                    describe_notifier(notifier), attempts_made, 1 + retries,
+                    _describe_failure(notifier, exc), delay_s,
                 )
                 time.sleep(delay_s)
             else:
@@ -477,7 +490,7 @@ def _dispatch(
             log.info(
                 "Notifier %s already has this delivery (or a retry of it "
                 "is queued) — not sent again",
-                type(notifier).__name__,
+                describe_notifier(notifier),
             )
             succeeded += 1
             continue
@@ -498,14 +511,15 @@ def _dispatch(
 
         log.error(
             "Notifier %s failed after %d attempt(s): %s",
-            type(notifier).__name__, attempts_made, last_exc,
+            describe_notifier(notifier), attempts_made,
+            _describe_failure(notifier, last_exc),
         )
         failed.append((notifier, last_exc, attempts_made))
         _alert_failure(
             notifier, last_exc, relay_id=relay_id, attempts=attempts_made,
         )
 
-    failures = [(type(notifier).__name__, exc) for notifier, exc, _ in failed]
+    failures = [(describe_notifier(notifier), exc) for notifier, exc, _ in failed]
 
     if succeeded == 0:
         if recorder is not None:

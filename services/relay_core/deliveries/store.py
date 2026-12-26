@@ -36,8 +36,8 @@ The file lives next to the console db on the ``relay-config``
 volume and carries a schema version (see ``relay_core.versioned_db``): a
 file with another version is refused. A new column or index means a new
 ``SCHEMA_VERSION`` and a step that brings a file of the previous version
-to it. A ``retrying`` row holds a trade payload (account data), so the
-file is created owner-only.
+to it. A ``retrying`` row holds a trade payload (account data): it is
+stored encrypted, and the file is created owner-only.
 
 Threading: a ``sqlite3.Connection`` is never shared across threads. Every
 caller opens its own connection inside the thread that uses it (see
@@ -46,14 +46,18 @@ caller opens its own connection inside the thread that uses it (see
 
 import contextlib
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, get_args
 
+from relay_core.encryption.keys import EncryptionKeys
+from relay_core.encryption.loaded_key import get_loaded_key
+from relay_core.encryption.stored_value import StoredValuePlace, decrypt_value, encrypt_value
+from relay_core.markers import create_markers_table
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
-from relay_core.versioned_db import open_versioned_db
+from relay_core.versioned_db import UpgradeStep, open_versioned_db
 
 from .settings import get_deliveries_db_path
 
@@ -64,14 +68,18 @@ SentDeliveryState = Literal["delivered", "retrying", "failed"]
 _STATES: tuple[DeliveryState, ...] = get_args(DeliveryState)
 _SENT_STATES: tuple[SentDeliveryState, ...] = get_args(SentDeliveryState)
 
-SCHEMA_VERSION = 1
+# Version 1 holds payloads in plaintext and has no markers (``migration.py``).
+SCHEMA_VERSION = 2
 
 FILE_DESCRIPTION = "The deliveries db"
+
+# Key/value markers about the file.
+MARKERS_TABLE = "deliveries_meta"
 
 # Every table is one or the other. A table whose rows belong to a user has
 # an ``owner_id`` column and is read and written through ``OwnedDeliveries``.
 OWNED_TABLES = frozenset({"deliveries"})
-GLOBAL_TABLES: frozenset[str] = frozenset()
+GLOBAL_TABLES = frozenset({MARKERS_TABLE})
 
 # The summary counts the deliveries the relay gave up on over this window.
 RECENT_NOT_DELIVERED_WINDOW_S = 24 * 3600
@@ -101,6 +109,14 @@ class NotifierDeliveryCounts:
     recent_not_delivered_count: int
 
 
+def payload_place(owner_id: OwnerId, key: DeliveryKey) -> StoredValuePlace:
+    """Where the payload of one delivery is stored."""
+    return StoredValuePlace(
+        table="deliveries", column="payload", owner_id=owner_id,
+        row_key=(key.relay_id, key.delivery_id, key.notifier_id),
+    )
+
+
 def _to_state(raw: str) -> DeliveryState:
     for state in _STATES:
         if raw == state:
@@ -116,7 +132,8 @@ def _to_sent_state(raw: str) -> SentDeliveryState:
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
-    """Create the deliveries table and its indexes if missing. Does not commit."""
+    """Create every table and index that is missing. Does not commit."""
+    create_markers_table(conn, MARKERS_TABLE)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS deliveries ("
         "  owner_id TEXT NOT NULL,"
@@ -148,11 +165,14 @@ def create_schema(conn: sqlite3.Connection) -> None:
     )
 
 
-def init_db(db_path: str | None = None) -> sqlite3.Connection:
+def init_db(
+    db_path: str | None = None, *, upgrade_steps: Mapping[int, UpgradeStep] | None = None,
+) -> sqlite3.Connection:
     """Open (or create) the deliveries db and return a connection.
 
     Called on every connection open: the steady state is one read of the
-    file's schema version.
+    file's schema version. *upgrade_steps* is for the startup code only
+    (``migration.py``).
 
     Raises:
         SchemaVersionError: When the file has another schema version.
@@ -162,13 +182,16 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         schema_version=SCHEMA_VERSION,
         create_schema=create_schema,
         file_description=FILE_DESCRIPTION,
+        upgrade_steps=upgrade_steps,
     )
 
 
 @contextlib.contextmanager
-def connect(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
+def connect(
+    db_path: str | None = None, *, upgrade_steps: Mapping[int, UpgradeStep] | None = None,
+) -> Iterator[sqlite3.Connection]:
     """Open a connection for the current thread and close it afterwards."""
-    conn = init_db(db_path)
+    conn = init_db(db_path, upgrade_steps=upgrade_steps)
     try:
         yield conn
     finally:
@@ -181,11 +204,15 @@ class OwnedDeliveries:
     Every statement names ``owner_id``, bound to the owner given here.
     A caller cannot reach another owner's rows through it, whatever relay,
     delivery or notifier id it passes.
+
+    A payload is encrypted when it is written and decrypted when it is
+    read, with the key loaded at startup.
     """
 
     def __init__(self, conn: sqlite3.Connection, owner_id: OwnerId) -> None:
         self._conn = conn
         self._owner_id = owner_id
+        self._key = get_loaded_key()
 
     # ── Written while a payload is dispatched ────────────────────────
 
@@ -244,6 +271,10 @@ class OwnedDeliveries:
         the engine sends them again. ``has_debug_override`` is for ``retrying``
         only: True when the dispatch went to the debug inbox
         (``DEBUG_WEBHOOK_PATH``).
+
+        Raises:
+            StoredValueError: When the payload cannot be encrypted. Nothing
+                was written.
         """
         if (state == "retrying") != (payload_json is not None and next_attempt_at is not None):
             raise RuntimeError(
@@ -254,6 +285,9 @@ class OwnedDeliveries:
             raise RuntimeError("Only a failed delivery can be left to the engine to send again")
         if has_debug_override and state != "retrying":
             raise RuntimeError("Only a retrying delivery records the debug override")
+        stored_payload = None if payload_json is None else encrypt_value(
+            payload_json, payload_place(self._owner_id, key), self._key,
+        )
         self._conn.execute(
             "INSERT INTO deliveries (owner_id, relay_id, delivery_id, notifier_id,"
             " notifier_name, state, attempts, retry_count, is_resent_by_engine,"
@@ -274,12 +308,34 @@ class OwnedDeliveries:
             (
                 self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
                 notifier_name, state, attempts, int(is_resent_by_engine),
-                int(has_debug_override), error, payload_json, now, now, next_attempt_at,
+                int(has_debug_override), error, stored_payload, now, now, next_attempt_at,
             ),
         )
         self._conn.commit()
 
-    # ── Written by the retry worker ──────────────────────────────────
+    # ── Read and written by the retry worker ─────────────────────────
+
+    def get_retry_payload(self, key: DeliveryKey) -> str | None:
+        """Return the payload that a ``retrying`` row owes, decrypted.
+
+        None when there is no such row, or when it left ``retrying``.
+
+        Raises:
+            DamagedValueError: When the stored payload can never be read.
+            UnknownKeyError: When it was encrypted with a key that is not
+                loaded.
+        """
+        row = self._conn.execute(
+            "SELECT payload FROM deliveries"
+            " WHERE owner_id = ? AND relay_id = ? AND delivery_id = ?"
+            "  AND notifier_id = ? AND state = 'retrying' AND payload IS NOT NULL",
+            (self._owner_id, key.relay_id, key.delivery_id, key.notifier_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return decrypt_value(
+            row[0], payload_place(self._owner_id, key), EncryptionKeys(self._key),
+        )
 
     def record_retry_outcome(
         self,

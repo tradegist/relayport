@@ -27,6 +27,7 @@ from pydantic import ValidationError
 from relay_core.alerter import send_alert
 from relay_core.console_db.connection import connect as connect_console_db
 from relay_core.console_db.notifiers import OwnedNotifiers
+from relay_core.encryption.stored_value import DamagedValueError
 from relay_core.notifier import is_retryable_error, short_failure_reason
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
@@ -36,17 +37,20 @@ from relay_core.notifier.webhook import debug_webhook_url
 
 from .all_owners import (
     DueRetry,
+    UnreadableRetry,
     list_due_retries_of_all_owners,
     prune_deliveries_of_all_owners,
 )
 from .settings import get_delivery_retention_days, get_delivery_retry_delays_s
-from .store import OwnedDeliveries, connect
+from .store import DeliveryKey, OwnedDeliveries, connect
 
 log = logging.getLogger("deliveries.retries")
 
 # Seconds between two looks at the deliveries db for due retries.
 RETRY_CHECK_INTERVAL_S = 30
 PRUNE_INTERVAL_S = 24 * 3600
+
+_UNREADABLE_PAYLOAD = "Stored payload cannot be read"
 
 
 def _find_notifier_record(
@@ -75,6 +79,7 @@ def _alert_abandoned_delivery(
         ),
         body=(
             f"Notifier:    {retry.notifier_name}\n"
+            f"Notifier id: {retry.key.notifier_id}\n"
             f"Relay:       {retry.key.relay_id}\n"
             f"Destination: {notifier.destination}\n"
             f"Delivery id: {retry.key.delivery_id}\n"
@@ -91,6 +96,57 @@ def _alert_abandoned_delivery(
         # email per cooldown window, and each one is still logged.
         key=f"delivery-abandoned:{retry.key.notifier_id}",
     )
+
+
+def _end_unreadable_retry(
+    deliveries: OwnedDeliveries, key: DeliveryKey, notifier_name: str, *, now: int,
+) -> None:
+    """End a retry whose payload is damaged, and email the operator."""
+    log.error(
+        "Delivery %s: the stored payload owed to notifier %s cannot be read — giving "
+        "up; the trades are marked processed and will not be sent to it again",
+        key.delivery_id, key.notifier_id,
+    )
+    deliveries.record_retry_outcome(
+        key, state="failed", was_sent=False, error=_UNREADABLE_PAYLOAD, now=now,
+    )
+    send_alert(
+        subject=(
+            f"[relayport] {notifier_name} ({key.relay_id}): "
+            "delivery failed, no more retries — stored payload cannot be read"
+        ),
+        body=(
+            f"Notifier:    {notifier_name}\n"
+            f"Notifier id: {key.notifier_id}\n"
+            f"Relay:       {key.relay_id}\n"
+            f"Delivery id: {key.delivery_id}\n"
+            f"Failure:     {_UNREADABLE_PAYLOAD}\n"
+            "\n"
+            "The payload kept for this retry was changed or damaged in the "
+            "deliveries db, so it cannot be decrypted. This notifier did not "
+            "receive the delivery, and the trades will not be sent to it again.\n"
+        ),
+        key=f"delivery-abandoned:{key.notifier_id}",
+    )
+
+
+def end_unreadable_retries(
+    conn: sqlite3.Connection, unreadable: list[UnreadableRetry], *, now: int,
+) -> None:
+    """End the retries that the start found unreadable, each for its own owner."""
+    for retry in unreadable:
+        try:
+            _end_unreadable_retry(
+                OwnedDeliveries(conn, retry.owner_id), retry.key, retry.notifier_name, now=now,
+            )
+        except sqlite3.Error:
+            raise
+        except Exception:
+            # The row is ended already: an email that fails must not stop the start.
+            log.exception(
+                "Delivery %s: cannot send the alert about its unreadable payload",
+                retry.key.delivery_id,
+            )
 
 
 def _retry_delivery(
@@ -153,13 +209,24 @@ def _retry_delivery(
         )
         return
 
+    try:
+        payload_json = deliveries.get_retry_payload(retry.key)
+    except DamagedValueError:
+        _end_unreadable_retry(
+            deliveries, retry.key, retry.notifier_name, now=int(clock()),
+        )
+        return
+    if payload_json is None:
+        # An engine dispatch settled the row since it was listed.
+        return
+
     notifier = build_notifier(record)
     retries_made = retry.retry_count + 1
     try:
         # A validation error's text echoes the stored payload (account
         # data), so it is neither logged nor chained.
         try:
-            payload = WebhookPayloadTrades.model_validate_json(retry.payload_json)
+            payload = WebhookPayloadTrades.model_validate_json(payload_json)
         except ValidationError:
             raise RuntimeError("Stored payload is not a valid trades payload") from None
         notifier.send(payload)

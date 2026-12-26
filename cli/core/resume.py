@@ -1,9 +1,15 @@
 import argparse
 import os
 import subprocess
+import sys
 import time
 
 from cli.core import config, die, do_api, load_env, scp_file, ssh_cmd
+from cli.core.secret_files import (
+    check_droplet_secret_files,
+    find_secret_files,
+    push_secret_files,
+)
 
 
 def run(args: argparse.Namespace) -> None:
@@ -30,6 +36,7 @@ def run(args: argparse.Namespace) -> None:
 
     profiles = cfg.compose_profiles()
     droplet_size = cfg.droplet_size()
+    find_secret_files()
 
     print(f"Resuming from snapshot: {snapshot_name} ({snapshot_id})")
     print(f"  Region: {region}")
@@ -91,6 +98,16 @@ def run(args: argparse.Namespace) -> None:
             time.sleep(5)
     else:
         die("Could not push .env to droplet after 10 attempts.")
+
+    try:
+        check_droplet_secret_files(reserved_ip, strict_host_check=False)
+        push_secret_files(reserved_ip, strict_host_check=False)
+    except (SystemExit, subprocess.CalledProcessError):
+        print("The droplet is running again, with the secret files it was paused with. "
+              "Do not run resume a second time: it would create another droplet. Solve "
+              "the problem, run sync, then delete .pause-state and the snapshot "
+              f"{snapshot_name}.", file=sys.stderr)
+        raise
 
     compose_cmd = (
         f"cd {cfg.remote_dir} && COMPOSE_PROFILES='{profiles}' "

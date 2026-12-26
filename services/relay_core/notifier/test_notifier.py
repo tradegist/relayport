@@ -17,6 +17,7 @@ from relay_core.notifier import (
     notify,
 )
 from relay_core.notifier.webhook import WebhookNotifier
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import redact_url
 
@@ -458,6 +459,94 @@ class TestNotifyAlerter:
         body = mock_alert.call_args.kwargs["body"]
         assert "Suffix:      (none)" in body
         assert "Name:" not in body
+
+    @patch("relay_core.notifier.time.sleep")
+    @patch("relay_core.notifier.send_alert")
+    def test_url_of_a_console_notifier_is_in_no_log_and_no_alert(
+        self, mock_alert: MagicMock, _mock_sleep: MagicMock, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The console stores the URL encrypted; httpx puts it in the exception text."""
+        from relay_core.notifier.webhook import WebhookConfig
+
+        url = "https://example.com/hook/TOKEN"
+        response = httpx.Response(503, request=httpx.Request("POST", url))
+        with patch.dict("os.environ", {}, clear=True):
+            stored = WebhookNotifier(
+                WebhookConfig(url=url, secret="s"), instance_label="n1",
+                owner_id=OwnerId("a" * 32),
+            )
+            from_env = WebhookNotifier(WebhookConfig(url=url, secret="s"))
+        for notifier, is_url_shown in ((stored, False), (from_env, True)):
+            caplog.clear()
+            mock_alert.reset_mock()
+            with patch("relay_core.notifier.webhook.httpx.post", return_value=response), \
+                 caplog.at_level("DEBUG"), pytest.raises(NotificationError):
+                notify(
+                    [notifier], _SamplePayload(symbol="AAPL"), relay_id=_IBKR,
+                    owner_id=notifier.owner_id, retries=1,
+                )
+            body = mock_alert.call_args.kwargs["body"]
+            assert ("TOKEN" in caplog.text) is is_url_shown
+            assert ("TOKEN" in body) is is_url_shown
+            assert "503" in caplog.text
+            assert "503" in body
+
+    @patch("relay_core.notifier.time.sleep")
+    @patch("relay_core.notifier.send_alert")
+    def test_every_log_line_and_the_alert_name_a_console_notifier_by_id(
+        self, mock_alert: MagicMock, _mock_sleep: MagicMock, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """Without the URL, the id is what leads from a log line to the notifier."""
+        from relay_core.notifier.webhook import WebhookConfig
+
+        url = "https://example.com/hook/TOKEN"
+        request = httpx.Request("POST", url)
+        with patch.dict("os.environ", {}, clear=True):
+            failing, working = (
+                WebhookNotifier(
+                    WebhookConfig(url=url, secret="s"), instance_label=notifier_id,
+                    display_name="Orders", owner_id=OwnerId("a" * 32),
+                )
+                for notifier_id in ("id-failing", "id-working")
+            )
+        with patch("relay_core.notifier.webhook.httpx.post", side_effect=[
+            httpx.Response(503, request=request), httpx.Response(503, request=request),
+            httpx.Response(200, request=request),
+        ]), caplog.at_level("INFO"):
+            notify(
+                [failing, working], _SamplePayload(symbol="AAPL"), relay_id=_IBKR,
+                owner_id=failing.owner_id, retries=1,
+            )
+        assert [record.getMessage() for record in caplog.records] == [
+            "Notifier WebhookNotifier id-failing attempt 1/2 failed: HTTP 503 — retrying in 1.0s",
+            "Notifier WebhookNotifier id-failing failed after 2 attempt(s): HTTP 503",
+            "WebhookNotifier id-working: webhook sent — status 200",
+            "1/2 notifier(s) failed: WebhookNotifier id-failing — fills will be marked "
+            "processed (partial success)",
+        ]
+        assert "Id:          id-failing\n" in mock_alert.call_args.kwargs["body"]
+
+    @patch("relay_core.notifier.send_alert")
+    def test_log_lines_of_an_env_notifier_are_unchanged(
+        self, _mock_alert: MagicMock, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from relay_core.notifier.webhook import WebhookConfig
+
+        request = httpx.Request("POST", "https://example.com/hook")
+        with patch.dict("os.environ", {}, clear=True):
+            notifier = WebhookNotifier(
+                WebhookConfig(url="https://example.com/hook", secret="s"), instance_label="_2",
+            )
+        with patch("relay_core.notifier.webhook.httpx.post", side_effect=[
+            httpx.Response(200, request=request), httpx.ReadTimeout("timed out"),
+        ]), caplog.at_level("INFO"):
+            notify([notifier], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
+            with pytest.raises(NotificationError, match=r"^All notifiers failed: WebhookNotifier$"):
+                notify([notifier], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
+        assert [record.getMessage() for record in caplog.records] == [
+            "Webhook sent — status 200",
+            "Notifier WebhookNotifier failed after 1 attempt(s): timed out",
+        ]
 
     @patch("relay_core.notifier.send_alert")
     def test_alert_uses_the_real_notifier_destination(

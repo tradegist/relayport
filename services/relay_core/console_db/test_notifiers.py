@@ -3,6 +3,7 @@
 import dataclasses
 import sqlite3
 import unittest
+from pathlib import Path
 from typing import Any
 
 from relay_core.console_db.connection import connect
@@ -175,6 +176,62 @@ class TestNotifiersOfAnotherOwner(StoreTestCase):
         self.assertIsNotNone(row)
         if row is not None:
             self.assertEqual(row.owner_id, USER_OWNER_ID)
+
+
+class TestSettingsAndSecretsAreEncrypted(StoreTestCase):
+    def test_file_holds_neither_in_plaintext(self) -> None:
+        with connect(self.db_path) as conn:
+            _admins(conn).insert_notifier(_row())
+            _admins(conn).update_notifier(_row(secrets_json='{"secret":"rotated-s3cret"}'))
+            for path in Path(self.db_path).parent.iterdir():
+                content = path.read_bytes()
+                self.assertNotIn(b"s3cret", content, path.name)
+                self.assertNotIn(b"example.com", content, path.name)
+
+    def test_repr_of_a_row_shows_neither(self) -> None:
+        self.assertNotIn("s3cret", repr(_row()))
+        self.assertNotIn("example.com", repr(_row()))
+
+    def _assert_unreadable(self, owner_notifiers: OwnedNotifiers, notifier_id: str) -> None:
+        with self.assertRaises(StoreCorruptError) as ctx:
+            owner_notifiers.get_notifier(notifier_id)
+        self.assertIn(f"Notifier {notifier_id}: stored", str(ctx.exception))
+        self.assertNotIn("s3cret", str(ctx.exception))
+
+    def test_value_moved_to_another_owners_row_is_refused(self) -> None:
+        with connect(self.db_path) as conn:
+            _admins(conn).insert_notifier(_row())
+            _users(conn).insert_notifier(_row("n2", owner_id=USER_OWNER_ID))
+            conn.execute(
+                "UPDATE notifiers SET secrets = (SELECT secrets FROM notifiers WHERE id = 'n1')"
+                " WHERE id = 'n2'",
+            )
+            self._assert_unreadable(_users(conn), "n2")
+
+    def test_row_given_to_another_owner_is_refused(self) -> None:
+        with connect(self.db_path) as conn:
+            _admins(conn).insert_notifier(_row())
+            conn.execute("UPDATE notifiers SET owner_id = ?", (USER_OWNER_ID,))
+            self._assert_unreadable(_users(conn), "n1")
+
+    def test_value_moved_to_another_column_or_notifier_is_refused(self) -> None:
+        for statement in (
+            "UPDATE notifiers SET settings = secrets WHERE id = 'n2'",
+            "UPDATE notifiers SET secrets = (SELECT secrets FROM notifiers WHERE id = 'n1')"
+            " WHERE id = 'n2'",
+        ):
+            with self.subTest(statement=statement), connect(self.db_path) as conn:
+                conn.execute("DELETE FROM notifiers")
+                _admins(conn).insert_notifier(_row())
+                _admins(conn).insert_notifier(_row("n2"))
+                conn.execute(statement)
+                self._assert_unreadable(_admins(conn), "n2")
+
+    def test_plaintext_value_is_refused(self) -> None:
+        with connect(self.db_path) as conn:
+            _admins(conn).insert_notifier(_row())
+            conn.execute("UPDATE notifiers SET secrets = ?", (_BASE_ROW.secrets_json,))
+            self._assert_unreadable(_admins(conn), "n1")
 
 
 class TestSeed(StoreTestCase):

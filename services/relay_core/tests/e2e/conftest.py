@@ -48,6 +48,15 @@ CONSOLE_API = "/console/api"
 CONSOLE_SESSION_COOKIE = "relayport_console_session"
 CONSOLE_CSRF_HEADER = "X-RelayPort-Console"
 
+# For the tests that look inside a container. Mirrors the Makefile's
+# E2E_COMPOSE. SITE_DOMAIN / API_TOKEN / MD_API_TOKEN are supplied by
+# --env-file .env.test (they satisfy the base compose ${VAR:?...} guards), so
+# no inline env exports are needed here.
+E2E_COMPOSE = (
+    "docker compose -f docker-compose.yml -f docker-compose.test.yml "
+    "-p relayport-test --env-file .env.test"
+)
+
 
 # ---------------------------------------------------------------------------
 # Stack preflight — fail fast if the relay stack is unreachable.

@@ -74,7 +74,6 @@ class TestListDueRetriesOfAllOwners(_AllOwnersTestCase):
         due = list_due_retries_of_all_owners(self.conn, _NOW + 60)
         self.assertEqual([d.key.delivery_id for d in due], ["early", "late"])
         first = due[0]
-        self.assertEqual(first.payload_json, '{"p":1}')
         self.assertEqual(first.retry_count, 0)
         self.assertEqual(first.key, _key("early"))
         self.assertEqual(first.notifier_name, "Prod hook")

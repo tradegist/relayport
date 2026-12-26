@@ -18,6 +18,8 @@ services:
       - ./services/relay_core:/app/relay_core:ro
       - ./services/relays:/app/relays:ro
       - ./services/shared:/app/shared:ro
+      # Its own key, never the droplet's.
+      - ./.secrets.local/:/run/relayport-secrets:ro
     develop:
       watch:
         - action: restart

@@ -10,9 +10,19 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from relay_core.versioned_db import SchemaVersionError, copy_legacy_db, open_versioned_db
+from relay_core.versioned_db import (
+    DeletedContentError,
+    SchemaVersionError,
+    UpgradeStep,
+    copy_legacy_db,
+    delete_legacy_db,
+    open_versioned_db,
+    remove_deleted_content,
+)
 
 _DESCRIPTION = "The test db"
+
+_REAL_CONNECT = sqlite3.connect
 
 
 def _create_schema(conn: sqlite3.Connection) -> None:
@@ -109,6 +119,135 @@ class TestOpenVersionedDb(_TempDirTestCase):
             )
         # Rolled back as a whole: the next open starts from an empty file.
         self._open().execute("INSERT INTO things VALUES ('a')")
+
+
+class TestUpgradeSteps(_TempDirTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.steps_run: list[int] = []
+
+    def _step(self, from_version: int) -> UpgradeStep:
+        def step(conn: sqlite3.Connection) -> None:
+            self.steps_run.append(from_version)
+            conn.execute("UPDATE things SET name = 'replaced' WHERE name = 'readable-value'")
+        return step
+
+    def _upgrade(self, steps: dict[int, UpgradeStep]) -> sqlite3.Connection:
+        conn = open_versioned_db(
+            self.path, schema_version=3, create_schema=_create_schema,
+            file_description=_DESCRIPTION, upgrade_steps=steps,
+        )
+        self.addCleanup(conn.close)
+        return conn
+
+    def _create_version(self, version: int) -> None:
+        conn = self._open(schema_version=version)
+        conn.execute("INSERT INTO things VALUES ('readable-value')")
+        conn.commit()
+        conn.close()
+
+    def test_steps_run_in_order_up_to_the_current_version(self) -> None:
+        self._create_version(1)
+        steps = {2: self._step(2), 1: self._step(1)}
+        conn = self._upgrade(steps)
+        self.assertEqual(conn.execute("PRAGMA user_version").fetchone(), (3,))
+        self.assertEqual(self.steps_run, [1, 2])
+        self._upgrade(steps)
+        self.assertEqual(self.steps_run, [1, 2])
+
+    def test_what_a_step_replaced_is_in_no_file(self) -> None:
+        self._create_version(2)
+        self._upgrade({2: self._step(2)})
+        for path in self.dir.iterdir():
+            self.assertNotIn(b"readable-value", path.read_bytes(), path.name)
+
+    def test_step_that_fails_changes_nothing_and_runs_again(self) -> None:
+        self._create_version(2)
+
+        def broken_step(conn: sqlite3.Connection) -> None:
+            self._step(2)(conn)
+            raise RuntimeError("boom")
+
+        with self.assertRaises(RuntimeError):
+            self._upgrade({2: broken_step})
+        self.assertEqual(_schema_version(self.path), 2)
+        conn = self._upgrade({2: self._step(2)})
+        self.assertEqual(conn.execute("SELECT name FROM things").fetchall(), [("replaced",)])
+
+    def test_file_open_elsewhere_keeps_the_earlier_version(self) -> None:
+        """The -wal file cannot be emptied, so the upgrade is not complete."""
+        self._create_version(2)
+        reader = sqlite3.connect(str(self.path))
+        reader.execute("BEGIN")
+        reader.execute("SELECT * FROM things").fetchall()
+        with unittest.mock.patch(
+            "relay_core.versioned_db.sqlite3.connect",
+            lambda path, timeout: _REAL_CONNECT(path, timeout=0.05),
+        ), self.assertRaisesRegex(DeletedContentError, _DESCRIPTION) as ctx:
+            self._upgrade({2: self._step(2)})
+        self.assertNotIn(str(self.dir), str(ctx.exception))
+        reader.close()
+        self.assertEqual(_schema_version(self.path), 2)
+        self._upgrade({2: self._step(2)})
+        self.assertEqual(_schema_version(self.path), 3)
+
+    def test_newer_file_is_refused(self) -> None:
+        self._create_version(4)
+        with self.assertRaises(SchemaVersionError):
+            self._upgrade({2: self._step(2)})
+
+
+class TestRemoveDeletedContent(_TempDirTestCase):
+    def test_deleted_rows_are_in_neither_the_file_nor_the_write_ahead_file(self) -> None:
+        conn = self._open()
+        conn.executemany(
+            "INSERT INTO things VALUES (?)", [(f"readable-value-{n}",) for n in range(500)],
+        )
+        conn.commit()
+        conn.execute("DELETE FROM things WHERE name != 'readable-value-0'")
+        conn.execute("UPDATE things SET name = 'kept'")
+        conn.commit()
+        remove_deleted_content(conn, file_description=_DESCRIPTION)
+        for path in self.dir.iterdir():
+            self.assertNotIn(b"readable-value", path.read_bytes(), path.name)
+        self.assertEqual(conn.execute("SELECT name FROM things").fetchall(), [("kept",)])
+
+
+class TestDeleteLegacyDb(_TempDirTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.legacy_path = self.dir / "things.db"
+        self._open().close()
+
+    def _delete(self) -> bool:
+        return delete_legacy_db(legacy_path=self.legacy_path, new_path=self.path)
+
+    def _create_unversioned(self) -> None:
+        conn = sqlite3.connect(str(self.legacy_path))
+        conn.execute("CREATE TABLE things (name TEXT)")
+        conn.close()
+
+    def test_file_and_its_side_files_are_deleted(self) -> None:
+        self._create_unversioned()
+        for suffix in ("-wal", "-shm"):
+            self.legacy_path.with_name(f"things.db{suffix}").touch()
+        self.assertTrue(self._delete())
+        self.assertEqual([path.name for path in self.dir.iterdir()], ["things.sqlite"])
+
+    def test_side_files_are_deleted_when_the_file_is_already_gone(self) -> None:
+        self.legacy_path.with_name("things.db-wal").touch()
+        self.assertTrue(self._delete())
+        self.assertEqual([path.name for path in self.dir.iterdir()], ["things.sqlite"])
+
+    def test_current_file_under_the_earlier_name_is_kept(self) -> None:
+        self.assertFalse(delete_legacy_db(legacy_path=self.path, new_path=self.path))
+        self.assertTrue(self.path.exists())
+
+    def test_versioned_file_is_kept(self) -> None:
+        self.path.rename(self.legacy_path)
+        self._open().close()
+        self.assertFalse(self._delete())
+        self.assertTrue(self.legacy_path.exists())
 
 
 class TestCopyLegacyDb(_TempDirTestCase):

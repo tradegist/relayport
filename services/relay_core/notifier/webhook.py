@@ -14,7 +14,7 @@ from relay_core.env import get_env
 from relay_core.owner_id import OwnerId
 from shared import redact_url, safe_http_error_context
 
-from .base import BaseNotifier
+from .base import BaseNotifier, describe_notifier
 
 log = logging.getLogger("notifier.webhook")
 
@@ -223,4 +223,9 @@ class WebhookNotifier(BaseNotifier):
                 request=exc.request,
                 response=exc.response,
             ) from exc
-        log.info("Webhook sent — status %d", resp.status_code)
+        if self.owner_id is None:
+            log.info("Webhook sent — status %d", resp.status_code)
+        else:
+            log.info(
+                "%s: webhook sent — status %d", describe_notifier(self), resp.status_code,
+            )

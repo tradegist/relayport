@@ -1,6 +1,7 @@
 # Secrets and credentials — never send to Copilot
 .env
 .env.*
+.secrets*/
 !.env.example
 !.env.test.example
 *.tfvars

@@ -5,6 +5,7 @@ Project-specific config is injected via ``CoreConfig``.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -12,7 +13,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NoReturn, cast, overload
@@ -82,11 +83,12 @@ class CoreConfig:
     that legitimately need these values should mock the IO instead."""
 
     pre_sync_hook: Callable[[], list[str]] | None = None
-    """Optional callback run before sync (e.g. validate poller-2 env).
+    """Optional callback run before sync and deploy (e.g. validate poller-2 env).
 
-    Calls ``die()`` on a problem that must block the sync. Returns warnings
-    that must not block it; sync prints them after all its other output, so
-    the pre-deploy checks and the image build cannot scroll them away."""
+    Calls ``die()`` on a problem that must block the command. Returns warnings
+    that must not block it; ``pre_sync_checks`` prints them after all other
+    output, so the pre-deploy checks and the image build cannot scroll them
+    away."""
 
     build_artifacts_fn: Callable[[], None] | None = None
     """Optional callback that builds the gitignored directories listed in
@@ -104,6 +106,24 @@ class CoreConfig:
     directory listed here is sent by its own rsync to the same relative path
     on the droplet. It is the only way gitignored content reaches the droplet
     — nothing is built there."""
+
+    secret_dir: str = ""
+    """Gitignored directory of secret files, relative to ``project_dir``
+    (e.g. ``'.secrets'``). It has the same relative path on the droplet, where
+    a container mounts it. The main rsync neither sends nor deletes it: its
+    files are pushed by ``secret_files.push_secret_files``."""
+
+    secret_files_fn: Callable[[], list[str]] | None = None
+    """Optional callback that checks the local files of ``secret_dir`` and
+    returns the names to push, in the order to push them. Returns an empty
+    list when the current configuration needs none, and calls ``die()`` when
+    a needed file is missing or not usable."""
+
+    check_droplet_secret_files_fn: Callable[[str, bool], None] | None = None
+    """Optional callback that calls ``die()`` when the droplet has secret files
+    that the local ones must not replace. Takes the droplet's IP and
+    ``strict_host_check`` (see ``ssh_cmd``). Not called when there is nothing
+    to push."""
 
     @property
     def remote_dir(self) -> str:
@@ -142,6 +162,23 @@ def config() -> CoreConfig:
     if _config is None:
         raise RuntimeError("CoreConfig not set — call set_config() from cli/__init__.py")
     return _config
+
+
+@contextlib.contextmanager
+def pre_sync_checks() -> Iterator[None]:
+    """Run ``pre_sync_hook``, then the body, then print the hook's warnings.
+
+    The warnings come last, so the output of the body cannot scroll them
+    away. They are also printed when the body fails, since a warning can
+    explain the failure (e.g. a service that does not start).
+    """
+    hook = config().pre_sync_hook
+    warnings = hook() if hook else []
+    try:
+        yield
+    finally:
+        for warning in warnings:
+            print(f"WARNING: {warning}", file=sys.stderr)
 
 
 # ── Core subparser registration ─────────────────────────────────────

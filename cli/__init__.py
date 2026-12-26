@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from cli.core import CoreConfig, die, env, set_config
+from cli.encryption_key_files import KEY_DIRS, check_droplet_key, find_key_files_to_push
 from relay_core.console.auth.settings import get_admin_sign_in_name, get_console_password
 from relay_core.console.settings import is_web_console_enabled
 from relay_core.notifier import validate_notifier_env
@@ -262,6 +263,9 @@ _CONFIG = CoreConfig(
     pre_sync_hook=_pre_sync_hook,
     build_artifacts_fn=_build_console_bundle,
     artifact_dirs=[CONSOLE_BUNDLE_DIR],
+    secret_dir=KEY_DIRS["prod"],
+    secret_files_fn=find_key_files_to_push,
+    check_droplet_secret_files_fn=check_droplet_key,
     # Env vars stripped from the subprocess env when `_run_checks` runs
     # typecheck/lint/test/e2e. Currently scoped to the Resend / alert-email
     # credentials that triggered the original incident — a test that hits

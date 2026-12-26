@@ -16,23 +16,15 @@ import time
 import httpx
 import pytest
 
-from relay_core.tests.e2e.conftest import DEBUG_INBOX_PATH
+from relay_core.tests.e2e.conftest import DEBUG_INBOX_PATH, E2E_COMPOSE
 
 pytestmark = pytest.mark.usefixtures("_bridge_preflight")
-
-# Mirrors the Makefile's E2E_COMPOSE. SITE_DOMAIN / API_TOKEN / MD_API_TOKEN
-# are supplied by --env-file .env.test (they satisfy the base compose
-# ${VAR:?...} guards), so no inline env exports are needed here.
-_E2E_COMPOSE = (
-    "docker compose -f docker-compose.yml -f docker-compose.test.yml "
-    "-p relayport-test --env-file .env.test"
-)
 
 
 def _get_listener_logs() -> str:
     """Return recent relays container logs filtered for listener lines."""
     result = subprocess.run(
-        f"{_E2E_COMPOSE} logs relays --since 2m",
+        f"{E2E_COMPOSE} logs relays --since 2m",
         shell=True,
         capture_output=True,
         text=True,

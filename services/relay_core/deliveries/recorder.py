@@ -20,6 +20,7 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
+from relay_core.encryption.stored_value import StoredValueError
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.versioned_db import SchemaVersionError
@@ -200,7 +201,7 @@ class DeliveryRecorder:
                 payload_json=payload_json, next_attempt_at=now + delays_s[0],
                 has_debug_override=has_debug_override,
             )
-        except sqlite3.Error as exc:
+        except (sqlite3.Error, StoredValueError) as exc:
             raise RetryNotQueuedError(
                 f"Delivery {self._delivery_id}: cannot queue the retry for "
                 f"notifier {notifier_id} in the deliveries db "
