@@ -10,7 +10,8 @@ session cookie.
   cannot set a custom header, so this holds even where ``SameSite`` is not
   enforced.
 * The validated ``Session`` is left on the request under
-  ``SESSION_REQUEST_KEY``. A handler takes the signed-in user from there.
+  ``SESSION_REQUEST_KEY``. A handler takes the signed-in user from there,
+  and the owner of what it reads and writes with ``get_signed_in_owner_id``.
 """
 
 import asyncio
@@ -19,8 +20,11 @@ import time
 
 from aiohttp import web
 
+from relay_core.console_db.users import owner_id_of_user
+from relay_core.owner_id import OwnerId
+
 from ..api import CONSOLE_API_PREFIX, Handler, error_response
-from .sessions import check_session
+from .sessions import Session, check_session
 
 log = logging.getLogger("console.auth.middleware")
 
@@ -34,6 +38,17 @@ CSRF_HEADER = "X-RelayPort-Console"
 SESSION_REQUEST_KEY = "console_session"
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def get_signed_in_owner_id(request: web.Request) -> OwnerId:
+    """Return the owner a request acts for: its signed-in user.
+
+    The only source of an owner in a handler. It comes from the session the
+    middleware validated, never from the URL or the body, so a request
+    cannot name another user's data.
+    """
+    session: Session = request[SESSION_REQUEST_KEY]
+    return owner_id_of_user(session.user_id)
 
 
 @web.middleware

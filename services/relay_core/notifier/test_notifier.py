@@ -217,8 +217,8 @@ class TestNotify:
             yield m
 
     def test_dispatches_to_all(self) -> None:
-        n1 = MagicMock()
-        n2 = MagicMock()
+        n1 = MagicMock(owner_id=None)
+        n2 = MagicMock(owner_id=None)
         payload = _SamplePayload(symbol="AAPL")
 
         notify([n1, n2], payload)
@@ -230,7 +230,7 @@ class TestNotify:
         notify([], _SamplePayload(symbol="AAPL"))  # should not raise
 
     def test_all_fail_raises_notification_error(self) -> None:
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.send.side_effect = RuntimeError("boom")
         payload = _SamplePayload(symbol="AAPL")
 
@@ -240,9 +240,9 @@ class TestNotify:
 
     def test_partial_success_does_not_raise(self) -> None:
         """One backend fails, one succeeds → no exception."""
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.send.side_effect = RuntimeError("boom")
-        n2 = MagicMock()
+        n2 = MagicMock(owner_id=None)
         payload = _SamplePayload(symbol="AAPL")
 
         notify([n1, n2], payload)  # should not raise
@@ -252,7 +252,7 @@ class TestNotify:
     @patch("relay_core.notifier.time.sleep")
     def test_retries_on_retryable_error(self, mock_sleep: MagicMock) -> None:
         """5xx/network errors are retried up to retries count."""
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.send.side_effect = [
             httpx.ConnectError("refused"),
             None,  # second attempt succeeds
@@ -269,7 +269,7 @@ class TestNotify:
         """4xx errors are not retried — they fail immediately."""
         resp = MagicMock()
         resp.status_code = 400
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.send.side_effect = httpx.HTTPStatusError(
             "400", request=MagicMock(), response=resp,
         )
@@ -284,7 +284,7 @@ class TestNotify:
     @patch("relay_core.notifier.time.sleep")
     def test_retries_exhausted_raises(self, mock_sleep: MagicMock) -> None:
         """All retries fail → NotificationError."""
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.send.side_effect = httpx.ConnectError("refused")
         payload = _SamplePayload(symbol="AAPL")
 
@@ -296,7 +296,7 @@ class TestNotify:
 
     def test_no_retry_when_retries_zero(self) -> None:
         """retries=0 means no retries — single attempt only."""
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.send.side_effect = httpx.ConnectError("refused")
         payload = _SamplePayload(symbol="AAPL")
 
@@ -311,7 +311,7 @@ class TestNotifyAlerter:
 
     @patch("relay_core.notifier.send_alert")
     def test_failure_triggers_alert(self, mock_alert: MagicMock) -> None:
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.instance_label = ""
         n1.display_name = ""
         n1.send.side_effect = RuntimeError("boom")
@@ -327,7 +327,7 @@ class TestNotifyAlerter:
 
     @patch("relay_core.notifier.send_alert")
     def test_success_does_not_alert(self, mock_alert: MagicMock) -> None:
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         notify([n1], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
         mock_alert.assert_not_called()
 
@@ -337,11 +337,11 @@ class TestNotifyAlerter:
     ) -> None:
         """Only the failing backend triggers an alert; partial-success notify
         does not raise but still alerts on the failed backend."""
-        n_fail = MagicMock()
+        n_fail = MagicMock(owner_id=None)
         n_fail.instance_label = ""
         n_fail.display_name = ""
         n_fail.send.side_effect = RuntimeError("boom")
-        n_ok = MagicMock()  # succeeds
+        n_ok = MagicMock(owner_id=None)  # succeeds
 
         notify([n_fail, n_ok], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
 
@@ -353,7 +353,7 @@ class TestNotifyAlerter:
     ) -> None:
         """If send_alert itself raises, it must NOT mask NotificationError."""
         mock_alert.side_effect = RuntimeError("alerter exploded")
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.instance_label = ""
         n1.display_name = ""
         n1.send.side_effect = RuntimeError("boom")
@@ -368,7 +368,7 @@ class TestNotifyAlerter:
     def test_alert_includes_destination_and_attempts(
         self, mock_alert: MagicMock,
     ) -> None:
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.instance_label = "_2"
         n1.display_name = ""
         n1.destination = redact_url("https://my.endpoint/hook?token=SECRET")
@@ -395,7 +395,7 @@ class TestNotifyAlerter:
     ) -> None:
         """A non-retryable 4xx exits after 1 attempt even when retries > 0."""
         import httpx
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.instance_label = ""
         n1.display_name = ""
         resp = MagicMock(status_code=400)
@@ -411,7 +411,7 @@ class TestNotifyAlerter:
 
     @patch("relay_core.notifier.send_alert")
     def test_alert_key_includes_suffix(self, mock_alert: MagicMock) -> None:
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.instance_label = "_2"
         n1.display_name = ""
         n1.send.side_effect = RuntimeError("boom")
@@ -427,7 +427,7 @@ class TestNotifyAlerter:
         self, mock_alert: MagicMock,
     ) -> None:
         """Console-built notifiers carry an id (cooldown key) and a display name."""
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.instance_label = "3f2a9c"
         n1.display_name = "Prod hook"
         n1.destination = "https://example.com/***"
@@ -446,7 +446,7 @@ class TestNotifyAlerter:
     def test_alert_for_env_notifier_keeps_the_suffix_line(
         self, mock_alert: MagicMock,
     ) -> None:
-        n1 = MagicMock()
+        n1 = MagicMock(owner_id=None)
         n1.instance_label = ""
         n1.display_name = ""
         n1.destination = "https://example.com/***"

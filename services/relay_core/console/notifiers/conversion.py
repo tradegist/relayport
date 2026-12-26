@@ -10,6 +10,7 @@ The records themselves, and what the engines do with them, are in
 
 from relay_core.notifier.records import NotifierRecord, WebhookRecord
 from relay_core.notifier.webhook_settings import WebhookSecrets, without_orphan_header_value
+from relay_core.owner_id import OwnerId
 
 from ..models import (
     NotifierCreate,
@@ -29,10 +30,12 @@ _HINT_LENGTH = 4
 
 
 def record_from_create(
-    payload: NotifierCreate, *, notifier_id: str, now: str,
+    payload: NotifierCreate, *, notifier_id: str, owner_id: OwnerId, now: str,
 ) -> NotifierRecord:
+    """Build the record of a new notifier, owned by *owner_id*."""
     return WebhookRecord(
         id=notifier_id,
+        owner_id=owner_id,
         name=payload.name,
         enabled=payload.enabled,
         relays=payload.relays,
@@ -67,6 +70,7 @@ def apply_patch(
 
     return WebhookRecord(
         id=record.id,
+        owner_id=record.owner_id,
         name=patch.name if patch.name is not None else record.name,
         enabled=patch.enabled if patch.enabled is not None else record.enabled,
         relays=patch.relays if "relays" in patch.model_fields_set else record.relays,

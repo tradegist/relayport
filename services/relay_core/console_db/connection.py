@@ -5,7 +5,11 @@ it survives deploys). Each table has its own module in this package, which
 holds its ``CREATE TABLE`` and every statement that reads or writes it; this
 module opens the file and has each of them create its table.
 
-A new table adds its module and one call in ``init_db``.
+The file carries a schema version (see ``relay_core.versioned_db``): a file
+with another version is refused. A new table, column or index means a new
+``SCHEMA_VERSION`` and a step that brings a file of the previous version to
+it; a new table also adds its module, one call in ``create_schema`` and an
+entry in ``OWNED_TABLES`` or ``GLOBAL_TABLES``.
 
 The file is created owner-only: it holds notifier secrets in plaintext.
 
@@ -19,27 +23,28 @@ import sqlite3
 from collections.abc import Iterator
 from pathlib import Path
 
+from relay_core.versioned_db import open_versioned_db
+
 from .notifiers import create_notifiers_table
 from .sessions import create_sessions_table
 from .settings import get_console_db_path
 from .users import create_users_table
 
+SCHEMA_VERSION = 1
 
-def init_db(db_path: str | None = None) -> sqlite3.Connection:
-    """Open (or create) the console db and return a connection.
+FILE_DESCRIPTION = "The console db"
 
-    Called on every connection open, so the steady state must stay cheap:
-    ``CREATE TABLE IF NOT EXISTS`` is a no-op once the tables exist, and a
-    migration must follow the PRAGMA-gated, race-safe pattern used by
-    ``relay_core.dedup.init_db``.
-    """
-    path = Path(db_path or get_console_db_path())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Create the file owner-only before SQLite opens it: it holds secrets.
-    # SQLite gives its -wal / -shm side files the main file's permissions.
-    path.touch(mode=0o600, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=5.0)
-    conn.execute("PRAGMA journal_mode=WAL")
+# Every table is one or the other. A table whose rows belong to a user has
+# an ``owner_id`` column and is read and written through a store object
+# bound to one owner (``notifiers.OwnedNotifiers``).
+OWNED_TABLES = frozenset({"notifiers"})
+# Not owned: the users themselves, their sessions (keyed on ``user_id``),
+# and the key/value markers of the deployment.
+GLOBAL_TABLES = frozenset({"console_meta", "users", "sessions"})
+
+
+def create_schema(conn: sqlite3.Connection) -> None:
+    """Create every table that is missing. Does not commit."""
     # Key/value markers that belong to no table of their own.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS console_meta ("
@@ -50,8 +55,23 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
     create_notifiers_table(conn)
     create_users_table(conn)
     create_sessions_table(conn)
-    conn.commit()
-    return conn
+
+
+def init_db(db_path: str | None = None) -> sqlite3.Connection:
+    """Open (or create) the console db and return a connection.
+
+    Called on every connection open: the steady state is one read of the
+    file's schema version.
+
+    Raises:
+        SchemaVersionError: When the file has another schema version.
+    """
+    return open_versioned_db(
+        Path(db_path or get_console_db_path()),
+        schema_version=SCHEMA_VERSION,
+        create_schema=create_schema,
+        file_description=FILE_DESCRIPTION,
+    )
 
 
 @contextlib.contextmanager

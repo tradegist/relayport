@@ -1,7 +1,6 @@
 """Unit tests for web console users (the admin, kept in line with env)."""
 
 import os
-import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,7 +17,6 @@ from relay_core.console.auth.passwords import (
 from relay_core.console.auth.sessions import check_session, sign_in
 from relay_core.console.auth.users import new_user_id, sync_admin_from_env
 from relay_core.console_db.connection import connect
-from relay_core.console_db.notifiers import NotifierRow, insert_notifier, list_notifiers
 from relay_core.console_db.users import UserRow, get_admin
 
 _PASSWORD = "correct-horse-battery"
@@ -184,43 +182,6 @@ class TestSyncAdminFailsFast(_AdminTestCase):
             sync_admin_from_env(now=1000, db_path=str(blocker / "console.db"))
         self.assertIn("CONSOLE_DB_PATH", str(ctx.exception))
         self.assertNotIn(str(blocker), str(ctx.exception))
-
-
-class TestConsoleDbWithoutUsersTable(_AdminTestCase):
-    """A console db with no users table and a sessions table keyed on ``password_fp``."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        conn = sqlite3.connect(self.db_path)
-        conn.execute(
-            "CREATE TABLE sessions (token_hash TEXT PRIMARY KEY,"
-            " password_fp TEXT NOT NULL, created_at INTEGER NOT NULL,"
-            " expires_at INTEGER NOT NULL)"
-        )
-        conn.execute("INSERT INTO sessions VALUES ('old-hash', 'old-fp', 0, 9999999999)")
-        conn.commit()
-        conn.close()
-        with connect(self.db_path) as store_conn:
-            insert_notifier(store_conn, NotifierRow(
-                id="n1", type="webhook", name="Prod hook", enabled=True, relays=None,
-                settings_json='{"url":"https://example.com/hook"}',
-                secrets_json='{"secret":"s3cret"}',
-                created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
-            ))
-
-    def test_admin_is_created_and_notifiers_are_untouched(self) -> None:
-        self._sync()
-        self.assertEqual(self._admin().sign_in_name, "admin")
-        with connect(self.db_path) as conn:
-            self.assertEqual([row.id for row in list_notifiers(conn)], ["n1"])
-
-    def test_old_sessions_are_removed(self) -> None:
-        self._sync()
-        with connect(self.db_path) as conn:
-            session_count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-        self.assertEqual(session_count, 0)
-        self.assertFalse(self._is_signed_in("old-hash"))
-        self.assertIsNotNone(self._sign_in())
 
 
 if __name__ == "__main__":

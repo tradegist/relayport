@@ -1,0 +1,284 @@
+"""Unit tests for what keeps one owner's data from another, below the console API.
+
+Three guarantees:
+
+* Every statement of an owner-bound store names ``owner_id``, and every
+  public method of such a store is exercised here, so a new one cannot be
+  added without this check.
+* An engine never sends a fill to a notifier of another owner, and never
+  marks that fill as processed.
+* With the web console off nothing is owned and no console file is opened.
+
+The route side (two users of one console) is in
+``console/test_isolation.py``; the registry, the live reload and the retry
+worker have their own cases in ``test_registry.py``,
+``notifier/test_relay_scope.py`` and ``deliveries/test_retries.py``.
+"""
+
+import inspect
+import sqlite3
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from relay_core import BrokerRelay, PollerConfig
+from relay_core.console_db.connection import connect as connect_console_db
+from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
+from relay_core.context import _reset, get_relay, init_relays
+from relay_core.dedup import get_processed_ids, init_db
+from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
+from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.listener_engine import _send_and_mark
+from relay_core.notifier import NotifierOwnerMismatchError
+from relay_core.owner_id import OwnerId
+from relay_core.poller_engine import poll_once
+from relay_core.registry import load_relays
+from relay_core.relay_id import RelayId
+from relay_core.routes import create_app
+from shared import BuySell, Fill
+
+_IBKR = RelayId("ibkr")
+
+_OWNER = OwnerId("a" * 32)
+_OTHER_OWNER = OwnerId("b" * 32)
+
+_NOW = 1_800_000_000
+
+_ROW = NotifierRow(
+    id="n1", owner_id=_OWNER, type="webhook", name="Prod hook", enabled=True, relays=None,
+    settings_json='{"url":"https://example.com/hook"}', secrets_json='{"secret":"s"}',
+    created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+)
+_KEY = DeliveryKey(relay_id=_IBKR, delivery_id="d1", notifier_id="n1")
+
+
+def _public_method_names(store_class: type) -> set[str]:
+    return {
+        name for name, _ in inspect.getmembers(store_class, inspect.isfunction)
+        if not name.startswith("_")
+    }
+
+
+def _record_statements(
+    conn: sqlite3.Connection, calls: dict[str, Callable[[], object]],
+) -> dict[str, list[str]]:
+    """Run each call and return the row statements SQLite executed for it."""
+    statements_by_method: dict[str, list[str]] = {}
+    for method_name, call in calls.items():
+        recorded: list[str] = []
+        conn.set_trace_callback(recorded.append)
+        try:
+            call()
+        finally:
+            conn.set_trace_callback(None)
+        statements_by_method[method_name] = [
+            statement for statement in recorded
+            if statement.lstrip().upper().startswith(("SELECT", "INSERT", "UPDATE", "DELETE"))
+        ]
+    return statements_by_method
+
+
+def _assert_every_statement_names_the_owner(
+    store_class: type, statements_by_method: dict[str, list[str]],
+) -> None:
+    # A public method without a call above was never checked.
+    assert set(statements_by_method) == _public_method_names(store_class)
+    for method_name, statements in statements_by_method.items():
+        assert statements, f"{store_class.__name__}.{method_name} ran no statement"
+        for statement in statements:
+            assert "owner_id" in statement, (
+                f"{store_class.__name__}.{method_name} runs a statement without owner_id: "
+                f"{statement}"
+            )
+
+
+class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
+    def test_owned_notifiers(self, tmp_path: Path) -> None:
+        with connect_console_db(str(tmp_path / "console.sqlite")) as conn:
+            notifiers = OwnedNotifiers(conn, _OWNER)
+
+            def insert_without_commit() -> None:
+                notifiers.insert_without_commit(_ROW)
+                conn.commit()
+
+            statements = _record_statements(conn, {
+                "insert_without_commit": insert_without_commit,
+                "list_notifiers": notifiers.list_notifiers,
+                "get_notifier": lambda: notifiers.get_notifier("n1"),
+                "update_notifier": lambda: notifiers.update_notifier(_ROW),
+                "delete_notifier": lambda: notifiers.delete_notifier("n1"),
+                "insert_notifier": lambda: notifiers.insert_notifier(_ROW),
+            })
+        _assert_every_statement_names_the_owner(OwnedNotifiers, statements)
+
+    def test_owned_deliveries(self, tmp_path: Path) -> None:
+        with connect_deliveries_db(str(tmp_path / "deliveries.sqlite")) as conn:
+            deliveries = OwnedDeliveries(conn, _OWNER)
+            statements = _record_statements(conn, {
+                "record_send_outcome": lambda: deliveries.record_send_outcome(
+                    _KEY, notifier_name="Prod hook", state="retrying", attempts=1,
+                    error="HTTP 503", now=_NOW, payload_json="{}", next_attempt_at=_NOW + 60,
+                ),
+                "get_delivery_states": lambda: deliveries.get_delivery_states(_IBKR, "d1"),
+                "record_retry_outcome": lambda: deliveries.record_retry_outcome(
+                    _KEY, state="delivered", was_sent=True, error=None, now=_NOW + 60,
+                ),
+                "record_skipped": lambda: deliveries.record_skipped(
+                    DeliveryKey(relay_id=_IBKR, delivery_id="d2", notifier_id="n1"),
+                    notifier_name="Prod hook", now=_NOW,
+                ),
+                "count_deliveries_by_notifier": lambda: deliveries.count_deliveries_by_notifier(
+                    _NOW,
+                ),
+            })
+        _assert_every_statement_names_the_owner(OwnedDeliveries, statements)
+
+
+def _fill() -> Fill:
+    return Fill(
+        source="flex", symbol="AAPL", assetClass="equity", side=BuySell.BUY,
+        volume=1.0, price=100.0, cost=100.0, fee=0.0,
+        execId="TX1", orderId="ORD1", timestamp="2025-04-03T10:00:00", raw={},
+    )
+
+
+def _notifier(notifier_id: str, owner_id: OwnerId | None) -> MagicMock:
+    notifier = MagicMock()
+    notifier.owner_id = owner_id
+    notifier.instance_label = notifier_id
+    notifier.display_name = f"Notifier {notifier_id}"
+    return notifier
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    from relay_core.fx import _reset_for_tests
+
+    monkeypatch.setenv("FX_RATES_ENABLED", "false")
+    _reset_for_tests()
+    with patch("relay_core.notifier.send_alert"), patch("relay_core.notifier.log_payload"), \
+         patch("relay_core.poller_engine.log_fills"), \
+         patch("relay_core.listener_engine.log_fills"):
+        yield
+    _reset_for_tests()
+    _reset()
+
+
+def _run_relay(notifiers: list[MagicMock], owner_id: OwnerId | None) -> None:
+    config = PollerConfig(fetch=lambda: "<xml/>", parse=lambda _raw: ([_fill()], []), interval=600)
+    _reset()
+    init_relays([
+        BrokerRelay(
+            id=_IBKR, broker="ibkr", name="ibkr", notifiers=list(notifiers),
+            owner_id=owner_id, poller_configs=[config],
+        ),
+    ])
+
+
+def _meta_db() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)")
+    conn.commit()
+    return conn
+
+
+class TestAnEngineNeverSendsToANotifierOfAnotherOwner:
+    """A relay's list that holds another owner's notifier: nothing leaves, nothing is marked."""
+
+    def test_poller(self) -> None:
+        mine, theirs = _notifier("mine", _OWNER), _notifier("theirs", _OTHER_OWNER)
+        _run_relay([mine, theirs], _OWNER)
+        dedup_db = init_db(Path(":memory:"))
+
+        with pytest.raises(NotifierOwnerMismatchError):
+            poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=_meta_db())
+
+        mine.send.assert_not_called()
+        theirs.send.assert_not_called()
+        # Not marked: the fill is delivered once the list is right again.
+        assert get_processed_ids(dedup_db, {"ibkr:TX1"}) == set()
+
+    def test_listener(self, tmp_path: Any) -> None:
+        mine, theirs = _notifier("mine", _OWNER), _notifier("theirs", _OTHER_OWNER)
+        _run_relay([mine, theirs], _OWNER)
+        db_path = str(tmp_path / "dedup.db")
+
+        with pytest.raises(NotifierOwnerMismatchError):
+            _send_and_mark(_IBKR, [_fill()], db_path)
+
+        mine.send.assert_not_called()
+        theirs.send.assert_not_called()
+        conn = init_db(Path(db_path))
+        try:
+            assert get_processed_ids(conn, {"ibkr:TX1"}) == set()
+        finally:
+            conn.close()
+
+    def test_poller_sends_when_every_notifier_is_the_relays_owners(self) -> None:
+        mine = _notifier("mine", _OWNER)
+        _run_relay([mine], _OWNER)
+        dedup_db = init_db(Path(":memory:"))
+
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=_meta_db())
+
+        mine.send.assert_called_once()
+        assert get_processed_ids(dedup_db, {"ibkr:TX1"}) == {"ibkr:TX1"}
+
+    def test_poller_replay_sends_for_the_relays_owner_too(self) -> None:
+        """A replay re-sends fills that are already processed."""
+        mine = _notifier("mine", _OWNER)
+        _run_relay([mine], _OWNER)
+        dedup_db, meta_db = init_db(Path(":memory:")), _meta_db()
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
+
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db, replay=1)
+
+        assert mine.send.call_count == 2
+
+    def test_poller_replay_refuses_a_notifier_of_another_owner(self) -> None:
+        mine = _notifier("mine", _OWNER)
+        _run_relay([mine], _OWNER)
+        dedup_db, meta_db = init_db(Path(":memory:")), _meta_db()
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
+        theirs = _notifier("theirs", _OTHER_OWNER)
+        get_relay(_IBKR).notifiers = [mine, theirs]
+
+        with pytest.raises(NotifierOwnerMismatchError):
+            poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db, replay=1)
+
+        theirs.send.assert_not_called()
+
+
+class TestNothingIsOwnedWithTheWebConsoleOff:
+    """No console db, no deliveries db: neither file is opened, let alone made."""
+
+    @pytest.fixture(autouse=True)
+    def _web_console_off(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.config_dir = tmp_path / "config"
+        monkeypatch.delenv("WEB_CONSOLE_ENABLED", raising=False)
+        monkeypatch.delenv("DEBUG_WEBHOOK_PATH", raising=False)
+        monkeypatch.delenv("FAKE_FILL_RELAYS", raising=False)
+        monkeypatch.setenv("RELAYS", "")
+        monkeypatch.setenv("API_TOKEN", "test-token")
+        monkeypatch.setenv("CONSOLE_DB_PATH", str(self.config_dir / "console.sqlite"))
+        monkeypatch.setenv("DELIVERIES_DB_PATH", str(self.config_dir / "deliveries.sqlite"))
+
+    def test_loading_relays_serving_the_api_and_sending_a_fill_open_no_console_file(
+        self,
+    ) -> None:
+        assert load_relays() == []
+
+        # A notifier built from env: nobody owns it, like its relay.
+        from_env = _notifier("", None)
+        _run_relay([from_env], None)
+        create_app([])
+        dedup_db = init_db(Path(":memory:"))
+        poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=_meta_db())
+
+        from_env.send.assert_called_once()
+        assert get_processed_ids(dedup_db, {"ibkr:TX1"}) == {"ibkr:TX1"}
+        # Opening either file would have made its directory and the file.
+        assert not self.config_dir.exists()

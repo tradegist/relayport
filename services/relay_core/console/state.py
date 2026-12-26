@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
 from .auth.sign_in_limits import LoginThrottle, PasswordCheckQueue
@@ -18,8 +19,9 @@ if TYPE_CHECKING:
 class ConsoleState:
     """Per-application console state."""
 
-    # The live relays — the same objects the engines read notifiers from.
-    # Keyed by relay id.
+    # The live relays of every owner — the same objects the engines read
+    # notifiers from. Keyed by relay id. A handler reads them through
+    # ``relays_of``.
     relays: dict[RelayId, "BrokerRelay"]
     # Serialises "write the store, then swap relay.notifiers". Without it,
     # two overlapping changes could apply their snapshots in the opposite
@@ -27,6 +29,14 @@ class ConsoleState:
     mutation_lock: asyncio.Lock
     throttle: LoginThrottle
     password_checks: PasswordCheckQueue
+
+    def relays_of(self, owner_id: OwnerId) -> dict[RelayId, "BrokerRelay"]:
+        """Return the running relays of one owner, keyed by relay id."""
+        return {
+            relay_id: relay
+            for relay_id, relay in self.relays.items()
+            if relay.owner_id == owner_id
+        }
 
 
 CONSOLE_STATE_KEY: web.AppKey[ConsoleState] = web.AppKey("console")

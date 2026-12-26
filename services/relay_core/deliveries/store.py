@@ -1,7 +1,10 @@
-"""Deliveries db — SQLite persistence.
+"""Deliveries db — SQLite persistence of what one owner's relays sent.
 
-One row per payload and notifier, keyed by the payload's ``deliveryId``
-and the notifier's store id. A row says what happened to that payload for
+One row per payload, relay and notifier, keyed by the owner, the relay
+that sent it, the payload's ``deliveryId`` and the notifier's store id.
+The relay is part of the key because ``deliveryId`` is not: two relays on
+one broker account send the same trades under the same ``deliveryId``,
+and each has its own row. A row says what happened to that payload for
 that notifier:
 
     delivered — the notifier accepted it.
@@ -24,8 +27,16 @@ dispatch to the debug inbox (``has_debug_override``). Such a payload may
 hold a made-up fill, so the retry worker never sends it to the notifier's
 own destination.
 
+Rows are read and written through ``OwnedDeliveries``, which is bound to
+one owner and puts that owner in every statement. The two jobs that go
+through every owner's rows (finding the due retries, pruning) are in
+``all_owners.py``.
+
 The file lives next to the console db on the ``relay-config``
-volume. A ``retrying`` row holds a trade payload (account data), so the
+volume and carries a schema version (see ``relay_core.versioned_db``): a
+file with another version is refused. A new column or index means a new
+``SCHEMA_VERSION`` and a step that brings a file of the previous version
+to it. A ``retrying`` row holds a trade payload (account data), so the
 file is created owner-only.
 
 Threading: a ``sqlite3.Connection`` is never shared across threads. Every
@@ -40,7 +51,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, get_args
 
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
+from relay_core.versioned_db import open_versioned_db
 
 from .settings import get_deliveries_db_path
 
@@ -51,12 +64,14 @@ SentDeliveryState = Literal["delivered", "retrying", "failed"]
 _STATES: tuple[DeliveryState, ...] = get_args(DeliveryState)
 _SENT_STATES: tuple[SentDeliveryState, ...] = get_args(SentDeliveryState)
 
-# Columns added by ALTER TABLE to a deliveries db created before they existed
-# (name → declaration). A new column goes both here and in CREATE TABLE.
-_MIGRATED_COLUMNS = {
-    "is_resent_by_engine": "INTEGER NOT NULL DEFAULT 0",
-    "has_debug_override": "INTEGER NOT NULL DEFAULT 0",
-}
+SCHEMA_VERSION = 1
+
+FILE_DESCRIPTION = "The deliveries db"
+
+# Every table is one or the other. A table whose rows belong to a user has
+# an ``owner_id`` column and is read and written through ``OwnedDeliveries``.
+OWNED_TABLES = frozenset({"deliveries"})
+GLOBAL_TABLES: frozenset[str] = frozenset()
 
 # The summary counts the deliveries the relay gave up on over this window.
 RECENT_NOT_DELIVERED_WINDOW_S = 24 * 3600
@@ -64,26 +79,12 @@ RECENT_NOT_DELIVERED_WINDOW_S = 24 * 3600
 
 @dataclass(frozen=True, slots=True)
 class DeliveryKey:
-    """Identifies one deliveries db row."""
+    """Identifies one of an owner's deliveries db rows."""
 
+    # The relay that sent the payload.
+    relay_id: RelayId
     delivery_id: str
     notifier_id: str
-
-
-@dataclass(frozen=True, slots=True)
-class DueRetry:
-    """A ``retrying`` row whose next attempt is due."""
-
-    key: DeliveryKey
-    notifier_name: str
-    # The relay that sent it (the ``relay`` column).
-    relay_id: RelayId
-    # Retries the delivery retry worker already made (the first send is not one).
-    retry_count: int
-    payload_json: str
-    # True when the retry was queued while DEBUG_WEBHOOK_PATH sent every
-    # webhook to the debug inbox.
-    has_debug_override: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,28 +115,15 @@ def _to_sent_state(raw: str) -> SentDeliveryState:
     raise RuntimeError(f"Deliveries db holds an unexpected state {raw!r} for a sent delivery")
 
 
-def init_db(db_path: str | None = None) -> sqlite3.Connection:
-    """Open (or create) the deliveries db and return a connection.
-
-    Called on every connection open, so the steady state must stay cheap:
-    ``CREATE … IF NOT EXISTS`` is a no-op once the schema exists, and the
-    column migrations are PRAGMA-gated and race-safe (the pattern of
-    ``relay_core.dedup.init_db``).
-    """
-    path = Path(db_path or get_deliveries_db_path())
-    path.parent.mkdir(parents=True, exist_ok=True)
-    # Create the file owner-only before SQLite opens it: a retrying row
-    # holds a trade payload. SQLite gives its -wal / -shm side files the
-    # main file's permissions.
-    path.touch(mode=0o600, exist_ok=True)
-    conn = sqlite3.connect(str(path), timeout=5.0)
-    conn.execute("PRAGMA journal_mode=WAL")
+def create_schema(conn: sqlite3.Connection) -> None:
+    """Create the deliveries table and its indexes if missing. Does not commit."""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS deliveries ("
+        "  owner_id TEXT NOT NULL,"
+        "  relay_id TEXT NOT NULL,"
         "  delivery_id TEXT NOT NULL,"
         "  notifier_id TEXT NOT NULL,"
         "  notifier_name TEXT NOT NULL,"
-        "  relay TEXT NOT NULL,"
         "  state TEXT NOT NULL,"
         "  attempts INTEGER NOT NULL,"
         "  retry_count INTEGER NOT NULL,"
@@ -146,27 +134,35 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         "  created_at INTEGER NOT NULL,"
         "  updated_at INTEGER NOT NULL,"
         "  next_attempt_at INTEGER,"
-        "  PRIMARY KEY (delivery_id, notifier_id)"
+        "  PRIMARY KEY (owner_id, relay_id, delivery_id, notifier_id)"
         ")"
     )
-    # Columns added after the table first existed. Gated behind a read-only
-    # PRAGMA so the steady state does no DDL, and race-safe: another
-    # connection may add the column between the check and the ALTER.
-    columns = {row[1] for row in conn.execute("PRAGMA table_info(deliveries)")}
-    for name, declaration in _MIGRATED_COLUMNS.items():
-        if name not in columns:
-            with contextlib.suppress(sqlite3.OperationalError):
-                conn.execute(f"ALTER TABLE deliveries ADD COLUMN {name} {declaration}")
+    # For the retry worker, which looks for due rows of every owner.
     conn.execute(
         "CREATE INDEX IF NOT EXISTS deliveries_by_state"
         " ON deliveries (state, next_attempt_at)"
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS deliveries_by_notifier"
-        " ON deliveries (notifier_id, updated_at)"
+        " ON deliveries (owner_id, notifier_id, updated_at)"
     )
-    conn.commit()
-    return conn
+
+
+def init_db(db_path: str | None = None) -> sqlite3.Connection:
+    """Open (or create) the deliveries db and return a connection.
+
+    Called on every connection open: the steady state is one read of the
+    file's schema version.
+
+    Raises:
+        SchemaVersionError: When the file has another schema version.
+    """
+    return open_versioned_db(
+        Path(db_path or get_deliveries_db_path()),
+        schema_version=SCHEMA_VERSION,
+        create_schema=create_schema,
+        file_description=FILE_DESCRIPTION,
+    )
 
 
 @contextlib.contextmanager
@@ -179,228 +175,189 @@ def connect(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
-# ── Written while a payload is dispatched ────────────────────────────
+class OwnedDeliveries:
+    """The delivery rows of one owner.
 
-
-def get_delivery_states(
-    conn: sqlite3.Connection, delivery_id: str,
-) -> dict[str, DeliveryState]:
-    """Return ``{notifier_id: state}`` for every row of one delivery."""
-    cursor = conn.execute(
-        "SELECT notifier_id, state FROM deliveries WHERE delivery_id = ?",
-        (delivery_id,),
-    )
-    return {notifier_id: _to_state(state) for notifier_id, state in cursor}
-
-
-def record_skipped(
-    conn: sqlite3.Connection,
-    key: DeliveryKey,
-    *,
-    notifier_name: str,
-    relay_id: RelayId,
-    now: int,
-) -> None:
-    """Record that a paused notifier was not sent this delivery.
-
-    Leaves an existing row alone: a delivery the notifier already received
-    (or failed) before it was paused keeps that outcome.
+    Every statement names ``owner_id``, bound to the owner given here.
+    A caller cannot reach another owner's rows through it, whatever relay,
+    delivery or notifier id it passes.
     """
-    conn.execute(
-        "INSERT OR IGNORE INTO deliveries (delivery_id, notifier_id, notifier_name,"
-        " relay, state, attempts, retry_count, is_resent_by_engine, has_debug_override,"
-        " created_at, updated_at)"
-        " VALUES (?, ?, ?, ?, 'skipped', 0, 0, 0, 0, ?, ?)",
-        (key.delivery_id, key.notifier_id, notifier_name, relay_id, now, now),
-    )
-    conn.commit()
 
+    def __init__(self, conn: sqlite3.Connection, owner_id: OwnerId) -> None:
+        self._conn = conn
+        self._owner_id = owner_id
 
-def record_send_outcome(
-    conn: sqlite3.Connection,
-    key: DeliveryKey,
-    *,
-    notifier_name: str,
-    relay_id: RelayId,
-    state: SentDeliveryState,
-    attempts: int,
-    error: str | None,
-    now: int,
-    payload_json: str | None = None,
-    next_attempt_at: int | None = None,
-    is_resent_by_engine: bool = False,
-    has_debug_override: bool = False,
-) -> None:
-    """Record the outcome of the sends an engine dispatch just made.
+    # ── Written while a payload is dispatched ────────────────────────
 
-    A row that already exists (the engine sent the same delivery before)
-    is updated: its attempts add up and it starts a fresh retry schedule.
-    ``payload_json`` and ``next_attempt_at`` are required for ``retrying``
-    and must be omitted otherwise. ``is_resent_by_engine`` is for ``failed``
-    only: True when every notifier failed, so the fills stay unmarked and
-    the engine sends them again. ``has_debug_override`` is for ``retrying``
-    only: True when the dispatch went to the debug inbox
-    (``DEBUG_WEBHOOK_PATH``).
-    """
-    if (state == "retrying") != (payload_json is not None and next_attempt_at is not None):
-        raise RuntimeError(
-            "A retrying delivery needs its payload and next attempt time; "
-            "no other state may carry them"
+    def get_delivery_states(
+        self, relay_id: RelayId, delivery_id: str,
+    ) -> dict[str, DeliveryState]:
+        """Return ``{notifier_id: state}`` for every row of one relay's delivery."""
+        cursor = self._conn.execute(
+            "SELECT notifier_id, state FROM deliveries"
+            " WHERE owner_id = ? AND relay_id = ? AND delivery_id = ?",
+            (self._owner_id, relay_id, delivery_id),
         )
-    if is_resent_by_engine and state != "failed":
-        raise RuntimeError("Only a failed delivery can be left to the engine to send again")
-    if has_debug_override and state != "retrying":
-        raise RuntimeError("Only a retrying delivery records the debug override")
-    conn.execute(
-        "INSERT INTO deliveries (delivery_id, notifier_id, notifier_name, relay,"
-        " state, attempts, retry_count, is_resent_by_engine, has_debug_override, last_error,"
-        " payload, created_at, updated_at, next_attempt_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT (delivery_id, notifier_id) DO UPDATE SET"
-        "  notifier_name = excluded.notifier_name,"
-        "  state = excluded.state,"
-        "  attempts = deliveries.attempts + excluded.attempts,"
-        "  retry_count = 0,"
-        "  is_resent_by_engine = excluded.is_resent_by_engine,"
-        "  has_debug_override = excluded.has_debug_override,"
-        "  last_error = excluded.last_error,"
-        "  payload = excluded.payload,"
-        "  updated_at = excluded.updated_at,"
-        "  next_attempt_at = excluded.next_attempt_at",
-        (
-            key.delivery_id, key.notifier_id, notifier_name, relay_id, state,
-            attempts, int(is_resent_by_engine), int(has_debug_override), error,
-            payload_json, now, now, next_attempt_at,
-        ),
-    )
-    conn.commit()
+        return {notifier_id: _to_state(state) for notifier_id, state in cursor}
 
+    def record_skipped(
+        self, key: DeliveryKey, *, notifier_name: str, now: int,
+    ) -> None:
+        """Record that a paused notifier was not sent this delivery.
 
-# ── Read and written by the retry worker ─────────────────────────────
-
-
-def list_due_retries(conn: sqlite3.Connection, now: int) -> list[DueRetry]:
-    """Return the ``retrying`` rows whose next attempt is due, oldest first."""
-    cursor = conn.execute(
-        "SELECT delivery_id, notifier_id, notifier_name, relay, retry_count, payload,"
-        "  has_debug_override"
-        " FROM deliveries"
-        " WHERE state = 'retrying' AND next_attempt_at <= ? AND payload IS NOT NULL"
-        " ORDER BY created_at, rowid",
-        (now,),
-    )
-    return [
-        DueRetry(
-            key=DeliveryKey(delivery_id=delivery_id, notifier_id=notifier_id),
-            notifier_name=notifier_name,
-            relay_id=RelayId(relay),
-            retry_count=retry_count,
-            payload_json=payload,
-            has_debug_override=bool(has_debug_override),
+        Leaves an existing row alone: a delivery the notifier already received
+        (or failed) before it was paused keeps that outcome.
+        """
+        self._conn.execute(
+            "INSERT OR IGNORE INTO deliveries (owner_id, relay_id, delivery_id,"
+            " notifier_id, notifier_name, state, attempts, retry_count,"
+            " is_resent_by_engine, has_debug_override, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, 'skipped', 0, 0, 0, 0, ?, ?)",
+            (
+                self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
+                notifier_name, now, now,
+            ),
         )
-        for (
-            delivery_id, notifier_id, notifier_name, relay, retry_count, payload,
-            has_debug_override,
-        ) in cursor
-    ]
+        self._conn.commit()
 
+    def record_send_outcome(
+        self,
+        key: DeliveryKey,
+        *,
+        notifier_name: str,
+        state: SentDeliveryState,
+        attempts: int,
+        error: str | None,
+        now: int,
+        payload_json: str | None = None,
+        next_attempt_at: int | None = None,
+        is_resent_by_engine: bool = False,
+        has_debug_override: bool = False,
+    ) -> None:
+        """Record the outcome of the sends an engine dispatch just made.
 
-def record_retry_outcome(
-    conn: sqlite3.Connection,
-    key: DeliveryKey,
-    *,
-    state: DeliveryState,
-    was_sent: bool,
-    error: str | None,
-    now: int,
-    next_attempt_at: int | None = None,
-) -> bool:
-    """Record what the retry worker did with one ``retrying`` row.
-
-    ``was_sent`` is False when the worker resolved the row without sending:
-    the notifier was paused, moved out of the relay's scope or deleted, or
-    the row was queued for the debug inbox, which is now off. The payload
-    is dropped as soon as the row leaves ``retrying``. Returns False when
-    the row is no longer ``retrying`` — an engine dispatch updated it
-    meanwhile — and nothing was written.
-    """
-    if (state == "retrying") != (next_attempt_at is not None):
-        raise RuntimeError(
-            "A retrying delivery needs its next attempt time; no other state may carry one"
+        A row that already exists (the engine sent the same delivery before)
+        is updated: its attempts add up and it starts a fresh retry schedule.
+        ``payload_json`` and ``next_attempt_at`` are required for ``retrying``
+        and must be omitted otherwise. ``is_resent_by_engine`` is for ``failed``
+        only: True when every notifier failed, so the fills stay unmarked and
+        the engine sends them again. ``has_debug_override`` is for ``retrying``
+        only: True when the dispatch went to the debug inbox
+        (``DEBUG_WEBHOOK_PATH``).
+        """
+        if (state == "retrying") != (payload_json is not None and next_attempt_at is not None):
+            raise RuntimeError(
+                "A retrying delivery needs its payload and next attempt time; "
+                "no other state may carry them"
+            )
+        if is_resent_by_engine and state != "failed":
+            raise RuntimeError("Only a failed delivery can be left to the engine to send again")
+        if has_debug_override and state != "retrying":
+            raise RuntimeError("Only a retrying delivery records the debug override")
+        self._conn.execute(
+            "INSERT INTO deliveries (owner_id, relay_id, delivery_id, notifier_id,"
+            " notifier_name, state, attempts, retry_count, is_resent_by_engine,"
+            " has_debug_override, last_error, payload, created_at, updated_at,"
+            " next_attempt_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (owner_id, relay_id, delivery_id, notifier_id) DO UPDATE SET"
+            "  notifier_name = excluded.notifier_name,"
+            "  state = excluded.state,"
+            "  attempts = deliveries.attempts + excluded.attempts,"
+            "  retry_count = 0,"
+            "  is_resent_by_engine = excluded.is_resent_by_engine,"
+            "  has_debug_override = excluded.has_debug_override,"
+            "  last_error = excluded.last_error,"
+            "  payload = excluded.payload,"
+            "  updated_at = excluded.updated_at,"
+            "  next_attempt_at = excluded.next_attempt_at",
+            (
+                self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
+                notifier_name, state, attempts, int(is_resent_by_engine),
+                int(has_debug_override), error, payload_json, now, now, next_attempt_at,
+            ),
         )
-    sent = int(was_sent)
-    cursor = conn.execute(
-        "UPDATE deliveries SET"
-        "  state = ?,"
-        "  attempts = attempts + ?,"
-        "  retry_count = retry_count + ?,"
-        "  last_error = COALESCE(?, last_error),"
-        "  payload = CASE WHEN ? = 'retrying' THEN payload ELSE NULL END,"
-        "  updated_at = ?,"
-        "  next_attempt_at = ?"
-        " WHERE delivery_id = ? AND notifier_id = ? AND state = 'retrying'",
-        (
-            state, sent, sent, error, state, now, next_attempt_at,
-            key.delivery_id, key.notifier_id,
-        ),
-    )
-    conn.commit()
-    return cursor.rowcount > 0
+        self._conn.commit()
 
+    # ── Written by the retry worker ──────────────────────────────────
 
-# ── Read by the console ──────────────────────────────────────────────
+    def record_retry_outcome(
+        self,
+        key: DeliveryKey,
+        *,
+        state: DeliveryState,
+        was_sent: bool,
+        error: str | None,
+        now: int,
+        next_attempt_at: int | None = None,
+    ) -> bool:
+        """Record what the retry worker did with one ``retrying`` row.
 
-
-def count_deliveries_by_notifier(
-    conn: sqlite3.Connection, now: int,
-) -> dict[str, NotifierDeliveryCounts]:
-    """Summarise the deliveries db per notifier id.
-
-    A notifier with no row at all is absent from the result.
-    """
-    counts = {
-        notifier_id: (retrying or 0, recent_not_delivered or 0)
-        for notifier_id, retrying, recent_not_delivered in conn.execute(
-            "SELECT notifier_id,"
-            "  SUM(state = 'retrying'),"
-            "  SUM(state = 'failed' AND is_resent_by_engine = 0 AND updated_at >= ?)"
-            " FROM deliveries GROUP BY notifier_id",
-            (now - RECENT_NOT_DELIVERED_WINDOW_S,),
+        ``was_sent`` is False when the worker resolved the row without sending:
+        the notifier was paused, moved out of the relay's scope or deleted, or
+        the row was queued for the debug inbox, which is now off. The payload
+        is dropped as soon as the row leaves ``retrying``. Returns False when
+        the row is no longer ``retrying`` — an engine dispatch updated it
+        meanwhile — and nothing was written.
+        """
+        if (state == "retrying") != (next_attempt_at is not None):
+            raise RuntimeError(
+                "A retrying delivery needs its next attempt time; no other state may carry one"
+            )
+        sent = int(was_sent)
+        cursor = self._conn.execute(
+            "UPDATE deliveries SET"
+            "  state = ?,"
+            "  attempts = attempts + ?,"
+            "  retry_count = retry_count + ?,"
+            "  last_error = COALESCE(?, last_error),"
+            "  payload = CASE WHEN ? = 'retrying' THEN payload ELSE NULL END,"
+            "  updated_at = ?,"
+            "  next_attempt_at = ?"
+            " WHERE owner_id = ? AND relay_id = ? AND delivery_id = ?"
+            "  AND notifier_id = ? AND state = 'retrying'",
+            (
+                state, sent, sent, error, state, now, next_attempt_at,
+                self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
+            ),
         )
-    }
-    # With a single MAX() aggregate, SQLite takes the other selected
-    # columns from the row that holds the maximum.
-    latest = {
-        notifier_id: (_to_sent_state(state), updated_at)
-        for notifier_id, state, updated_at in conn.execute(
-            "SELECT notifier_id, state, MAX(updated_at) FROM deliveries"
-            " WHERE state != 'skipped' GROUP BY notifier_id"
-        )
-    }
-    summary: dict[str, NotifierDeliveryCounts] = {}
-    for notifier_id, (retrying_count, recent_not_delivered_count) in counts.items():
-        last_state, last_at = latest.get(notifier_id, (None, None))
-        summary[notifier_id] = NotifierDeliveryCounts(
-            last_state=last_state,
-            last_at=last_at,
-            retrying_count=retrying_count,
-            recent_not_delivered_count=recent_not_delivered_count,
-        )
-    return summary
+        self._conn.commit()
+        return cursor.rowcount > 0
 
+    # ── Read by the console ──────────────────────────────────────────
 
-# ── Retention ────────────────────────────────────────────────────────
+    def count_deliveries_by_notifier(self, now: int) -> dict[str, NotifierDeliveryCounts]:
+        """Summarise the owner's delivery rows per notifier id.
 
-
-def prune(conn: sqlite3.Connection, *, days: int, now: int) -> int:
-    """Delete rows not updated for *days*. Returns how many were deleted.
-
-    A ``retrying`` row is never deleted: it still owes a delivery, and it
-    becomes ``delivered`` or ``failed`` first.
-    """
-    cursor = conn.execute(
-        "DELETE FROM deliveries WHERE updated_at < ? AND state != 'retrying'",
-        (now - days * 86400,),
-    )
-    conn.commit()
-    return cursor.rowcount
+        A notifier with no row at all is absent from the result.
+        """
+        counts = {
+            notifier_id: (retrying or 0, recent_not_delivered or 0)
+            for notifier_id, retrying, recent_not_delivered in self._conn.execute(
+                "SELECT notifier_id,"
+                "  SUM(state = 'retrying'),"
+                "  SUM(state = 'failed' AND is_resent_by_engine = 0 AND updated_at >= ?)"
+                " FROM deliveries WHERE owner_id = ? GROUP BY notifier_id",
+                (now - RECENT_NOT_DELIVERED_WINDOW_S, self._owner_id),
+            )
+        }
+        # With a single MAX() aggregate, SQLite takes the other selected
+        # columns from the row that holds the maximum.
+        latest = {
+            notifier_id: (_to_sent_state(state), updated_at)
+            for notifier_id, state, updated_at in self._conn.execute(
+                "SELECT notifier_id, state, MAX(updated_at) FROM deliveries"
+                " WHERE owner_id = ? AND state != 'skipped' GROUP BY notifier_id",
+                (self._owner_id,),
+            )
+        }
+        summary: dict[str, NotifierDeliveryCounts] = {}
+        for notifier_id, (retrying_count, recent_not_delivered_count) in counts.items():
+            last_state, last_at = latest.get(notifier_id, (None, None))
+            summary[notifier_id] = NotifierDeliveryCounts(
+                last_state=last_state,
+                last_at=last_at,
+                retrying_count=retrying_count,
+                recent_not_delivered_count=recent_not_delivered_count,
+            )
+        return summary

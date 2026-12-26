@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from pydantic import ValidationError
 
 from relay_core.console_db.notifiers import NotifierRow, StoreCorruptError
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
 from .base import BaseNotifier
@@ -35,9 +36,11 @@ class WebhookRecord:
     """A stored webhook notifier, fully typed, secrets included."""
 
     id: str
+    # Whose notifier it is. It applies only to relays of the same owner.
+    owner_id: OwnerId
     name: str
     enabled: bool
-    # None = every relay.
+    # None = every relay of the same owner.
     relays: list[RelayId] | None
     settings: WebhookSettings
     secrets: WebhookSecrets
@@ -70,6 +73,7 @@ def record_from_row(row: NotifierRow) -> NotifierRecord:
     try:
         return WebhookRecord(
             id=row.id,
+            owner_id=row.owner_id,
             name=row.name,
             enabled=row.enabled,
             # Relay ids, as stored. They are not checked against the relays
@@ -91,6 +95,7 @@ def record_from_row(row: NotifierRow) -> NotifierRecord:
 def row_from_record(record: NotifierRecord) -> NotifierRow:
     return NotifierRow(
         id=record.id,
+        owner_id=record.owner_id,
         type=_WEBHOOK_TYPE,
         name=record.name,
         enabled=record.enabled,
@@ -116,4 +121,5 @@ def build_notifier(record: NotifierRecord) -> BaseNotifier:
         ),
         instance_label=record.id,
         display_name=record.name,
+        owner_id=record.owner_id,
     )

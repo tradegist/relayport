@@ -18,9 +18,12 @@ from aiohttp.test_utils import AioHTTPTestCase
 from relay_core import BrokerRelay, PollerConfig
 from relay_core.console.api import CONSOLE_API_PREFIX
 from relay_core.console.auth.middleware import CSRF_HEADER, SESSION_COOKIE
-from relay_core.console.auth.users import sync_admin_from_env
+from relay_core.console.auth.passwords import hash_password
+from relay_core.console.auth.users import new_user_id, sync_admin_from_env
 from relay_core.console_db.connection import connect
-from relay_core.console_db.notifiers import list_notifiers
+from relay_core.console_db.test_support import insert_user
+from relay_core.console_db.users import owner_id_of_user
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.routes import create_app
 from shared import RelayName
@@ -41,16 +44,21 @@ SESSION_PATH = f"{CONSOLE_API_PREFIX}/session"
 
 
 def make_relay(
-    relay_id: str = "ibkr", *, broker: RelayName | None = None, name: str | None = None,
+    relay_id: str = "ibkr",
+    *,
+    broker: RelayName | None = None,
+    name: str | None = None,
+    owner_id: OwnerId | None = None,
 ) -> BrokerRelay:
     """Build a relay. Like a relay defined in env unless told otherwise: its
-    id is also its broker and its name."""
+    id is also its broker and its name. ``ConsoleTestCase`` gives a relay
+    built without an owner to the admin."""
     config = PollerConfig(fetch=lambda: "<xml/>", parse=lambda _raw: ([], []), interval=600)
     relay = BrokerRelay(
         id=RelayId(relay_id),
         broker=broker if broker is not None else cast(RelayName, relay_id),
         name=name if name is not None else relay_id,
-        notifiers=[], poller_configs=[config])
+        notifiers=[], owner_id=owner_id, poller_configs=[config])
     relay.poll_locks = [asyncio.Lock()]
     return relay
 
@@ -73,7 +81,7 @@ def create_body(**overrides: Any) -> dict[str, Any]:
 
 
 class ConsoleTestCase(AioHTTPTestCase):
-    """Console enabled, a throwaway console db, and two relays."""
+    """Console enabled, a throwaway console db, and the admin's two relays."""
 
     relay_names: tuple[str, ...] = ("ibkr", "kraken")
     extra_env: dict[str, str] = {}  # noqa: RUF012 — read-only class-level test config
@@ -81,8 +89,8 @@ class ConsoleTestCase(AioHTTPTestCase):
     async def asyncSetUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.db_path = str(Path(tmp.name) / "console.db")
-        self.deliveries_db_path = str(Path(tmp.name) / "deliveries.db")
+        self.db_path = str(Path(tmp.name) / "console.sqlite")
+        self.deliveries_db_path = str(Path(tmp.name) / "deliveries.sqlite")
         env = {
             "WEB_CONSOLE_ENABLED": "true",
             "CONSOLE_PASSWORD": PASSWORD,
@@ -96,15 +104,34 @@ class ConsoleTestCase(AioHTTPTestCase):
         self.addCleanup(patcher.stop)
         if "DEBUG_WEBHOOK_PATH" not in env:
             os.environ.pop("DEBUG_WEBHOOK_PATH", None)
-        self.relays = self.make_relays()
         # What amain() does before the API serves: sign-in reads the users
         # table, never env.
-        sync_admin_from_env(now=int(time.time()))
+        self.admin_owner_id = owner_id_of_user(sync_admin_from_env(now=int(time.time())))
+        self.relays = self.make_relays()
+        for relay in self.relays.values():
+            if relay.owner_id is None:
+                relay.owner_id = self.admin_owner_id
         await super().asyncSetUp()
 
     def make_relays(self) -> dict[str, BrokerRelay]:
-        """The relays the application runs, keyed by id. Override to run others."""
+        """The relays the application runs, keyed by id. Override to run others.
+
+        A relay returned without an owner is the admin's.
+        """
         return {name: make_relay(name) for name in self.relay_names}
+
+    def add_user(self, sign_in_name: str, password: str) -> OwnerId:
+        """Store a second user, who can then sign in, and return their owner id.
+
+        Written straight to the users table: nothing in the console creates
+        a user but the admin yet.
+        """
+        user_id = new_user_id()
+        with connect(self.db_path) as conn:
+            insert_user(
+                conn, user_id, sign_in_name=sign_in_name, password_hash=hash_password(password),
+            )
+        return owner_id_of_user(user_id)
 
     async def get_application(self) -> web.Application:
         return create_app(list(self.relays.values()))
@@ -131,5 +158,7 @@ class ConsoleTestCase(AioHTTPTestCase):
         return created
 
     def _stored_count(self) -> int:
+        """How many notifiers the console db holds, whoever owns them."""
         with connect(self.db_path) as conn:
-            return len(list_notifiers(conn))
+            count: int = conn.execute("SELECT COUNT(*) FROM notifiers").fetchone()[0]
+        return count

@@ -12,19 +12,24 @@ from pathlib import Path
 from relay_core.console_db.sessions import (
     insert_session_if_password_unchanged,
 )
-from relay_core.console_db.users import UserId, save_admin
+from relay_core.console_db.users import UserId, owner_id_of_user, save_admin
 
 
 class StoreTestCase(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.db_path = str(Path(tmp.name) / "config" / "console.db")
+        self.db_path = str(Path(tmp.name) / "config" / "console.sqlite")
 
 
 ADMIN_ID = UserId("a" * 32)
 
 USER_ID = UserId("b" * 32)
+
+# What each of them owns is keyed on these.
+ADMIN_OWNER_ID = owner_id_of_user(ADMIN_ID)
+
+USER_OWNER_ID = owner_id_of_user(USER_ID)
 
 
 def save_test_admin(

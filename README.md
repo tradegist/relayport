@@ -882,7 +882,11 @@ Then deploy with `make sync LOCAL_FILES=1` (or `make deploy`) and open `https://
 
 From then on **the console db wins on every boot**. The notifier env vars are ignored — a startup warning names the ones still set — and `make sync` no longer fails on them. It only warns, at the end of its output, when they would fail the first-boot import, because it cannot tell whether the console db on the droplet is already seeded. Turning the flag back off returns to env-only behaviour; the console db is kept but not read. The console API stops answering at once, but the `console` container (the static UI) is not removed by `make sync` — remove it on the droplet with `docker compose rm -sf console`.
 
-The console db is a SQLite file on the `relay-config` Docker volume, so it survives deploys. Notifier secrets in it are stored in plaintext, owner-readable only — the same trust boundary as `.env` on the droplet. The admin's password is stored as an Argon2id hash.
+The console db is a SQLite file (`console.sqlite`) on the `relay-config` Docker volume, so it survives deploys. Notifier secrets in it are stored in plaintext, owner-readable only — the same trust boundary as `.env` on the droplet. The admin's password is stored as an Argon2id hash.
+
+Every notifier and every delivery record belongs to a user. The admin is the only user today and owns all of them.
+
+**Upgrading from a version that kept `console.db` and `deliveries.db`.** Those two files have no schema version and no owners. On its first start, the relay copies each one into a new file next to it (`console.sqlite`, `deliveries.sqlite`) and gives every notifier and delivery record to the admin. Nothing is sent again: the copy keeps the delivery records, and the dedup data is not touched. The old files are not changed and are no longer read; they are what an older version would run on, without the changes made since. Delete them once you no longer need that. The relay refuses to start on a console or deliveries file written by a newer version.
 
 ### Using it
 
@@ -904,7 +908,7 @@ Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASS
 
 ### Delivery records and retries
 
-With the console enabled, the relay writes one record per payload and notifier to a deliveries db (`deliveries.db`, next to the console db on the `relay-config` volume). A record is in one of four states:
+With the console enabled, the relay writes one record per payload, relay and notifier to a deliveries db (`deliveries.sqlite`, next to the console db on the `relay-config` volume). A record is in one of four states:
 
 | State       | Meaning                                                                                                   |
 | ----------- | --------------------------------------------------------------------------------------------------------- |

@@ -2,6 +2,9 @@
 
 Runs on the first boot with the web console on. From then on the store is
 the source of truth and the notifier env vars are ignored.
+
+The imported notifiers belong to the owner of the relays env defines: the
+admin.
 """
 
 import logging
@@ -10,13 +13,14 @@ from pydantic import ValidationError
 
 from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import (
+    OwnedNotifiers,
     StoreCorruptError,
     is_seeded,
-    list_notifiers,
     seed_notifiers,
 )
 from relay_core.env import get_env
 from relay_core.notifier import REGISTRY, configured_notifier_names
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import env_relay_id
 from shared import RelayName
 
@@ -73,7 +77,11 @@ def _env_webhook_configs(prefix: str) -> list[WebhookConfig]:
 
 
 def _record_from_env_config(
-    config: WebhookConfig, relay_names: list[RelayName] | None, *, now: str,
+    config: WebhookConfig,
+    relay_names: list[RelayName] | None,
+    *,
+    now: str,
+    owner_id: OwnerId,
 ) -> NotifierRecord:
     scope = "all relays" if relay_names is None else ", ".join(relay_names)
     try:
@@ -98,6 +106,7 @@ def _record_from_env_config(
         ) from None
     return WebhookRecord(
         id=new_notifier_id(),
+        owner_id=owner_id,
         name="Webhook" if relay_names is None else f"Webhook ({scope})",
         enabled=True,
         # A relay defined in env has its env name as id.
@@ -110,9 +119,9 @@ def _record_from_env_config(
 
 
 def records_from_env(
-    relay_names: list[RelayName], *, now: str,
+    relay_names: list[RelayName], *, now: str, owner_id: OwnerId,
 ) -> list[NotifierRecord]:
-    """Translate the env notifier configuration into store records.
+    """Translate the env notifier configuration into *owner_id*'s store records.
 
     Mirrors the registry's resolution (relay prefix, then the generic
     fallback):
@@ -147,17 +156,19 @@ def records_from_env(
                 (config, [name]) for config in _env_webhook_configs(_relay_prefix(name))
             )
     return [
-        _record_from_env_config(config, relays, now=now) for config, relays in scoped
+        _record_from_env_config(config, relays, now=now, owner_id=owner_id)
+        for config, relays in scoped
     ]
 
 
 def load_records_at_startup(
-    relay_names: list[RelayName], db_path: str | None = None,
+    relay_names: list[RelayName], owner_id: OwnerId, db_path: str | None = None,
 ) -> list[NotifierRecord]:
-    """Return the stored notifiers, importing them from env on first boot.
+    """Return *owner_id*'s stored notifiers, importing them from env on first boot.
 
-    The import runs once, ever: after it, the store is the source of truth
-    and notifier env vars are ignored (a warning names the ones still set).
+    *owner_id* is the owner of the relays env defines. The import runs
+    once, ever: after it, the store is the source of truth and notifier env
+    vars are ignored (a warning names the ones still set).
 
     Blocking (SQLite) — call before the event loop starts serving, or from
     a worker thread.
@@ -169,8 +180,8 @@ def load_records_at_startup(
     with connect(db_path) as conn:
         if not is_seeded(conn):
             now = now_iso()
-            imported = records_from_env(relay_names, now=now)
-            if seed_notifiers(conn, [row_from_record(r) for r in imported], now):
+            imported = records_from_env(relay_names, now=now, owner_id=owner_id)
+            if seed_notifiers(conn, owner_id, [row_from_record(r) for r in imported], now):
                 log.info(
                     "Web console: imported %d notifier(s) from env — the console "
                     "db is now the source of truth for notifiers",
@@ -187,6 +198,6 @@ def load_records_at_startup(
                     ", ".join(ignored),
                 )
         try:
-            return load_records(list_notifiers(conn))
+            return load_records(OwnedNotifiers(conn, owner_id).list_notifiers())
         except StoreCorruptError as exc:
             raise SystemExit(f"The console db is corrupted — {exc}") from exc

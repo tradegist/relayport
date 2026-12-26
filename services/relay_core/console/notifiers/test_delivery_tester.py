@@ -14,9 +14,12 @@ import httpx
 from relay_core.console.notifiers.delivery_tester import send_test
 from relay_core.notifier.records import WebhookRecord
 from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
 _NOW = "2026-01-01T00:00:00Z"
+
+_OWNER = OwnerId("a" * 32)
 
 _LONG_SECRET = "0123456789abcdef-signing-key"
 
@@ -26,6 +29,7 @@ _URL = "https://example.com/hook"
 def _record(**overrides: Any) -> WebhookRecord:
     base = WebhookRecord(
         id="n1",
+        owner_id=_OWNER,
         name="Prod hook",
         enabled=True,
         relays=None,

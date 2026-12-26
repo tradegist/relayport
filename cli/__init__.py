@@ -19,6 +19,7 @@ from relay_core.console.settings import is_web_console_enabled
 from relay_core.notifier import validate_notifier_env
 from relay_core.notifier.env_import import records_from_env
 from relay_core.notifier.records import now_iso
+from relay_core.owner_id import OwnerId
 from relay_core.registry import get_relay_names
 
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -122,7 +123,8 @@ def _env_notifier_import_warnings() -> list[str]:
         # Not about the import: the registry rejects RELAYS on every boot.
         return [f"{exc} — the relays service will not start"]
     try:
-        records_from_env(relay_names, now=now_iso())
+        # Nothing is stored: any owner does for a dry run.
+        records_from_env(relay_names, now=now_iso(), owner_id=OwnerId("dry-run"))
     except SystemExit as exc:
         return [
             f"{exc}\n"

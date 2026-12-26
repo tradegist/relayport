@@ -48,10 +48,14 @@ from relay_core.listener_engine import (
     get_retry_delays_s,
 )
 from relay_core.notifier import NotificationError, is_transient_failure
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import BuySell, Fill, to_epoch
 
 _IBKR = RelayId("ibkr")
+
+# The owner of a relay and its notifiers when the web console is on.
+_OWNER = OwnerId("a" * 32)
 
 # ── Module-level FX guard ────────────────────────────────────────────
 # _send_and_mark / _send_no_mark call enrich_if_enabled(), which reads
@@ -618,6 +622,7 @@ class TestFillEpochs(unittest.TestCase):
 def _console_notifier(notifier_id: str, error: Exception | None = None) -> MagicMock:
     """A console-built notifier stand-in: its store id is ``instance_label``."""
     notifier = MagicMock()
+    notifier.owner_id = _OWNER
     notifier.instance_label = notifier_id
     notifier.display_name = f"Notifier {notifier_id}"
     notifier.send.side_effect = error
@@ -646,6 +651,7 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
         self.addCleanup(env_patcher.stop)
         os.environ.pop("DELIVERY_RETRY_DELAYS_S", None)
         self.relay = get_relay(_IBKR)
+        self.relay.owner_id = _OWNER
         self.relay.records_deliveries = True
 
     def _is_marked(self, exec_id: str) -> bool:

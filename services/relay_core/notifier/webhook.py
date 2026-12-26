@@ -11,6 +11,7 @@ import httpx
 from pydantic import BaseModel
 
 from relay_core.env import get_env
+from relay_core.owner_id import OwnerId
 from shared import redact_url, safe_http_error_context
 
 from .base import BaseNotifier
@@ -92,8 +93,11 @@ class WebhookNotifier(BaseNotifier):
         *,
         instance_label: str = "",
         display_name: str = "",
+        owner_id: OwnerId | None = None,
     ) -> None:
-        super().__init__(instance_label=instance_label, display_name=display_name)
+        super().__init__(
+            instance_label=instance_label, display_name=display_name, owner_id=owner_id,
+        )
         # The debug inbox overrides the configured target. No env var
         # mutation — the effective URL is resolved once per instance.
         debug_url = debug_webhook_url()

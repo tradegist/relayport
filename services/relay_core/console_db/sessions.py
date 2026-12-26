@@ -8,7 +8,6 @@ The rules of a session (who gets one, when it ends) are in
 ``relay_core.console.auth.sessions``.
 """
 
-import contextlib
 import sqlite3
 from dataclasses import dataclass
 
@@ -23,19 +22,7 @@ class SessionRow:
 
 
 def create_sessions_table(conn: sqlite3.Connection) -> None:
-    """Create the sessions table if it is missing. Does not commit.
-
-    Called on every connection open (``connection.init_db``), so it must
-    stay cheap: in the steady state it only reads.
-    """
-    # A sessions table with a ``password_fp`` column has rows that belong to
-    # no user: it is dropped, which ends those sessions. Gated on a read-only
-    # PRAGMA so that the steady state writes nothing; the suppress covers two
-    # connections that both find such a table.
-    session_columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
-    if "password_fp" in session_columns:
-        with contextlib.suppress(sqlite3.OperationalError):
-            conn.execute("DROP TABLE sessions")
+    """Create the sessions table if it is missing. Does not commit."""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS sessions ("
         "  token_hash TEXT PRIMARY KEY,"

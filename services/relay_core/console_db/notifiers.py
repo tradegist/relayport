@@ -1,9 +1,15 @@
 """Notifiers — SQLite persistence.
 
 SQL of the ``notifiers`` table, plus the marker in ``console_meta``
-recording that the one-time env import ran. Every function takes a
-connection that the caller opened with ``connection.connect()`` in the
-thread that uses it, and every write commits.
+recording that the one-time env import ran.
+
+A notifier belongs to one owner. Its rows are read and written through
+``OwnedNotifiers``, which is bound to one owner and puts that owner in
+every statement: another owner's notifier is not found, exactly like one
+that does not exist.
+
+Every connection is one the caller opened with ``connection.connect()`` in
+the thread that uses it, and every write commits.
 
 Type-agnostic: notifier settings and secrets are opaque JSON strings here.
 ``relay_core.notifier.records`` gives them their types. Secrets are stored in plaintext — the
@@ -13,6 +19,8 @@ same trust boundary as the ``.env`` file on the same host.
 import json
 import sqlite3
 from dataclasses import dataclass
+
+from relay_core.owner_id import OwnerId
 
 _SEEDED_KEY = "notifiers_seeded_at"
 
@@ -30,10 +38,11 @@ class NotifierRow:
     """One stored notifier, exactly as persisted."""
 
     id: str
+    owner_id: OwnerId
     type: str
     name: str
     enabled: bool
-    # None = every relay.
+    # None = every relay of the same owner.
     relays: list[str] | None
     settings_json: str
     secrets_json: str
@@ -42,14 +51,11 @@ class NotifierRow:
 
 
 def create_notifiers_table(conn: sqlite3.Connection) -> None:
-    """Create the notifiers table if it is missing. Does not commit.
-
-    Called on every connection open (``connection.init_db``), so it must stay cheap:
-    the statement is a no-op once the table exists.
-    """
+    """Create the notifiers table if it is missing. Does not commit."""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS notifiers ("
         "  id TEXT PRIMARY KEY,"
+        "  owner_id TEXT NOT NULL,"
         "  type TEXT NOT NULL,"
         "  name TEXT NOT NULL,"
         "  enabled INTEGER NOT NULL,"
@@ -60,8 +66,14 @@ def create_notifiers_table(conn: sqlite3.Connection) -> None:
         "  updated_at TEXT NOT NULL"
         ")"
     )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS notifiers_by_owner"
+        " ON notifiers (owner_id, created_at)"
+    )
 
 
+# Without ``owner_id``: ``OwnedNotifiers`` supplies it from the owner it is
+# bound to, never from a row it is given.
 _NOTIFIER_COLUMNS = (
     "id, type, name, enabled, relays, settings, secrets, created_at, updated_at"
 )
@@ -83,74 +95,106 @@ def _decode_relays(raw: str | None, notifier_id: str) -> list[str] | None:
     return value
 
 
-def _to_row(raw: tuple[str, str, str, int, str | None, str, str, str, str]) -> NotifierRow:
-    notifier_id, type_, name, enabled, relays, settings, secrets, created, updated = raw
-    return NotifierRow(
-        id=notifier_id,
-        type=type_,
-        name=name,
-        enabled=bool(enabled),
-        relays=_decode_relays(relays, notifier_id),
-        settings_json=settings,
-        secrets_json=secrets,
-        created_at=created,
-        updated_at=updated,
-    )
-
-
 def _encode_relays(relays: list[str] | None) -> str | None:
     return None if relays is None else json.dumps(relays)
 
 
-def list_notifiers(conn: sqlite3.Connection) -> list[NotifierRow]:
-    """Return every notifier, oldest first (stable display order)."""
-    cursor = conn.execute(
-        f"SELECT {_NOTIFIER_COLUMNS} FROM notifiers ORDER BY created_at, rowid"
-    )
-    return [_to_row(raw) for raw in cursor]
+class OwnedNotifiers:
+    """The notifiers of one owner.
 
+    Every statement names ``owner_id``, bound to the owner given here.
+    A caller cannot reach another owner's rows through it, whatever
+    notifier id it passes.
+    """
 
-def get_notifier(conn: sqlite3.Connection, notifier_id: str) -> NotifierRow | None:
-    raw = conn.execute(
-        f"SELECT {_NOTIFIER_COLUMNS} FROM notifiers WHERE id = ?", (notifier_id,),
-    ).fetchone()
-    return None if raw is None else _to_row(raw)
+    def __init__(self, conn: sqlite3.Connection, owner_id: OwnerId) -> None:
+        self._conn = conn
+        self._owner_id = owner_id
 
+    def _to_row(
+        self, raw: tuple[str, str, str, int, str | None, str, str, str, str],
+    ) -> NotifierRow:
+        notifier_id, type_, name, enabled, relays, settings, secrets, created, updated = raw
+        return NotifierRow(
+            id=notifier_id,
+            owner_id=self._owner_id,
+            type=type_,
+            name=name,
+            enabled=bool(enabled),
+            relays=_decode_relays(relays, notifier_id),
+            settings_json=settings,
+            secrets_json=secrets,
+            created_at=created,
+            updated_at=updated,
+        )
 
-def _insert(conn: sqlite3.Connection, row: NotifierRow) -> None:
-    conn.execute(
-        f"INSERT INTO notifiers ({_NOTIFIER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        (
-            row.id, row.type, row.name, int(row.enabled), _encode_relays(row.relays),
-            row.settings_json, row.secrets_json, row.created_at, row.updated_at,
-        ),
-    )
+    def _require_own(self, row: NotifierRow) -> None:
+        if row.owner_id != self._owner_id:
+            raise RuntimeError(
+                f"Notifier {row.id} belongs to another owner than the one this "
+                "store is bound to"
+            )
 
+    def list_notifiers(self) -> list[NotifierRow]:
+        """Return the owner's notifiers, oldest first (stable display order)."""
+        cursor = self._conn.execute(
+            f"SELECT {_NOTIFIER_COLUMNS} FROM notifiers WHERE owner_id = ?"
+            " ORDER BY created_at, rowid",
+            (self._owner_id,),
+        )
+        return [self._to_row(raw) for raw in cursor]
 
-def insert_notifier(conn: sqlite3.Connection, row: NotifierRow) -> None:
-    _insert(conn, row)
-    conn.commit()
+    def get_notifier(self, notifier_id: str) -> NotifierRow | None:
+        """Return one of the owner's notifiers, or None.
 
+        None for an id that does not exist and for another owner's alike.
+        """
+        raw = self._conn.execute(
+            f"SELECT {_NOTIFIER_COLUMNS} FROM notifiers WHERE id = ? AND owner_id = ?",
+            (notifier_id, self._owner_id),
+        ).fetchone()
+        return None if raw is None else self._to_row(raw)
 
-def update_notifier(conn: sqlite3.Connection, row: NotifierRow) -> bool:
-    """Overwrite a notifier's mutable columns. Returns False if it is gone."""
-    cursor = conn.execute(
-        "UPDATE notifiers SET name = ?, enabled = ?, relays = ?, settings = ?,"
-        " secrets = ?, updated_at = ? WHERE id = ?",
-        (
-            row.name, int(row.enabled), _encode_relays(row.relays),
-            row.settings_json, row.secrets_json, row.updated_at, row.id,
-        ),
-    )
-    conn.commit()
-    return cursor.rowcount > 0
+    def insert_without_commit(self, row: NotifierRow) -> None:
+        """Insert a notifier inside a transaction the caller commits."""
+        self._require_own(row)
+        self._conn.execute(
+            f"INSERT INTO notifiers (owner_id, {_NOTIFIER_COLUMNS})"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                self._owner_id, row.id, row.type, row.name, int(row.enabled),
+                _encode_relays(row.relays), row.settings_json, row.secrets_json,
+                row.created_at, row.updated_at,
+            ),
+        )
 
+    def insert_notifier(self, row: NotifierRow) -> None:
+        self.insert_without_commit(row)
+        self._conn.commit()
 
-def delete_notifier(conn: sqlite3.Connection, notifier_id: str) -> bool:
-    """Delete a notifier. Returns False if it did not exist."""
-    cursor = conn.execute("DELETE FROM notifiers WHERE id = ?", (notifier_id,))
-    conn.commit()
-    return cursor.rowcount > 0
+    def update_notifier(self, row: NotifierRow) -> bool:
+        """Overwrite a notifier's mutable columns. Returns False if it is gone."""
+        self._require_own(row)
+        cursor = self._conn.execute(
+            "UPDATE notifiers SET name = ?, enabled = ?, relays = ?, settings = ?,"
+            " secrets = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+            (
+                row.name, int(row.enabled), _encode_relays(row.relays),
+                row.settings_json, row.secrets_json, row.updated_at, row.id,
+                self._owner_id,
+            ),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
+
+    def delete_notifier(self, notifier_id: str) -> bool:
+        """Delete a notifier. Returns False if the owner has none with that id."""
+        cursor = self._conn.execute(
+            "DELETE FROM notifiers WHERE id = ? AND owner_id = ?",
+            (notifier_id, self._owner_id),
+        )
+        self._conn.commit()
+        return cursor.rowcount > 0
 
 
 def is_seeded(conn: sqlite3.Connection) -> bool:
@@ -161,15 +205,22 @@ def is_seeded(conn: sqlite3.Connection) -> bool:
 
 
 def seed_notifiers(
-    conn: sqlite3.Connection, rows: list[NotifierRow], seeded_at: str,
+    conn: sqlite3.Connection,
+    owner_id: OwnerId,
+    rows: list[NotifierRow],
+    seeded_at: str,
 ) -> bool:
-    """Insert the imported notifiers and the seed marker in one transaction.
+    """Insert the imported notifiers for *owner_id* and the seed marker.
+
+    One transaction. The marker is one for the whole deployment: the env
+    import runs once, for the owner of the relays env defines.
 
     Claiming the marker IS the check: ``INSERT OR IGNORE`` inserts it only
     if no other process got there first, so two processes booting together
     cannot both import. Returns False (and writes nothing) when the store
     was already seeded.
     """
+    notifiers = OwnedNotifiers(conn, owner_id)
     try:
         cursor = conn.execute(
             "INSERT OR IGNORE INTO console_meta (key, value) VALUES (?, ?)",
@@ -179,7 +230,7 @@ def seed_notifiers(
             conn.rollback()
             return False
         for row in rows:
-            _insert(conn, row)
+            notifiers.insert_without_commit(row)
     except Exception:
         conn.rollback()
         raise

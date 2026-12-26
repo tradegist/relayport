@@ -16,6 +16,7 @@ from relay_core.notifier.env_import import load_records_at_startup
 from relay_core.notifier.records import NotifierRecord
 from relay_core.notifier.relay_scope import notifiers_for_relay, paused_notifiers_for_relay
 from relay_core.notifier.webhook import debug_webhook_url
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import env_relay_id
 from shared import RelayName
 
@@ -130,7 +131,7 @@ def _load_adapter(
     return relay
 
 
-def load_relays() -> list[BrokerRelay]:
+def load_relays(env_relays_owner_id: OwnerId | None = None) -> list[BrokerRelay]:
     """Load all configured relays from RELAYS env var.
 
     Notifiers come from env vars, or — when ``WEB_CONSOLE_ENABLED`` is on —
@@ -138,19 +139,32 @@ def load_relays() -> list[BrokerRelay]:
     Relays named in ``FAKE_FILL_RELAYS`` (development only) are loaded after
     them, without their broker adapter.
 
+    *env_relays_owner_id* is the owner of every relay defined in env: the
+    admin. It must be given with the web console on, and only then. Each
+    relay then gets that owner and the notifiers of that owner's store.
+
     Returns:
         List of fully configured BrokerRelay instances, ready to start.
 
     Raises:
         SystemExit: On invalid RELAYS value or adapter import failure.
+        RuntimeError: When an owner is given with the web console off, or
+            none with it on.
     """
+    if is_web_console_enabled() != (env_relays_owner_id is not None):
+        raise RuntimeError(
+            "load_relays() needs the owner of the env relays when "
+            "WEB_CONSOLE_ENABLED is on, and none when it is off"
+        )
     names = get_relay_names()
     fake_fill_names = get_fake_fill_relay_names(names)
     relays: list[BrokerRelay] = []
 
     console_records: list[NotifierRecord] | None = None
-    if is_web_console_enabled():
-        console_records = load_records_at_startup([*names, *fake_fill_names])
+    if env_relays_owner_id is not None:
+        console_records = load_records_at_startup(
+            [*names, *fake_fill_names], env_relays_owner_id,
+        )
 
     for name in [*names, *fake_fill_names]:
         log.info("Loading relay: %s", name)
@@ -159,7 +173,10 @@ def load_relays() -> list[BrokerRelay]:
         if console_records is None:
             notifiers = load_notifiers(prefix=prefix)
         else:
-            notifiers = notifiers_for_relay(console_records, env_relay_id(name))
+            notifiers = notifiers_for_relay(
+                console_records,
+                relay_id=env_relay_id(name), relay_owner_id=env_relays_owner_id,
+            )
             log.info(
                 "Relay %s: %d notifier(s) from the console db",
                 name, len(notifiers),
@@ -182,8 +199,12 @@ def load_relays() -> list[BrokerRelay]:
             # deliveries db keys its rows on.
             relay.records_deliveries = True
             relay.paused_notifiers = paused_notifiers_for_relay(
-                console_records, env_relay_id(name),
+                console_records,
+                relay_id=env_relay_id(name), relay_owner_id=env_relays_owner_id,
             )
+        # Set here, after the adapter built the relay: an adapter never
+        # decides whose relay it is.
+        relay.owner_id = env_relays_owner_id
         relay.notify_retries = retries
         relay.notify_retry_delay_ms = retry_delay_ms
         relay.outage_alert_after_s = get_outage_alert_after_s(name)

@@ -1,8 +1,6 @@
 """Unit tests for the sessions table of the console db."""
 
-import sqlite3
 import unittest
-from pathlib import Path
 
 from relay_core.console_db.connection import connect
 from relay_core.console_db.sessions import (
@@ -93,45 +91,6 @@ class TestSessions(StoreTestCase):
             self.assertIsNone(get_session(conn, "old"))
             self.assertIsNone(get_session(conn, "edge"))
             self.assertIsNotNone(get_session(conn, "live"))
-
-
-class TestSessionsTableKeyedOnPasswordFingerprint(StoreTestCase):
-    """A sessions table with a ``password_fp`` column: its rows belong to no user."""
-
-    def _session_columns(self, conn: sqlite3.Connection) -> set[str]:
-        return {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
-
-    def _create_old_table(self) -> None:
-        Path(self.db_path).parent.mkdir(parents=True)
-        conn = sqlite3.connect(self.db_path)
-        conn.execute(
-            "CREATE TABLE sessions (token_hash TEXT PRIMARY KEY,"
-            " password_fp TEXT NOT NULL, created_at INTEGER NOT NULL,"
-            " expires_at INTEGER NOT NULL)"
-        )
-        conn.execute("INSERT INTO sessions VALUES ('old-hash', 'old-fp', 0, 9999999999)")
-        conn.commit()
-        conn.close()
-
-    def test_old_table_is_replaced_and_its_rows_are_gone(self) -> None:
-        self._create_old_table()
-        with connect(self.db_path) as conn:
-            self.assertEqual(
-                self._session_columns(conn),
-                {"token_hash", "user_id", "created_at", "expires_at"},
-            )
-            self.assertEqual(count_sessions(conn), 0)
-            save_test_admin(conn)
-            self.assertTrue(insert_session(conn, "h1"))
-
-    def test_current_table_is_left_alone_on_every_later_open(self) -> None:
-        """The drop must fire for the old shape only, or every open would sign everyone out."""
-        self._create_old_table()
-        with connect(self.db_path) as conn:
-            save_test_admin(conn)
-            insert_session(conn, "h1")
-        with connect(self.db_path) as conn:
-            self.assertIsNotNone(get_session(conn, "h1"))
 
 
 if __name__ == "__main__":

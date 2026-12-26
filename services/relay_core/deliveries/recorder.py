@@ -20,16 +20,12 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
+from relay_core.versioned_db import SchemaVersionError
 
 from .settings import get_delivery_retry_delays_s
-from .store import (
-    DeliveryKey,
-    get_delivery_states,
-    init_db,
-    record_send_outcome,
-    record_skipped,
-)
+from .store import DeliveryKey, OwnedDeliveries, init_db
 
 log = logging.getLogger("deliveries")
 
@@ -47,28 +43,32 @@ class RetryNotQueuedError(Exception):
 
 
 class DeliveryRecorder:
-    """Deliveries db access for one dispatch of one payload.
+    """Deliveries db access for one dispatch of one payload by one relay.
 
-    Built by ``open_delivery_recorder``. *conn* is None when the deliveries db
-    could not be opened: reads then return nothing, final outcomes are not
-    recorded, and ``queue_retry`` raises.
+    Built by ``open_delivery_recorder``. Every row it reads or writes is
+    the relay owner's. *conn* is None when the deliveries db could not be
+    opened: reads then return nothing, final outcomes are not recorded, and
+    ``queue_retry`` raises.
     """
 
     def __init__(
         self,
         conn: sqlite3.Connection | None,
         *,
-        delivery_id: str,
+        owner_id: OwnerId,
         relay_id: RelayId,
+        delivery_id: str,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self._conn = conn
-        self._delivery_id = delivery_id
+        self._deliveries = None if conn is None else OwnedDeliveries(conn, owner_id)
         self._relay_id = relay_id
+        self._delivery_id = delivery_id
         self._clock = clock
 
     def _key(self, notifier_id: str) -> DeliveryKey:
-        return DeliveryKey(delivery_id=self._delivery_id, notifier_id=notifier_id)
+        return DeliveryKey(
+            relay_id=self._relay_id, delivery_id=self._delivery_id, notifier_id=notifier_id,
+        )
 
     def find_delivered_or_queued_notifier_ids(self) -> set[str]:
         """Ids of the notifiers this delivery was delivered to or queued for.
@@ -79,10 +79,10 @@ class DeliveryRecorder:
         it to a ``retrying`` one. Returns an empty set when the deliveries db
         cannot be read: a duplicate beats a lost delivery.
         """
-        if self._conn is None:
+        if self._deliveries is None:
             return set()
         try:
-            states = get_delivery_states(self._conn, self._delivery_id)
+            states = self._deliveries.get_delivery_states(self._relay_id, self._delivery_id)
         except sqlite3.Error:
             log.exception(
                 "Delivery %s: cannot read the deliveries db — sending to "
@@ -96,12 +96,11 @@ class DeliveryRecorder:
 
     def record_skipped(self, paused: PausedNotifier) -> None:
         """Record that a paused notifier was not sent this delivery."""
-        if self._conn is None:
+        if self._deliveries is None:
             return
         try:
-            record_skipped(
-                self._conn, self._key(paused.id),
-                notifier_name=paused.name, relay_id=self._relay_id, now=int(self._clock()),
+            self._deliveries.record_skipped(
+                self._key(paused.id), notifier_name=paused.name, now=int(self._clock()),
             )
         except sqlite3.Error:
             log.exception(
@@ -112,12 +111,11 @@ class DeliveryRecorder:
     def record_delivered(
         self, notifier_id: str, notifier_name: str, *, attempts: int,
     ) -> None:
-        if self._conn is None:
+        if self._deliveries is None:
             return
         try:
-            record_send_outcome(
-                self._conn, self._key(notifier_id),
-                notifier_name=notifier_name, relay_id=self._relay_id,
+            self._deliveries.record_send_outcome(
+                self._key(notifier_id), notifier_name=notifier_name,
                 state="delivered", attempts=attempts, error=None,
                 now=int(self._clock()),
             )
@@ -142,12 +140,11 @@ class DeliveryRecorder:
         leaves the fills unmarked, so the engine sends them again. False
         means the relay gave up on this notifier for this delivery.
         """
-        if self._conn is None:
+        if self._deliveries is None:
             return
         try:
-            record_send_outcome(
-                self._conn, self._key(notifier_id),
-                notifier_name=notifier_name, relay_id=self._relay_id,
+            self._deliveries.record_send_outcome(
+                self._key(notifier_id), notifier_name=notifier_name,
                 state="failed", attempts=attempts, error=error,
                 now=int(self._clock()), is_resent_by_engine=is_resent_by_engine,
             )
@@ -189,7 +186,7 @@ class DeliveryRecorder:
                 is_resent_by_engine=False,
             )
             return False
-        if self._conn is None:
+        if self._deliveries is None:
             raise RetryNotQueuedError(
                 f"Delivery {self._delivery_id}: the deliveries db is "
                 f"unavailable, so the retry for notifier {notifier_id} cannot "
@@ -197,9 +194,8 @@ class DeliveryRecorder:
             )
         now = int(self._clock())
         try:
-            record_send_outcome(
-                self._conn, self._key(notifier_id),
-                notifier_name=notifier_name, relay_id=self._relay_id,
+            self._deliveries.record_send_outcome(
+                self._key(notifier_id), notifier_name=notifier_name,
                 state="retrying", attempts=attempts, error=error, now=now,
                 payload_json=payload_json, next_attempt_at=now + delays_s[0],
                 has_debug_override=has_debug_override,
@@ -215,24 +211,26 @@ class DeliveryRecorder:
 
 @contextlib.contextmanager
 def open_delivery_recorder(
-    *, delivery_id: str, relay_id: RelayId,
+    *, owner_id: OwnerId, relay_id: RelayId, delivery_id: str,
 ) -> Iterator[DeliveryRecorder]:
     """Open the deliveries db for one dispatch, in the calling thread.
 
-    Never raises on a deliveries db that cannot be opened — see
-    ``DeliveryRecorder``.
+    *owner_id* is the owner of the relay that dispatches. Never raises on
+    a deliveries db that cannot be opened — see ``DeliveryRecorder``.
     """
     conn: sqlite3.Connection | None
     try:
         conn = init_db()
-    except (sqlite3.Error, OSError):
+    except (sqlite3.Error, OSError, SchemaVersionError):
         log.exception(
             "Delivery %s: cannot open the deliveries db — this delivery "
             "will not be recorded", delivery_id,
         )
         conn = None
     try:
-        yield DeliveryRecorder(conn, delivery_id=delivery_id, relay_id=relay_id)
+        yield DeliveryRecorder(
+            conn, owner_id=owner_id, relay_id=relay_id, delivery_id=delivery_id,
+        )
     finally:
         if conn is not None:
             conn.close()
