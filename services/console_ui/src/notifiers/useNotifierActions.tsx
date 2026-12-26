@@ -54,7 +54,7 @@ export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: O
     setInlineError(null);
     setModalError(null);
     update.mutate(
-      { id: notifier.id, patch: { enabled } },
+      { id: notifier.id, patch: { type: notifier.type, enabled } },
       {
         onSuccess: () => {
           close();

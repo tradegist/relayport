@@ -167,6 +167,7 @@ describe("turning a notifier on and off", () => {
 
     await waitFor(() => {
       expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({
+        type: "webhook",
         enabled: false,
       });
     });
@@ -185,7 +186,10 @@ describe("turning a notifier on and off", () => {
     await user.click(within(row).getByText("On"));
 
     await waitFor(() => {
-      expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({ enabled: false });
+      expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({
+        type: "webhook",
+        enabled: false,
+      });
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
@@ -206,6 +210,7 @@ describe("turning a notifier on and off", () => {
 
     await waitFor(() => {
       expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+        type: "webhook",
         enabled: false,
       });
     });
@@ -284,6 +289,7 @@ describe("deleting a notifier", () => {
 
     await waitFor(() => {
       expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+        type: "webhook",
         enabled: false,
       });
     });
@@ -418,6 +424,7 @@ describe("editing a notifier", () => {
 
     expect(await screen.findByRole("link", { name: "Renamed hook" })).toBeInTheDocument();
     expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+      type: "webhook",
       name: "Renamed hook",
     });
   });
@@ -433,6 +440,7 @@ describe("editing a notifier", () => {
 
     await waitFor(() => {
       expect(api.callsTo("PATCH /notifiers/n1")[0]?.body).toEqual({
+        type: "webhook",
         secrets: { secret: "rotated-secret" },
       });
     });
@@ -500,7 +508,7 @@ describe("editing a notifier", () => {
     });
     expect(await screen.findByRole("switch", { name: "Prod hook enabled" })).not.toBeChecked();
     expect(api.callsTo("PATCH /notifiers/n1").map((call) => call.body)).toEqual([
-      { enabled: false },
+      { type: "webhook", enabled: false },
     ]);
     expect(api.callsTo("DELETE /notifiers/n1")).toHaveLength(0);
   });
@@ -532,6 +540,7 @@ describe("test delivery", () => {
     expect(await within(drawer).findByText("Test failed")).toBeInTheDocument();
     expect(within(drawer).getByText("HTTP 403 Forbidden (87 ms)")).toBeInTheDocument();
     expect(api.callsTo("POST /notifiers/n1/test")[0]?.body).toEqual({
+      type: "webhook",
       settings: { url: "https://other.example.com/hook", headerName: null },
     });
     // Testing saves nothing.

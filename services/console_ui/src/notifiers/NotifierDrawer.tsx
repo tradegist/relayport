@@ -6,8 +6,8 @@ import { useNavigate, useParams } from "react-router";
 import { errorMessage } from "../api/client";
 import { useNotifiers } from "../api/queries/notifiers";
 import { useRelays } from "../api/queries/relays";
-import { NotifierForm } from "./NotifierForm";
 import { useNotifierActions } from "./useNotifierActions";
+import { WebhookForm } from "./webhook/WebhookForm";
 
 /**
  * Add or edit a notifier. Rendered by the `/notifiers/new` and
@@ -70,7 +70,9 @@ export function NotifierDrawer() {
   } else {
     if (notifier !== null) title = notifier.name;
     body = (
-      <NotifierForm
+      // The only type there is. With a second one, this line fails the typecheck
+      // until the form is picked by `notifier.type`.
+      <WebhookForm
         // A different notifier is a different form: never carry values over.
         key={notifier?.id ?? "new"}
         notifier={notifier}

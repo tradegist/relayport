@@ -14,7 +14,6 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import aiohttp
-import httpx
 
 from relay_core import BrokerRelay, ListenerConfig, OnMessageResult
 from relay_core.context import _reset, get_relay, init_relays
@@ -48,6 +47,7 @@ from relay_core.listener_engine import (
     get_retry_delays_s,
 )
 from relay_core.notifier import NotificationError, is_transient_failure
+from relay_core.notifier.test_support import not_reached, rejected_with
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import BuySell, Fill, to_epoch
@@ -629,13 +629,6 @@ def _console_notifier(notifier_id: str, error: Exception | None = None) -> Magic
     return notifier
 
 
-def _http_503() -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", "https://example.com/hook")
-    return httpx.HTTPStatusError(
-        "HTTP 503", request=request, response=httpx.Response(503, request=request),
-    )
-
-
 @patch("relay_core.notifier.send_alert")
 @patch("relay_core.notifier.log_payload")
 class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
@@ -668,7 +661,7 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
     def test_partial_failure_marks_the_fill_and_queues_the_retry(
         self, _audit: MagicMock, _alert: MagicMock,
     ) -> None:
-        self.relay.notifiers = [_console_notifier("a"), _console_notifier("b", _http_503())]
+        self.relay.notifiers = [_console_notifier("a"), _console_notifier("b", rejected_with(503))]
         _send_and_mark(_IBKR, [_make_fill(exec_id="P1")], self._db_path)
 
         self.assertTrue(self._is_marked("P1"))
@@ -678,7 +671,7 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
         self, _audit: MagicMock, _alert: MagicMock,
     ) -> None:
         self.relay.notifiers = [
-            _console_notifier("a", _http_503()), _console_notifier("b", _http_503()),
+            _console_notifier("a", rejected_with(503)), _console_notifier("b", rejected_with(503)),
         ]
         with self.assertRaises(NotificationError):
             _send_and_mark(_IBKR, [_make_fill(exec_id="F1")], self._db_path)
@@ -689,7 +682,7 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
     def test_retry_that_cannot_be_queued_leaves_the_fill_unmarked(
         self, _audit: MagicMock, _alert: MagicMock,
     ) -> None:
-        self.relay.notifiers = [_console_notifier("a"), _console_notifier("b", _http_503())]
+        self.relay.notifiers = [_console_notifier("a"), _console_notifier("b", rejected_with(503))]
         with patch(
             "relay_core.deliveries.recorder.DeliveryRecorder.queue_retry",
             side_effect=RetryNotQueuedError("cannot queue"),
@@ -1936,17 +1929,9 @@ _FRESH = "2026-10-02T14:00:00"
 _STALE = "2026-05-21T08:27:00"
 
 
-def _http_error(status: int) -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", "https://hooks.example.com/x")
-    return httpx.HTTPStatusError(
-        f"HTTP {status}", request=request,
-        response=httpx.Response(status, request=request),
-    )
-
-
 def _notification_error(*statuses: int) -> NotificationError:
     return NotificationError(
-        [(f"Notifier{i}", _http_error(s)) for i, s in enumerate(statuses)],
+        [(f"Notifier{i}", rejected_with(s)) for i, s in enumerate(statuses)],
     )
 
 
@@ -2243,7 +2228,7 @@ class TestIsTransientFailure(unittest.TestCase):
         self.assertTrue(is_transient_failure(_notification_error(503)))
         self.assertTrue(is_transient_failure(_notification_error(400, 502)))
         self.assertTrue(is_transient_failure(
-            NotificationError([("N", httpx.ReadTimeout("timed out"))]),
+            NotificationError([("N", not_reached("ReadTimeout"))]),
         ))
         self.assertTrue(is_transient_failure(RuntimeError("database is locked")))
 

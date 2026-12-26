@@ -24,16 +24,17 @@ from relay_core.owner_id import OwnerId
 from relay_core.relay_id import env_relay_id
 from shared import RelayName
 
+from .debug_inbox import debug_webhook_url
 from .records import (
     NotifierRecord,
-    WebhookRecord,
     load_records,
     new_notifier_id,
     now_iso,
     row_from_record,
 )
-from .webhook import WebhookConfig, WebhookNotifier, debug_webhook_url
-from .webhook_settings import WebhookSecrets, WebhookSettings, without_orphan_header_value
+from .webhook.notifier import WebhookConfig, WebhookNotifier
+from .webhook.record import WebhookRecord
+from .webhook.settings import WebhookSecrets, WebhookSettings, without_orphan_header_value
 
 log = logging.getLogger("notifier.env_import")
 

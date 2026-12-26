@@ -69,7 +69,7 @@ services/                  # Business-logic services
     previous_key_check.py  # Entry point: is the previous encryption key still needed?
     encryption/            # Encryption of stored secrets (web console only): key file, derived keys, value format
     dedup/                 # SQLite dedup library
-    notifier/              # Pluggable notification backends (BaseNotifier, webhook.py)
+    notifier/              # Pluggable notification backends (BaseNotifier, one package per type: webhook/)
     console/                 # Web console backend (opt-in): the HTTP side — sign-in, sessions, /console/api
     console_db/              # Console db (web console only): every SQL statement on console.sqlite, one module per table
     deliveries/              # Deliveries db (web console only): per-notifier records, retry worker
@@ -160,7 +160,7 @@ Each adapter is a small package that wires broker-specific logic into the generi
 
 Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and phases: [console-plan.md](console-plan.md).
 
-- **Code layout** — three packages in `services/relay_core/`, split by who needs the code. `console/` is the HTTP side only, the backend of the UI: one package per feature (`auth/`, `notifiers/`) with its routes and logic, plus shared modules (`api.py`, `app.py`, `models.py`). `console_db/` holds every SQL statement on the console db file, one module per table. What the engines use with no request involved sits with them: for notifiers, `notifier/records.py`, `relay_scope.py` and `env_import.py`. Nothing in `console_db/` or `notifier/` imports from `console/`.
+- **Code layout** — three packages in `services/relay_core/`, split by who needs the code. `console/` is the HTTP side only, the backend of the UI: one package per feature (`auth/`, `notifiers/`) with its routes and logic, plus shared modules (`api.py`, `app.py`, `models.py`). `console_db/` holds every SQL statement on the console db file, one module per table. What the engines use with no request involved sits with them: for notifiers, `notifier/records.py`, one package per type (`notifier/webhook/`), `relay_scope.py` and `env_import.py`. Nothing in `console_db/` or `notifier/` imports from `console/`.
 - **Console db** — SQLite at `/data/config/console.sqlite` on the `relay-config` volume. Holds the notifiers, the users with their sign-in sessions, and markers (the one-time env import ran, which encryption key is in use).
 - **Deliveries db** — `services/relay_core/deliveries/`, SQLite at `/data/config/deliveries.sqlite` on the same volume. One row per owner, relay, payload (`deliveryId`) and notifier: `delivered`, `retrying`, `failed` or `skipped`. `notify()` writes it while it dispatches (only from the two call sites that mark fills afterwards). When one notifier fails with a retryable error while another succeeds, its row is committed as `retrying` with the payload before the fills are marked, and a background worker (`deliveries/retries.py`, started by `main.py`) re-sends it on `DELIVERY_RETRY_DELAYS_S`. When every notifier fails, nothing is queued: the fills stay unmarked and the engines retry as they do without the console. Exists only with the console on, because its rows are keyed on the console db's notifier ids.
 - **Source of truth** — with the flag on, the registry loads notifiers from the console db. The first boot imports the env-defined notifiers once; after that the console db wins and notifier env vars are ignored.
@@ -190,7 +190,7 @@ Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and ph
 | `services/shared/models.py` | CommonFill primitives | `Fill`, `Trade`, `OptionContract`, `BuySell`, `AssetClass`, `OrderType`, `Source`, `RelayName` |
 | `services/relay_core/notifier/models.py` | Notifier payload (outbound) | `WebhookPayloadTrades`, `WebhookPayload` |
 | `services/relay_core/relay_models.py` | Relay API (outbound) | Re-exports notifier payload + `RunPollResponse`, `HealthResponse` |
-| `services/relay_core/console/models.py` | Web console API (UI contract) | `NotifierView`, `NotifierCreate`, `NotifierPatch`, session and error models — TypeScript only. `WebhookSettings` and `WebhookSecrets` are defined in `notifier/webhook_settings.py` |
+| `services/relay_core/console/models.py` | Web console API (UI contract) | `NotifierView`, `NotifierCreate`, `NotifierPatch`, session and error models — TypeScript only. `WebhookSettings` and `WebhookSecrets` are defined in `notifier/webhook/settings.py` |
 
 `shared/models.py` (key `"shared"`) and `relay_core/relay_models.py` (key `"relay_core.relay_models"`) are both listed in `schema_gen.py:SCHEMA_MODELS` so they regenerate via `make types`.
 

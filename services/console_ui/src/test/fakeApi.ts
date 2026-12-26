@@ -185,6 +185,12 @@ export class FakeApi {
     const existing = this.notifiers.find((notifier) => notifier.id === id);
     if (match === null || existing === undefined) return json(404, { error: "Notifier not found" });
 
+    // As the real API: a patch, also one applied for a test only, names the
+    // type of the stored notifier.
+    const isPatch = method === "PATCH" || (match[2] !== undefined && body !== undefined);
+    if (isPatch && (body as Partial<NotifierPatch>).type !== existing.type) {
+      return json(400, { error: "Invalid request", fields: { type: "Field required" } });
+    }
     if (match[2] !== undefined) return json(200, this.testResult);
     if (method === "GET") return json(200, existing);
     if (method === "DELETE") {

@@ -21,7 +21,7 @@ from .. import BrokerRelay
 from ..console.app import setup_console
 from ..console.auth.middleware import console_auth_middleware
 from ..console.settings import is_web_console_enabled
-from ..notifier.webhook import debug_webhook_url
+from ..notifier.debug_inbox import debug_webhook_url
 from ..poller_engine import FetchError, poll_once
 from ..relay_id import RelayId
 from ..relay_models import HealthResponse, RunPollResponse

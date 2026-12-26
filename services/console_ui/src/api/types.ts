@@ -6,6 +6,10 @@ import type { BrokerRelay, ConsoleApi } from "@relayport/types";
 export type Notifier = ConsoleApi.NotifierView;
 export type NotifierCreate = ConsoleApi.NotifierCreate;
 export type NotifierPatch = ConsoleApi.NotifierPatch;
+/** The parts of the contract that only one type of notifier has. */
+export type WebhookNotifier = ConsoleApi.WebhookNotifierView;
+export type WebhookNotifierCreate = ConsoleApi.WebhookNotifierCreate;
+export type WebhookNotifierPatch = ConsoleApi.WebhookNotifierPatch;
 export type NotifierListResponse = ConsoleApi.NotifierListResponse;
 export type NotifierDeliverySummary = ConsoleApi.NotifierDeliverySummary;
 export type NotifierTestResult = ConsoleApi.NotifierTestResult;

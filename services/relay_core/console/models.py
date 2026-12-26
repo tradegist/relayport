@@ -8,7 +8,7 @@ Secrets are write-only: request models accept them, response models only
 ever carry a ``SecretStatus``. No response model may hold a secret value.
 """
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
@@ -20,7 +20,7 @@ from pydantic import (
 )
 from pydantic.config import JsonDict
 
-from relay_core.notifier.webhook_settings import (
+from relay_core.notifier.webhook.settings import (
     SigningSecret,
     WebhookSecrets,
     WebhookSettings,
@@ -95,6 +95,62 @@ class SecretStatus(BaseModel):
     hint: str | None
 
 
+# ── What every notifier type shares ──────────────────────────────────
+#
+# Each type subclasses these with its own ``type``, ``settings`` and
+# ``secrets``. They are not exported: a generated type lists every field.
+
+
+class _NotifierCreateBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: NotifierType
+    name: _Name
+    enabled: bool
+    # None = every relay, including relays added later.
+    relays: list[RelayId] | None
+
+    _check_relays = field_validator("relays")(_validate_relays)
+
+
+class _NotifierPatchBase(BaseModel):
+    """Only ``relays`` accepts null, here and in a subclass.
+
+    The other optional fields reject it (see ``_no_null_for_required``), so
+    their exported types must not offer it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Required: it says which fields the patch may hold. It must be the type
+    # of the stored notifier, which never changes.
+    type: NotifierType
+    name: _Name | None = Field(default=None, json_schema_extra=_non_null_json_schema)
+    enabled: bool | None = Field(default=None, json_schema_extra=_non_null_json_schema)
+    relays: list[RelayId] | None = None
+
+    _check_relays = field_validator("relays")(_validate_relays)
+
+    @model_validator(mode="after")
+    def _no_null_for_required(self) -> Self:
+        for field in type(self).model_fields:
+            if field == "relays":
+                continue
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null — omit it to keep the stored value")
+        return self
+
+
+class _NotifierViewBase(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    type: NotifierType
+    name: str
+    enabled: bool
+    relays: list[RelayId] | None
+
+
 # ── Webhook notifier ─────────────────────────────────────────────────
 
 
@@ -128,34 +184,21 @@ class WebhookSecretsView(BaseModel):
     headerValue: SecretStatus
 
 
-class WebhookNotifierCreate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
+class WebhookNotifierCreate(_NotifierCreateBase):
     type: Literal["webhook"]
-    name: _Name
-    enabled: bool
-    # None = every relay, including relays added later.
-    relays: list[RelayId] | None
     settings: WebhookSettings
     secrets: WebhookSecrets
 
-    _check_relays = field_validator("relays")(_validate_relays)
 
-
-class WebhookNotifierPatch(BaseModel):
+class WebhookNotifierPatch(_NotifierPatchBase):
     """Partial update. Omitted fields keep their stored value.
 
-    ``relays`` distinguishes omitted (keep) from explicit ``null`` (every
-    relay). ``settings`` replaces the whole settings object when present.
+    ``type`` is required and must be the stored one. ``relays``
+    distinguishes omitted (keep) from explicit ``null`` (every relay).
+    ``settings`` replaces the whole settings object when present.
     """
 
-    model_config = ConfigDict(extra="forbid")
-
-    # Only relays accepts null. The other fields reject it (see
-    # _no_null_for_required), so their exported types must not offer it.
-    name: _Name | None = Field(default=None, json_schema_extra=_non_null_json_schema)
-    enabled: bool | None = Field(default=None, json_schema_extra=_non_null_json_schema)
-    relays: list[RelayId] | None = None
+    type: Literal["webhook"]
     settings: WebhookSettings | None = Field(
         default=None, json_schema_extra=_non_null_json_schema,
     )
@@ -163,34 +206,21 @@ class WebhookNotifierPatch(BaseModel):
         default=None, json_schema_extra=_non_null_json_schema,
     )
 
-    _check_relays = field_validator("relays")(_validate_relays)
 
-    @model_validator(mode="after")
-    def _no_null_for_required(self) -> "WebhookNotifierPatch":
-        for field in ("name", "enabled", "settings", "secrets"):
-            if field in self.model_fields_set and getattr(self, field) is None:
-                raise ValueError(f"{field} cannot be null — omit it to keep the stored value")
-        return self
-
-
-class WebhookNotifierView(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    id: str
+class WebhookNotifierView(_NotifierViewBase):
     type: Literal["webhook"]
-    name: str
-    enabled: bool
-    relays: list[RelayId] | None
     settings: WebhookSettings
     secrets: WebhookSecretsView
     createdAt: str
     updatedAt: str
 
 
-# Discriminated-union aliases — grow as notifier backends are added.
-NotifierCreate = WebhookNotifierCreate
-NotifierPatch = WebhookNotifierPatch
-NotifierView = WebhookNotifierView
+# Unions told apart by ``type`` — they grow as notifier backends are added.
+# Parse one with ``notifiers.parsing``, which keeps the field paths of its
+# errors free of the union's own.
+NotifierCreate = Annotated[WebhookNotifierCreate, Field(discriminator="type")]
+NotifierPatch = Annotated[WebhookNotifierPatch, Field(discriminator="type")]
+NotifierView = Annotated[WebhookNotifierView, Field(discriminator="type")]
 
 
 # ── Notifier endpoints ───────────────────────────────────────────────

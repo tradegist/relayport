@@ -28,12 +28,12 @@ from relay_core.alerter import send_alert
 from relay_core.console_db.connection import connect as connect_console_db
 from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.encryption.stored_value import DamagedValueError
-from relay_core.notifier import is_retryable_error, short_failure_reason
+from relay_core.notifier import can_retry_later, short_failure_reason
 from relay_core.notifier.base import BaseNotifier
+from relay_core.notifier.debug_inbox import debug_webhook_url
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.records import NotifierRecord, build_notifier, record_from_row
 from relay_core.notifier.relay_scope import applies_to_relay
-from relay_core.notifier.webhook import debug_webhook_url
 
 from .all_owners import (
     DueRetry,
@@ -233,7 +233,7 @@ def _retry_delivery(
     except Exception as exc:
         # Reason only: an HTTP error's message embeds the destination URL.
         reason = short_failure_reason(exc)
-        if is_retryable_error(exc) and retries_made < len(delays_s):
+        if can_retry_later(exc) and retries_made < len(delays_s):
             delay_s = delays_s[retries_made]
             log.warning(
                 "Delivery %s: retry %d/%d to notifier %s failed (%s) — next "

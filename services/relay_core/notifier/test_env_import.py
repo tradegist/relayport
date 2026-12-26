@@ -12,7 +12,7 @@ from unittest.mock import patch
 from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
 from relay_core.notifier.env_import import load_records_at_startup, records_from_env
-from relay_core.notifier.webhook import WebhookNotifier
+from relay_core.notifier.webhook.notifier import WebhookNotifier
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 

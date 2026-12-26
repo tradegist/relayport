@@ -70,6 +70,14 @@ export function destinationHost(url: string): string {
   return hostAndPort === "" ? UNREADABLE_HOST : hostAndPort.toLowerCase();
 }
 
+/**
+ * Where a notifier sends, as the list shows it. Every type so far has a URL: a
+ * type without one fails the typecheck here until it gets its own text.
+ */
+export function destinationLabel(notifier: Notifier): string {
+  return destinationHost(notifier.settings.url);
+}
+
 const TYPE_LABELS: Record<Notifier["type"], string> = {
   webhook: "Webhook",
 };

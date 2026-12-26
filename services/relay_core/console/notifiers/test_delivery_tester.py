@@ -12,8 +12,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 
 from relay_core.console.notifiers.delivery_tester import send_test
-from relay_core.notifier.records import WebhookRecord
-from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.notifier.webhook.record import WebhookRecord
+from relay_core.notifier.webhook.settings import WebhookSecrets, WebhookSettings
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
@@ -49,7 +49,7 @@ def _env(values: dict[str, str]) -> Iterator[None]:
 
 
 class TestSendTest(unittest.TestCase):
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     def test_success(self, mock_post: MagicMock) -> None:
         mock_post.return_value = MagicMock(status_code=200)
         with _env({}):
@@ -58,7 +58,7 @@ class TestSendTest(unittest.TestCase):
         self.assertEqual(result.detail, "Delivered")
         self.assertGreaterEqual(result.durationMs, 0)
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     def test_payload_is_marked_and_carries_no_trades(self, mock_post: MagicMock) -> None:
         """A receiver that books trades must have nothing to book."""
         mock_post.return_value = MagicMock(status_code=200)
@@ -74,7 +74,7 @@ class TestSendTest(unittest.TestCase):
         self.assertIn("test delivery", body["errors"][0])
         self.assertIn("X-Signature-256", mock_post.call_args.kwargs["headers"])
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     def test_http_rejection_reports_status_and_safe_context(self, mock_post: MagicMock) -> None:
         request = httpx.Request("POST", _URL)
         response = httpx.Response(401, json={"error": "bad signature"}, request=request)
@@ -88,7 +88,7 @@ class TestSendTest(unittest.TestCase):
         self.assertNotIn(_URL, result.detail)
         self.assertNotIn(_LONG_SECRET, result.detail)
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     def test_transport_error_reports_type_without_the_url(self, mock_post: MagicMock) -> None:
         mock_post.side_effect = httpx.ConnectError(f"cannot connect to {_URL}?token=SECRET")
         with _env({}):
@@ -98,7 +98,7 @@ class TestSendTest(unittest.TestCase):
         self.assertNotIn("SECRET", result.detail)
         self.assertNotIn("example.com", result.detail)
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     def test_unexpected_error_is_reported_generically(self, mock_post: MagicMock) -> None:
         mock_post.side_effect = RuntimeError("internal detail /app/secret/path")
         with _env({}), self.assertLogs("console.notifiers.delivery_tester", level="ERROR"):
@@ -107,7 +107,7 @@ class TestSendTest(unittest.TestCase):
         self.assertNotIn("internal detail", result.detail)
 
     @patch("relay_core.notifier.send_alert")
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     def test_a_failed_test_sends_no_alert_email(
         self, mock_post: MagicMock, mock_alert: MagicMock,
     ) -> None:

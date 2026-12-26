@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import Any, get_args
 from unittest.mock import MagicMock, patch
 
-import httpx
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
@@ -16,6 +15,7 @@ from relay_core.context import _reset, init_relays
 from relay_core.dedup import get_processed_ids, init_db
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.test_support import rejected_with
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.routes import create_app
@@ -43,13 +43,6 @@ def _notifier(
     notifier.display_name = f"Notifier {notifier_id}"
     notifier.send.side_effect = error
     return notifier
-
-
-def _http_503() -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", "https://example.com/hook")
-    return httpx.HTTPStatusError(
-        "HTTP 503", request=request, response=httpx.Response(503, request=request),
-    )
 
 
 class _FakeFillTestCase(AioHTTPTestCase):
@@ -156,7 +149,7 @@ class TestFakeFill(_FakeFillTestCase):
         notifier.send.assert_called_once()
 
     async def test_every_notifier_failing_leaves_the_fill_unmarked(self) -> None:
-        notifier = _notifier("a", _http_503())
+        notifier = _notifier("a", rejected_with(503))
         self.relay.notifiers = [notifier]
         body = {"side": "buy", "execId": "FAKE-2", "orderId": "ORD-2"}
 
@@ -178,7 +171,7 @@ class TestFakeFill(_FakeFillTestCase):
         self.relay.owner_id = _OWNER
         self.relay.records_deliveries = True
         self.relay.notifiers = [
-            _notifier("a", owner_id=_OWNER), _notifier("b", _http_503(), owner_id=_OWNER),
+            _notifier("a", owner_id=_OWNER), _notifier("b", rejected_with(503), owner_id=_OWNER),
         ]
 
         status, data = await self._post({"side": "sell"})

@@ -5,7 +5,6 @@ from collections.abc import Generator
 from typing import Any
 from unittest.mock import MagicMock, patch
 
-import httpx
 import pytest
 
 from relay_core.context import get_relay
@@ -20,6 +19,7 @@ from relay_core.deliveries.recorder import PausedNotifier, RetryNotQueuedError
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.inflight import INFLIGHT_ORDERS
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.test_support import rejected_with
 from relay_core.owner_id import OwnerId
 from relay_core.poller_engine import (
     FetchError,
@@ -1117,13 +1117,6 @@ def _console_notifier(notifier_id: str, error: Exception | None = None) -> Magic
     return notifier
 
 
-def _http_503() -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", "https://example.com/hook")
-    return httpx.HTTPStatusError(
-        "HTTP 503", request=request, response=httpx.Response(503, request=request),
-    )
-
-
 class TestDeliveryRecording:
     @pytest.fixture(autouse=True)
     def _deliveries_db(self, tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
@@ -1184,7 +1177,7 @@ class TestDeliveryRecording:
         self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
         fill = _make_fill(execId="P1")
-        self._set_relay([_console_notifier("a"), _console_notifier("b", _http_503())], fill)
+        self._set_relay([_console_notifier("a"), _console_notifier("b", rejected_with(503))], fill)
 
         poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
 
@@ -1195,7 +1188,7 @@ class TestDeliveryRecording:
     def test_next_cycle_does_not_resend_a_queued_delivery(
         self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
-        a, b = _console_notifier("a"), _console_notifier("b", _http_503())
+        a, b = _console_notifier("a"), _console_notifier("b", rejected_with(503))
         self._set_relay([a, b], _make_fill(execId="P1"))
         poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
@@ -1206,7 +1199,7 @@ class TestDeliveryRecording:
         self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
         self._set_relay(
-            [_console_notifier("a"), _console_notifier("b", _http_503())], _make_fill(execId="Q1"),
+            [_console_notifier("a"), _console_notifier("b", rejected_with(503))], _make_fill(execId="Q1"),
         )
         with patch(
             "relay_core.deliveries.recorder.DeliveryRecorder.queue_retry",
@@ -1220,7 +1213,7 @@ class TestDeliveryRecording:
     def test_resend_after_unqueued_retry_skips_the_notifier_that_has_it(
         self, dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
     ) -> None:
-        a, b = _console_notifier("a"), _console_notifier("b", _http_503())
+        a, b = _console_notifier("a"), _console_notifier("b", rejected_with(503))
         self._set_relay([a, b], _make_fill(execId="Q1"))
         with patch(
             "relay_core.deliveries.recorder.DeliveryRecorder.queue_retry",

@@ -19,7 +19,7 @@ import type { Notifier, NotifierListResponse, RelaySummary } from "../api/types"
 import { useNow } from "../components/status/Freshness";
 import { DeliveryStatusCell } from "./DeliveryStatusCell";
 import { findDeliveryStatus } from "./deliveryStatus";
-import { destinationHost, scopeLabel, typeLabel } from "./format";
+import { destinationLabel, scopeLabel, typeLabel } from "./format";
 
 /** Below this width the list is stacked cards instead of a table. */
 const COMPACT_BELOW_PX = 760;
@@ -156,7 +156,7 @@ function NotifierTable({ notifiers, now, ...rowProps }: ListLayoutProps) {
             <Table.Td>{typeLabel(notifier.type)}</Table.Td>
             <Table.Td>
               <Text size="sm" style={{ wordBreak: "break-all" }}>
-                {destinationHost(notifier.settings.url)}
+                {destinationLabel(notifier)}
               </Text>
             </Table.Td>
             <Table.Td>{scopeLabel(notifier.relays, rowProps.relays)}</Table.Td>
@@ -191,7 +191,7 @@ function NotifierCards({ notifiers, now, ...rowProps }: ListLayoutProps) {
               <div>
                 <NameLink notifier={notifier} />
                 <Text size="sm" c="dimmed" style={{ wordBreak: "break-all" }}>
-                  {destinationHost(notifier.settings.url)}
+                  {destinationLabel(notifier)}
                 </Text>
               </div>
               <RowMenu notifier={notifier} {...rowProps} />
