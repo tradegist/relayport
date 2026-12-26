@@ -6,15 +6,14 @@ import os
 import unittest
 from collections.abc import Iterator
 from typing import Any, cast
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
+from relay_core.console.api import ApiError
 from relay_core.console.models import WebhookNotifierCreate, WebhookNotifierPatch
 from relay_core.console.notifiers.conversion import apply_patch, record_from_create, to_view
-from relay_core.notifier.records import (
-    WebhookRecord,
-)
-from relay_core.notifier.webhook import WebhookNotifier
-from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.notifier.webhook.notifier import WebhookNotifier
+from relay_core.notifier.webhook.record import WebhookRecord
+from relay_core.notifier.webhook.settings import WebhookSecrets, WebhookSettings
 from relay_core.owner_id import OwnerId
 
 _NOW = "2026-01-01T00:00:00Z"
@@ -83,7 +82,7 @@ class TestRecordFromCreate(unittest.TestCase):
 
 class TestApplyPatch(unittest.TestCase):
     def _patch(self, body: dict[str, object]) -> WebhookNotifierPatch:
-        return WebhookNotifierPatch.model_validate(body)
+        return WebhookNotifierPatch.model_validate({"type": "webhook", **body})
 
     def test_empty_patch_changes_only_updated_at(self) -> None:
         record = _record(relays=["ibkr"])
@@ -153,6 +152,17 @@ class TestApplyPatch(unittest.TestCase):
         patched = apply_patch(_record(), self._patch({"name": "x"}), now="2030-01-01T00:00:00Z")
         self.assertEqual(patched.id, "n1")
         self.assertEqual(patched.created_at, _NOW)
+
+
+    def test_patch_of_another_type_is_refused(self) -> None:
+        """Each type has its own fields: nothing of the patch may be applied."""
+        patch_of_another_type = cast(WebhookNotifierPatch, MagicMock(type="another"))
+        with self.assertRaises(ApiError) as raised:
+            apply_patch(_record(), patch_of_another_type, now=_NOW)
+        self.assertEqual(raised.exception.status, 400)
+        self.assertEqual(
+            raised.exception.fields, {"type": "The type of a notifier cannot change"},
+        )
 
 
 class TestToView(unittest.TestCase):

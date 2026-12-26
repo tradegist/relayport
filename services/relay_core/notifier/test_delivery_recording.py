@@ -8,15 +8,24 @@ from pathlib import Path
 from typing import Any, Self
 from unittest.mock import patch
 
-import httpx
 from pydantic import BaseModel
 
 from relay_core.deliveries.recorder import PausedNotifier, RetryNotQueuedError
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries, connect
 from relay_core.encryption.stored_value import StoredValueError
-from relay_core.notifier import NotificationError, NotifierOwnerMismatchError, notify
+from relay_core.notifier import (
+    NotificationError,
+    NotifierOwnerMismatchError,
+    is_transient_failure,
+    notify,
+)
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.test_support import (
+    failure_with_retry_answers,
+    not_reached,
+    rejected_with,
+)
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import BuySell, Trade
@@ -25,13 +34,6 @@ _IBKR = RelayId("ibkr")
 
 _OWNER = OwnerId("a" * 32)
 _OTHER_OWNER = OwnerId("b" * 32)
-
-
-def _http_error(status: int) -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", "https://example.com/hook")
-    return httpx.HTTPStatusError(
-        f"HTTP {status}", request=request, response=httpx.Response(status, request=request),
-    )
 
 
 class _FakeNotifier(BaseNotifier):
@@ -221,14 +223,14 @@ class TestRecordedOutcomes(_RecordingTestCase):
         self.assertIsNone(rows["a"]["payload"])
 
     def test_in_call_retries_count_as_attempts(self) -> None:
-        a = _FakeNotifier("a", errors=[_http_error(503), _http_error(503)])
+        a = _FakeNotifier("a", errors=[rejected_with(503), rejected_with(503)])
         self._notify([a], _payload(), retries=2)
         row = self._rows()["a"]
         self.assertEqual((row["state"], row["attempts"]), ("delivered", 3))
 
     def test_every_notifier_fails_raises_and_queues_nothing(self) -> None:
-        a = _FakeNotifier("a", errors=[_http_error(503)])
-        b = _FakeNotifier("b", errors=[httpx.ConnectTimeout("timed out")])
+        a = _FakeNotifier("a", errors=[rejected_with(503)])
+        b = _FakeNotifier("b", errors=[not_reached("ConnectTimeout")])
         with self.assertRaises(NotificationError):
             self._notify([a, b], _payload())
 
@@ -244,14 +246,14 @@ class TestRecordedOutcomes(_RecordingTestCase):
         self.assertIsNone(rows["a"]["next_attempt_at"])
 
     def test_single_notifier_failure_behaves_as_without_recording(self) -> None:
-        a = _FakeNotifier("a", errors=[_http_error(503)])
+        a = _FakeNotifier("a", errors=[rejected_with(503)])
         with self.assertRaises(NotificationError):
             self._notify([a], _payload())
         self.assertEqual(self._rows()["a"]["state"], "failed")
 
     def test_partial_failure_queues_the_failed_notifier_and_returns(self) -> None:
         a = _FakeNotifier("a")
-        b = _FakeNotifier("b", errors=[_http_error(503)])
+        b = _FakeNotifier("b", errors=[rejected_with(503)])
         payload = _payload()
         self._notify([a, b], payload)  # returns: the caller marks the fills
 
@@ -270,7 +272,7 @@ class TestRecordedOutcomes(_RecordingTestCase):
         self.mock_alert.assert_called_once()
 
     def test_partial_failure_order_does_not_matter(self) -> None:
-        a = _FakeNotifier("a", errors=[_http_error(500)])
+        a = _FakeNotifier("a", errors=[rejected_with(500)])
         b = _FakeNotifier("b")
         self._notify([a, b], _payload())
         rows = self._rows()
@@ -278,7 +280,7 @@ class TestRecordedOutcomes(_RecordingTestCase):
 
     def test_partial_failure_with_a_rejected_payload_is_not_queued(self) -> None:
         a = _FakeNotifier("a")
-        b = _FakeNotifier("b", errors=[_http_error(400)])
+        b = _FakeNotifier("b", errors=[rejected_with(400)])
         self._notify([a, b], _payload())
         row = self._rows()["b"]
         self.assertEqual((row["state"], row["last_error"]), ("failed", "HTTP 400"))
@@ -288,7 +290,7 @@ class TestRecordedOutcomes(_RecordingTestCase):
 
     def test_retry_queued_for_the_debug_inbox_says_so(self) -> None:
         a = _FakeNotifier("a")
-        b = _FakeNotifier("b", errors=[_http_error(503)])
+        b = _FakeNotifier("b", errors=[rejected_with(503)])
         with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"}):
             self._notify([a, b], _payload())
         row = self._rows()["b"]
@@ -296,7 +298,7 @@ class TestRecordedOutcomes(_RecordingTestCase):
 
     def test_retry_queued_for_the_real_destination_says_so(self) -> None:
         a = _FakeNotifier("a")
-        b = _FakeNotifier("b", errors=[_http_error(503)])
+        b = _FakeNotifier("b", errors=[rejected_with(503)])
         with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": ""}):
             self._notify([a, b], _payload())
         row = self._rows()["b"]
@@ -305,7 +307,7 @@ class TestRecordedOutcomes(_RecordingTestCase):
     def test_stored_error_never_holds_the_exception_message(self) -> None:
         a = _FakeNotifier("a")
         b = _FakeNotifier(
-            "b", errors=[httpx.ConnectError("cannot reach https://example.com/hook?token=abc")],
+            "b", errors=[not_reached()],
         )
         self._notify([a, b], _payload())
         self.assertEqual(self._rows()["b"]["last_error"], "ConnectError")
@@ -316,11 +318,37 @@ class TestRetriesTurnedOff(_RecordingTestCase):
 
     def test_partial_failure_is_recorded_as_failed(self) -> None:
         a = _FakeNotifier("a")
-        b = _FakeNotifier("b", errors=[_http_error(503)])
+        b = _FakeNotifier("b", errors=[rejected_with(503)])
         self._notify([a, b], _payload())
         row = self._rows()["b"]
         self.assertEqual((row["state"], row["is_resent_by_engine"]), ("failed", 0))
         self.assertIsNone(row["payload"])
+
+
+class TestFailureSaysWhetherToRetry(_RecordingTestCase):
+    """Trying again at once and trying again later are two separate answers."""
+
+    def test_each_flag_decides_its_own_retry(self) -> None:
+        for now, later, attempts, state in (
+            (True, False, 3, "failed"),
+            (False, True, 1, "retrying"),
+        ):
+            with self.subTest(now=now, later=later):
+                payload = _payload(_trade(order_id=f"{now}-{later}"))
+                failure = failure_with_retry_answers(can_retry_now=now, can_retry_later=later)
+                failing = _FakeNotifier(f"{now}-{later}", errors=[failure] * 3)
+                self._notify([_FakeNotifier("a"), failing], payload, retries=2)
+                self.assertEqual(len(failing.sent), attempts)
+                row = self._rows()[failing.instance_label]
+                self.assertEqual((row["state"], row["last_error"]), (state, "Over the quota"))
+
+    def test_the_listener_backoff_follows_later(self) -> None:
+        for now, later in ((True, False), (False, True)):
+            with self.subTest(now=now, later=later):
+                failure = failure_with_retry_answers(can_retry_now=now, can_retry_later=later)
+                self.assertIs(
+                    is_transient_failure(NotificationError([("N", failure)])), later,
+                )
 
 
 class TestSameDeliverySentAgain(_RecordingTestCase):
@@ -329,8 +357,8 @@ class TestSameDeliverySentAgain(_RecordingTestCase):
     def test_notifier_that_has_the_delivery_is_not_sent_it_again(self) -> None:
         payload = _payload()
         first_a = _FakeNotifier("a")
-        first_b = _FakeNotifier("b", errors=[_http_error(503)])
-        with patch("relay_core.notifier.is_retryable_error", return_value=False):
+        first_b = _FakeNotifier("b", errors=[rejected_with(503)])
+        with patch("relay_core.notifier.can_retry_later", return_value=False):
             self._notify([first_a, first_b], payload)  # a delivered, b failed
 
         a, b = _FakeNotifier("a"), _FakeNotifier("b")
@@ -344,7 +372,7 @@ class TestSameDeliverySentAgain(_RecordingTestCase):
 
     def test_notifier_with_a_queued_retry_is_left_to_the_retry_worker(self) -> None:
         payload = _payload()
-        self._notify([_FakeNotifier("a"), _FakeNotifier("b", errors=[_http_error(503)])], payload)
+        self._notify([_FakeNotifier("a"), _FakeNotifier("b", errors=[rejected_with(503)])], payload)
 
         a, b = _FakeNotifier("a"), _FakeNotifier("b")
         self._notify([a, b], payload)  # returns normally: nothing left to send
@@ -356,8 +384,8 @@ class TestSameDeliverySentAgain(_RecordingTestCase):
         payload = _payload()
         with self.assertRaises(NotificationError):
             self._notify(
-                [_FakeNotifier("a", errors=[_http_error(503)]),
-                 _FakeNotifier("b", errors=[_http_error(503)])],
+                [_FakeNotifier("a", errors=[rejected_with(503)]),
+                 _FakeNotifier("b", errors=[rejected_with(503)])],
                 payload,
             )
 
@@ -405,7 +433,7 @@ class TestPausedNotifiers(_RecordingTestCase):
         payload = _payload()
         with self.assertRaises(NotificationError):
             self._notify(
-                [_FakeNotifier("a", errors=[_http_error(503)])], payload,
+                [_FakeNotifier("a", errors=[rejected_with(503)])], payload,
                 paused=[PausedNotifier(id="p", name="Sheet")],
             )
         p = _FakeNotifier("p", name="Sheet")
@@ -430,14 +458,14 @@ class TestDeliveriesDbProblems(_RecordingTestCase):
     def test_unavailable_deliveries_db_keeps_the_all_failed_contract(self) -> None:
         self._break_deliveries_db()
         with self.assertRaises(NotificationError):
-            self._notify([_FakeNotifier("a", errors=[_http_error(503)])], _payload())
+            self._notify([_FakeNotifier("a", errors=[rejected_with(503)])], _payload())
 
     def test_unavailable_deliveries_db_refuses_a_partial_delivery(self) -> None:
         """A retry that cannot be stored is owed by nobody: do not mark."""
         self._break_deliveries_db()
         with self.assertRaisesRegex(RetryNotQueuedError, "unavailable"):
             self._notify(
-                [_FakeNotifier("a"), _FakeNotifier("b", errors=[_http_error(503)])], _payload(),
+                [_FakeNotifier("a"), _FakeNotifier("b", errors=[rejected_with(503)])], _payload(),
             )
 
     def test_retry_that_cannot_be_written_raises_and_keeps_the_delivered_row(self) -> None:
@@ -450,7 +478,7 @@ class TestDeliveriesDbProblems(_RecordingTestCase):
         with patch.object(OwnedDeliveries, "record_send_outcome", failing_for_retrying), \
              self.assertRaisesRegex(RetryNotQueuedError, "cannot queue the retry"):
             self._notify(
-                [_FakeNotifier("a"), _FakeNotifier("b", errors=[_http_error(503)])], _payload(),
+                [_FakeNotifier("a"), _FakeNotifier("b", errors=[rejected_with(503)])], _payload(),
             )
         # "a" is recorded, so the engine's re-send will not send it again.
         self.assertEqual({k: r["state"] for k, r in self._rows().items()}, {"a": "delivered"})
@@ -462,7 +490,7 @@ class TestDeliveriesDbProblems(_RecordingTestCase):
             side_effect=StoredValueError("it cannot be encrypted"),
         ), self.assertRaisesRegex(RetryNotQueuedError, "cannot queue the retry"):
             self._notify(
-                [_FakeNotifier("a"), _FakeNotifier("b", errors=[_http_error(503)])], _payload(),
+                [_FakeNotifier("a"), _FakeNotifier("b", errors=[rejected_with(503)])], _payload(),
             )
 
     def test_delivered_row_that_cannot_be_written_does_not_fail_the_delivery(self) -> None:
@@ -483,7 +511,7 @@ class TestDeliveriesDbProblems(_RecordingTestCase):
 class TestRecordingOff(_RecordingTestCase):
     def test_deliveries_db_is_not_touched(self) -> None:
         a = _FakeNotifier("a")
-        b = _FakeNotifier("b", errors=[_http_error(503)])
+        b = _FakeNotifier("b", errors=[rejected_with(503)])
         # Partial success, as with the web console off.
         notify([a, b], _payload(), relay_id=_IBKR, owner_id=_OWNER)
         self.assertFalse(Path(self.db_path).exists())

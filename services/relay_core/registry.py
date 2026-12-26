@@ -14,10 +14,10 @@ from relay_core.console.settings import is_web_console_enabled
 from relay_core.dedup.hashed_book_trade_keys import with_hashed_book_trade_key
 from relay_core.encryption.loaded_key import get_loaded_key
 from relay_core.notifier.base import BaseNotifier
+from relay_core.notifier.debug_inbox import debug_webhook_url
 from relay_core.notifier.env_import import load_records_at_startup
 from relay_core.notifier.records import NotifierRecord
 from relay_core.notifier.relay_scope import notifiers_for_relay, paused_notifiers_for_relay
-from relay_core.notifier.webhook import debug_webhook_url
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import env_relay_id
 from shared import RelayName

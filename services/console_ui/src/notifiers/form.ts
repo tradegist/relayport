@@ -1,56 +1,32 @@
-import type { Notifier, NotifierCreate, NotifierPatch, RelayId } from "../api/types";
-import type { SecretMode } from "../components/form/SecretField";
+import type { Notifier, NotifierPatch, RelayId } from "../api/types";
 
-export interface NotifierFormValues {
+/** What the form of every notifier type holds. Each type adds its own fields. */
+export interface SharedFormValues {
   name: string;
   enabled: boolean;
   scope: "all" | "selected";
   relays: RelayId[];
-  url: string;
-  secretMode: SecretMode;
-  secret: string;
-  headerName: string;
-  headerValueMode: SecretMode;
-  headerValue: string;
 }
 
-export type FormField = keyof NotifierFormValues;
-export type FormErrors = Partial<Record<FormField, string>>;
+export type FormErrors<Values> = Partial<Record<keyof Values, string>>;
 
 export const NAME_MAX_LENGTH = 80;
 
-export function emptyFormValues(): NotifierFormValues {
-  return {
-    name: "",
-    enabled: true,
-    scope: "all",
-    relays: [],
-    url: "",
-    secretMode: "replace",
-    secret: "",
-    headerName: "",
-    headerValueMode: "replace",
-    headerValue: "",
-  };
+export function emptySharedValues(): SharedFormValues {
+  return { name: "", enabled: true, scope: "all", relays: [] };
 }
 
-export function formValuesFromNotifier(notifier: Notifier): NotifierFormValues {
+export function sharedValuesFromNotifier(notifier: Notifier): SharedFormValues {
   return {
     name: notifier.name,
     enabled: notifier.enabled,
     scope: notifier.relays === null ? "all" : "selected",
     relays: notifier.relays ?? [],
-    url: notifier.settings.url,
-    secretMode: notifier.secrets.secret.isSet ? "keep" : "replace",
-    secret: "",
-    headerName: notifier.settings.headerName ?? "",
-    headerValueMode: notifier.secrets.headerValue.isSet ? "keep" : "replace",
-    headerValue: "",
   };
 }
 
 /** The relays these values scope the notifier to, as the API holds them: `null` for all relays. */
-export function relaysOf(values: NotifierFormValues): RelayId[] | null {
+export function relaysOf(values: SharedFormValues): RelayId[] | null {
   return values.scope === "all" ? null : values.relays;
 }
 
@@ -59,18 +35,12 @@ function sameRelays(a: readonly RelayId[] | null, b: readonly RelayId[] | null):
   return a.length === b.length && a.every((relay) => b.includes(relay));
 }
 
-/** Whether a header value will exist after saving these values. */
-function willHaveHeaderValue(values: NotifierFormValues): boolean {
-  if (values.headerValueMode === "keep") return true;
-  return values.headerValueMode === "replace" && values.headerValue.trim() !== "";
-}
-
 /**
  * Client-side checks. They only catch what would otherwise be a wasted round
  * trip: the server validates every request again and is the authority.
  */
-export function validateForm(values: NotifierFormValues): FormErrors {
-  const errors: FormErrors = {};
+export function validateSharedValues(values: SharedFormValues): FormErrors<SharedFormValues> {
+  const errors: FormErrors<SharedFormValues> = {};
 
   const name = values.name.trim();
   if (name === "") errors.name = "Give the notifier a name";
@@ -82,95 +52,38 @@ export function validateForm(values: NotifierFormValues): FormErrors {
     errors.relays = "Select at least one relay, or apply to all relays";
   }
 
-  const url = values.url.trim();
-  if (url === "") errors.url = "Enter the URL to send trades to";
-  else if (!/^https?:\/\//i.test(url)) errors.url = "URL must start with http:// or https://";
-
-  if (values.secretMode !== "keep" && values.secret.trim() === "") {
-    errors.secret = "Enter the signing secret";
-  }
-
-  const headerName = values.headerName.trim();
-  if (headerName !== "" && !willHaveHeaderValue(values)) {
-    errors.headerValue = "Enter a value for the header, or clear the header name";
-  }
-
   return errors;
 }
 
-export function toCreatePayload(values: NotifierFormValues): NotifierCreate {
-  const headerName = values.headerName.trim();
-  const headerValue = values.headerValue.trim();
-  return {
-    type: "webhook",
-    name: values.name.trim(),
-    enabled: values.enabled,
-    relays: relaysOf(values),
-    settings: {
-      url: values.url.trim(),
-      headerName: headerName === "" ? null : headerName,
-    },
-    secrets: {
-      secret: values.secret.trim(),
-      headerValue: headerName === "" || headerValue === "" ? null : headerValue,
-    },
-  };
-}
-
-/**
- * The changes between a stored notifier and the form, as the API's patch.
- *
- * Only changed fields are sent. For a secret: omitted keeps the stored value,
- * a string replaces it, `null` clears it — so an untouched secret field must
- * stay out of the payload entirely.
- */
-export function toPatchPayload(original: Notifier, values: NotifierFormValues): NotifierPatch {
-  const patch: NotifierPatch = {};
+/** The changes to the shared fields, as a part of the API's patch. Only changed fields are in it. */
+export function findSharedChanges(
+  original: Notifier,
+  values: SharedFormValues,
+): Pick<NotifierPatch, "name" | "enabled" | "relays"> {
+  const changes: Pick<NotifierPatch, "name" | "enabled" | "relays"> = {};
 
   const name = values.name.trim();
-  if (name !== original.name) patch.name = name;
-  if (values.enabled !== original.enabled) patch.enabled = values.enabled;
+  if (name !== original.name) changes.name = name;
+  if (values.enabled !== original.enabled) changes.enabled = values.enabled;
 
   const relays = relaysOf(values);
-  if (!sameRelays(relays, original.relays)) patch.relays = relays;
+  if (!sameRelays(relays, original.relays)) changes.relays = relays;
 
-  const url = values.url.trim();
-  const headerName = values.headerName.trim() === "" ? null : values.headerName.trim();
-  if (url !== original.settings.url || headerName !== (original.settings.headerName ?? null)) {
-    // `settings` replaces the stored object as a whole.
-    patch.settings = { url, headerName };
-  }
-
-  const secrets: NonNullable<NotifierPatch["secrets"]> = {};
-  if (values.secretMode === "replace" && values.secret.trim() !== "") {
-    secrets.secret = values.secret.trim();
-  }
-  if (headerName !== null) {
-    if (values.headerValueMode === "replace" && values.headerValue.trim() !== "") {
-      secrets.headerValue = values.headerValue.trim();
-    } else if (values.headerValueMode === "clear") {
-      secrets.headerValue = null;
-    }
-  }
-  // With the header name removed the server drops the stored value itself.
-  if (Object.keys(secrets).length > 0) patch.secrets = secrets;
-
-  return patch;
+  return changes;
 }
 
+/** Whether a patch changes nothing. Every patch names the notifier's type, which is no change. */
 export function isEmptyPatch(patch: NotifierPatch): boolean {
-  return Object.keys(patch).length === 0;
+  return Object.keys(patch).every((field) => field === "type");
 }
 
-// Server field paths (services/relay_core/console/models.py) → form fields.
-const SERVER_FIELDS: Readonly<Record<string, FormField>> = {
+/** Server field paths (services/relay_core/console/models.py) → form fields. */
+export type ServerFields<Values> = Readonly<Record<string, keyof Values>>;
+
+export const SHARED_SERVER_FIELDS: ServerFields<SharedFormValues> = {
   name: "name",
   enabled: "enabled",
   relays: "relays",
-  "settings.url": "url",
-  "settings.headerName": "headerName",
-  "secrets.secret": "secret",
-  "secrets.headerValue": "headerValue",
 };
 
 /**
@@ -179,15 +92,18 @@ const SERVER_FIELDS: Readonly<Record<string, FormField>> = {
  * Returns the errors that belong to a field, and the messages of those that
  * do not match any — which the caller must still show, so none is lost.
  */
-export function mapServerErrors(fields: Readonly<Record<string, string>>): {
-  errors: FormErrors;
+export function mapServerErrors<Values>(
+  fields: Readonly<Record<string, string>>,
+  serverFields: ServerFields<Values>,
+): {
+  errors: FormErrors<Values>;
   unmapped: string[];
 } {
-  const errors: FormErrors = {};
+  const errors: FormErrors<Values> = {};
   const unmapped: string[] = [];
   for (const [path, message] of Object.entries(fields)) {
     // "relays.0" (one bad entry) belongs to the relays field.
-    const field = SERVER_FIELDS[path] ?? SERVER_FIELDS[path.replace(/\.\d+$/, "")];
+    const field = serverFields[path] ?? serverFields[path.replace(/\.\d+$/, "")];
     if (field === undefined) unmapped.push(`${path}: ${message}`);
     else errors[field] ??= message;
   }

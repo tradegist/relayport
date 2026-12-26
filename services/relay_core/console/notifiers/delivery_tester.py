@@ -3,12 +3,11 @@
 import logging
 import time
 
-import httpx
-
+from relay_core.notifier.base import NotifierSendError
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.records import NotifierRecord, build_notifier, now_iso
 from relay_core.relay_id import RelayId
-from shared import RelayName, safe_http_error_context
+from shared import RelayName
 
 from ..models import NotifierTestResult
 
@@ -43,19 +42,13 @@ def send_test(
     ok = False
     try:
         build_notifier(record).send(payload)
-    except httpx.HTTPStatusError as exc:
-        response = exc.response
-        detail = f"HTTP {response.status_code} {response.reason_phrase}".strip()
-        context = safe_http_error_context(response)
-        if context:
-            detail = f"{detail} — {context}"
+    except NotifierSendError as exc:
+        # Never the message: it can hold the destination.
+        detail = exc.test_detail
         log.info(
-            "Test delivery to notifier %s rejected: HTTP %d", record.id, response.status_code,
+            "Test delivery to notifier %s %s: %s",
+            record.id, "rejected" if exc.was_rejected else "failed", exc.reason,
         )
-    except httpx.HTTPError as exc:
-        # Type only: the message of a transport error embeds the full URL.
-        detail = f"Could not reach the destination ({type(exc).__name__})"
-        log.info("Test delivery to notifier %s failed: %s", record.id, type(exc).__name__)
     except Exception:
         log.exception("Test delivery to notifier %s failed unexpectedly", record.id)
         detail = "Unexpected error — see the relay logs"

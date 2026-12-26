@@ -6,7 +6,6 @@ from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
 
-import httpx
 from pydantic import BaseModel
 
 from relay_core.alerter import send_alert
@@ -20,9 +19,10 @@ from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
 from .audit import log_payload
-from .base import BaseNotifier, describe_notifier
+from .base import BaseNotifier, EnvBuildableNotifier, NotifierSendError, describe_notifier
+from .debug_inbox import debug_webhook_url
 from .models import WebhookPayloadTrades
-from .webhook import WebhookNotifier, debug_webhook_url
+from .webhook.notifier import WebhookNotifier
 
 log = logging.getLogger("notifier")
 
@@ -35,7 +35,8 @@ class NotificationError(Exception):
         names = ", ".join(name for name, _ in failures)
         super().__init__(f"All notifiers failed: {names}")
 
-REGISTRY: dict[str, type[BaseNotifier]] = {
+# The backends ``NOTIFIERS`` can name in env files.
+REGISTRY: dict[str, type[EnvBuildableNotifier]] = {
     "webhook": WebhookNotifier,
 }
 
@@ -186,38 +187,46 @@ def load_retry_config(prefix: str = "", suffix: str = "") -> tuple[int, int]:
     return retries, delay_ms
 
 
-def is_retryable_error(exc: Exception) -> bool:
-    """Return True if the exception is worth retrying (5xx, timeout, network)."""
-    if isinstance(exc, httpx.HTTPStatusError):
-        return exc.response.status_code >= 500
-    # Network errors, timeouts, etc. are retryable
-    return isinstance(exc, httpx.HTTPError)
+def can_retry_now(exc: Exception) -> bool:
+    """Return True if another attempt within the same dispatch can help.
+
+    The failure says so itself. An exception that is not a
+    ``NotifierSendError`` is unexpected, and not tried again.
+    """
+    return isinstance(exc, NotifierSendError) and exc.can_retry_now
+
+
+def can_retry_later(exc: Exception) -> bool:
+    """Return True if sending the payload again later can help (see ``can_retry_now``)."""
+    return isinstance(exc, NotifierSendError) and exc.can_retry_later
 
 
 def is_transient_failure(exc: Exception) -> bool:
     """Return True if a failed dispatch is worth retrying later.
 
     A ``NotificationError`` is transient when at least one backend failed
-    with a retryable error (5xx, timeout, network). When every backend
-    answered 4xx the payload itself was rejected, and resending it cannot
-    help — e.g. Pipedream returns 400 once its daily quota is spent.
+    with an error it says is worth retrying later (for a webhook: 5xx,
+    timeout, network). When every backend answered 4xx the payload itself
+    was rejected, and resending it cannot help — e.g. Pipedream returns 400
+    once its daily quota is spent.
 
     Any other exception (SQLite, FX enrichment, …) happened before a
     receiver judged the payload, so it counts as transient.
     """
     if isinstance(exc, NotificationError):
-        return any(is_retryable_error(failure) for _, failure in exc.failures)
+        return any(can_retry_later(failure) for _, failure in exc.failures)
     return True
 
 
 def short_failure_reason(exc: Exception) -> str:
     """Return a brief, subject-line-friendly reason from an exception.
 
-    Safe to store and display: an HTTP status or the exception type, never
-    the exception message (a transport error's message embeds the URL).
+    Safe to store and display: the reason the backend gave (an HTTP status,
+    an error type) or the exception type, never the exception message (a
+    transport error's message embeds the URL).
     """
-    if isinstance(exc, httpx.HTTPStatusError):
-        return f"HTTP {exc.response.status_code}"
+    if isinstance(exc, NotifierSendError):
+        return exc.reason
     return type(exc).__name__
 
 
@@ -300,7 +309,7 @@ def _send_with_retries(
             return None, attempts_made
         except Exception as exc:
             last_exc = exc
-            if attempt < retries and is_retryable_error(exc):
+            if attempt < retries and can_retry_now(exc):
                 delay_s = retry_delay_ms / 1000.0
                 log.warning(
                     "Notifier %s attempt %d/%d failed: %s — retrying in %.1fs",
@@ -393,8 +402,9 @@ def notify(
     console off). Every notifier must have that same owner: if one does
     not, nothing is sent to any of them.
 
-    Each backend is retried up to ``retries`` times on retryable failure
-    (5xx, timeout, network error). 4xx errors are not retried.
+    Each backend is retried up to ``retries`` times when its failure says
+    that trying again at once can help (for a webhook: 5xx, timeout,
+    network error, and not 4xx).
     If at least one backend succeeds, return normally (log warnings for failures).
     If ALL backends fail, raise ``NotificationError`` — caller must NOT mark fills.
 
@@ -405,7 +415,7 @@ def notify(
     ``record_deliveries`` (web console only) writes one deliveries db row
     per notifier and changes two things:
 
-    * A notifier that fails with a retryable error while another succeeds
+    * A notifier whose failure can be retried later while another succeeds
       is queued in the deliveries db, and the delivery retry worker sends
       it the payload
       again. Returning normally then means "delivered, or durably queued",
@@ -555,7 +565,7 @@ def _dispatch(
     has_debug_override = bool(debug_webhook_url())
     for notifier, exc, attempts_made in failed:
         notifier_id = notifier.instance_label
-        if not is_retryable_error(exc):
+        if not can_retry_later(exc):
             recorder.record_failed(
                 notifier_id, _recorded_name(notifier),
                 attempts=attempts_made, error=short_failure_reason(exc),

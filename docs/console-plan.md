@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26, not started**; its eight pull requests are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first of its eight pull requests is implemented, not merged**: room for a second type of notifier, with nothing visible changed. The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -20,7 +20,7 @@ It ships in phases. The first usable milestone is deliberately narrow: **see, ad
 These findings come from reading the code, and they are why the first phase is backend work.
 
 - **Configuration is read from env once, at boot.** Nothing can change a notifier without a redeploy.
-- **Notifiers are built from env vars only.** [notifier/\_\_init\_\_.py](../services/relay_core/notifier/__init__.py) reads `NOTIFIERS` with a relay prefix, and [webhook.py](../services/relay_core/notifier/webhook.py) reads its own vars in the constructor. The result is at most one webhook per relay.
+- **Notifiers are built from env vars only.** [notifier/\_\_init\_\_.py](../services/relay_core/notifier/__init__.py) reads `NOTIFIERS` with a relay prefix, and [the webhook notifier](../services/relay_core/notifier/webhook/notifier.py) read its own vars in the constructor (since phase 0 its constructor takes a typed config). The result is at most one webhook per relay.
 - **Live reload is cheap.** Both engines read `relay.notifiers` when they dispatch, and the poller snapshots it at the start of a cycle. Replacing that list applies a change without a restart.
 - **A second notifier changes delivery semantics.** `notify()` lets fills be marked processed when any one backend succeeds. With a webhook plus a Google Sheet, a failed Sheet write was lost for good, with only an alert email. The deliveries db (first part of phase 2) closes this when the console is on: the failed notifier is queued and retried. With the flag off the behaviour is unchanged.
 - **Zero notifiers means trades are marked and never sent.** `notify()` returns normally when the list is empty. Deleting the last notifier needs an explicit warning.
@@ -650,9 +650,9 @@ Decided with the project owner on 2026-12-25, after part 1 of the tenancy founda
 | Package                            | Holds                                                                                                             | Today                                                                                 |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | `services/console_ui/`             | The UI (React). Renamed from `services/console` so that the name says which side it is                            | Sign-in page, notifiers                                                               |
-| `services/relay_core/console/`     | The HTTP side only, the backend of the UI. One package per feature, plus the shared handler tools and the API contract | `auth/` (sign-in, passwords, sessions), `notifiers/` (routes, API conversion, test delivery) |
+| `services/relay_core/console/`     | The HTTP side only, the backend of the UI. One package per feature, plus the shared handler tools and the API contract | `auth/` (sign-in, passwords, sessions), `notifiers/` (routes, API conversion with one module per type, test delivery) |
 | `services/relay_core/console_db/`  | Every SQL statement on the console db, one module per table, and the `UserId` type                                | `users`, `sessions`, `notifiers` (`OwnedNotifiers`), `connection`, `migration`        |
-| With the engines                   | What the registry, the engines or a worker need with no request involved                                          | `notifier/`: stored records, relay scope and live reload, env import                  |
+| With the engines                   | What the registry, the engines or a worker need with no request involved                                          | `notifier/`: stored records, relay scope and live reload, env import, and one package per type (`webhook/`) |
 
 - **The test for new code:** does an engine, the registry or a worker need it with no request involved? Then it is not console code. Is it SQL on the console db? Then it goes in `console_db/`. Only what serves a request goes in `console/`.
 - **Dependencies point one way:** `console` → `notifier` → `console_db`. Nothing in `console_db/` or `notifier/` imports `console`; `main.py`, `registry.py` and the app factory do, to switch it on, and the CLI reads its env getters.
@@ -663,6 +663,8 @@ Decided with the project owner on 2026-12-25, after part 1 of the tenancy founda
 ### Notifier refactor
 
 - Each notifier type gets a Pydantic config model with `ConfigDict(extra="forbid")`, joined into a discriminated union on `type`.
+- **What only one type has is in its own package** (`notifier/webhook/`), and what every type shares is at the root of `notifier/`. Added by pull request 1 of the Google Sheet notifier, together with the unions of the API models.
+- **A failed send says itself what to do next**: `NotifierSendError` answers two questions, whether to try again within the same dispatch and whether to try again later. `notify()`, the listener and the retry worker read the answers and know nothing of `httpx`.
 - Notifier constructors take a typed config. A separate builder creates that config from env, so the flag-off path behaves exactly as today.
 - The alert formatter stops reading private attributes (`getattr(notifier, "_url")`) and calls an explicit description method instead.
 - `DEBUG_WEBHOOK_PATH` keeps overriding every webhook URL. The console must show that the override is active, or the displayed destination is misleading.
@@ -720,7 +722,7 @@ Implemented in phase 0. All under `/console/api`, all returning structured JSON 
 | `GET /notifiers`            | List notifiers, without secrets, with each one's delivery summary (phase 2)              |
 | `POST /notifiers`           | Create a notifier                                                                        |
 | `GET /notifiers/{id}`       | Read one notifier                                                                        |
-| `PATCH /notifiers/{id}`     | Update; an omitted secret is kept, an explicit null clears it                            |
+| `PATCH /notifiers/{id}`     | Update; the stored `type` is required, an omitted secret is kept, a null clears it       |
 | `DELETE /notifiers/{id}`    | Delete a notifier                                                                        |
 | `POST /notifiers/test`      | Send a test with unsaved values                                                          |
 | `POST /notifiers/{id}/test` | Send a test with the saved values; an optional body is a patch applied for the test only |
@@ -1067,7 +1069,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - `FAKE_FILL_RELAYS` loads a relay without its broker adapter, so the local stack has a relay to send through while `RELAYS` stays empty. The `.env.local` template sets it.
 - The debug inbox rejects a request that carries an `X-Debug-Respond-Status` header, which a webhook notifier can send as its custom header. That is how one notifier is made to fail while the others succeed.
 
-**Part 2, the Google Sheet notifier: designed, not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
+**Part 2, the Google Sheet notifier: pull request 1 implemented, not merged; 2 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
 
 | Pull request | What it contains | Left for later |
 | --- | --- | --- |
@@ -1086,6 +1088,39 @@ Pull requests 1, 2 and 3 do not depend on each other. 4 needs 2; 5 needs 1, and 
 
 1. After pull request 7, before a real Google account is connected: the whole path from a trade to a row, by one reviewer for Google's sign-in and APIs and one for security.
 2. After pull request 8, before registration opens: the limits, the separation between users, and hostile code.
+
+**Pull request 1, room for a second type: implemented** (2026-12-26), not merged and not deployed.
+
+What was built:
+
+- **`notifier/webhook/`** holds everything only a webhook has: the notifier (`notifier.py`), its stored settings and secrets (`settings.py`) and its record (`record.py`). At the root of `notifier/` stays what every type shares, with a `BaseNotifierRecord` (`base_record.py`) and the debug inbox address (`debug_inbox.py`). A notifier that env can define extends `EnvBuildableNotifier`; the Google Sheet one will not.
+- **A failure says itself whether to try again** (`NotifierSendError` in `notifier/base.py`): `can_retry_now` for the attempts within one dispatch, `can_retry_later` for the listener's backoff and the queued retries. For a webhook the two are always equal.
+- **The API models are unions told apart by `type`**, with one member today. A patch must name the type, and it must be the stored one. `console/notifiers/parsing.py` keeps the field paths of validation errors as they were (`settings.url`): Pydantic puts the name of the union's member in front of them.
+- **The form is split**: `NotifierForm.tsx` and `form.ts` hold the shared part, `notifiers/webhook/` the webhook's fields, texts, validation and payloads.
+- No change to the database schemas, the public webhook contract, Compose, or `cli/core`.
+
+What changed for a caller of the console API:
+
+- A `PATCH`, or a test of a saved notifier with a body, that does not name the type gets a `400` with a `type` field error. **A console tab that was open during the deploy must be reloaded before it can save.**
+- A create request with a wrong or missing `type` reports that error alone, where it also listed the errors of the other fields: without the type, the server does not know the fields.
+- A body that is not a JSON object is answered "Input should be a valid dictionary", without the name of an internal class.
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass (1854 Python tests, 115 UI tests). Every test from before is still there except one, which stated the opposite of the new rule (a `type` in a patch was refused). The others changed only in imports, in the `type` added to patches, and in mocks that now raise `NotifierSendError` where they raised an `httpx` error.
+- The E2E suite passes (18 passed; the 2 listener tests are skipped as usual).
+- **Tests of what a webhook does for each outcome** (answers, timeouts, network errors, unexpected errors) were written against the old code and run unedited on the new code.
+- **The old and the new code were given the same input and compared**: 204 API requests, whose answers differ only in the last two points above (the patches sent to the new code had the `type` added); the 32 webhook requests they sent, the 31 stored notifiers and the database schema, all identical; and the notifier list and the add and edit forms in 32 states (empty, invalid, filled, tested, saved, with and without debug mode), whose HTML is identical.
+- A console db written by the old code opens in the new one and gives the same notifiers.
+- **15 guarantees were removed one at a time, and a test failed for each**: among them the two retry answers swapped, an unexpected error retried, the union's member name left in an error path, a patch without `type` accepted, and the on/off switch not sending the type.
+- Type safety was checked by breaking it: with a second type added to the unions, mypy fails in the places that pick by type (building the notifier, creating, the API view) and `tsc` in the drawer, the list's destination and the type labels. `tsc` refuses a patch without `type`. mypy does not cover two places: a type forgotten in `record_from_row`, which picks by the stored text, is refused when its row is read, and one forgotten in `apply_patch` gets a `400` for every patch.
+- The built `relays` image holds the new package, and its modules import without the source mounted.
+
+What was not checked:
+
+- **A second type for real.** The unions were tried with two members in tests only (`console/test_api.py`) and in the type check above. The split is proven by pull request 6.
+- **The forms in a browser.** Their HTML was compared in the test environment, which does no layout.
+- **No fill from a real broker, and not deployed.**
 
 ### Phase 3 — Trades history
 

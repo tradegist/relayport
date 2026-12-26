@@ -19,6 +19,51 @@ def describe_notifier(notifier: "BaseNotifier") -> str:
     return kind if notifier.owner_id is None else f"{kind} {notifier.instance_label}"
 
 
+class NotifierSendError(Exception):
+    """A notifier could not deliver, and says itself whether to try again.
+
+    ``send()`` raises it for every failure the backend understands. The
+    dispatch code reads the two flags and never looks at the backend's own
+    errors. Any other exception that leaves ``send()`` is unexpected: it is
+    not tried again, at once or later.
+
+    The message is the full text, for the logs and alert emails of an
+    env-built notifier. It may hold the destination, so for a console-built
+    one only ``reason`` is shown.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str,
+        test_detail: str,
+        was_rejected: bool,
+        can_retry_now: bool,
+        can_retry_later: bool,
+    ) -> None:
+        """
+        Args:
+            message: The full text. May hold the destination.
+            reason: A few words, safe to store and display (``HTTP 503``).
+            test_detail: What a test delivery tells the user. Never holds
+                the destination or a secret.
+            was_rejected: True when the destination answered and refused,
+                False when it gave no answer.
+            can_retry_now: Another attempt within the same dispatch can
+                help (``NOTIFY_RETRIES``).
+            can_retry_later: Sending the payload again minutes or hours
+                later can help (the listener's backoff, the delivery retry
+                worker).
+        """
+        super().__init__(message)
+        self.reason = reason
+        self.test_detail = test_detail
+        self.was_rejected = was_rejected
+        self.can_retry_now = can_retry_now
+        self.can_retry_later = can_retry_later
+
+
 class BaseNotifier(ABC):
     """Interface all notifier backends must implement.
 
@@ -26,11 +71,8 @@ class BaseNotifier(ABC):
     its constructor never reads the environment. Two builders produce
     that config:
 
-    * ``from_env()`` — the env-file path (``NOTIFIERS=…`` plus the
-      backend's own vars). It MUST validate every var it needs and raise
-      ``SystemExit`` with a descriptive message on misconfiguration;
-      callers may surface that message directly (for example from
-      ``validate_notifier_env()``).
+    * ``EnvBuildableNotifier.from_env()`` — the env-file path, for the
+      backends that can be configured there.
     * the console db (``relay_core.notifier.records``),
       which validates through Pydantic models at the API boundary.
     """
@@ -60,6 +102,32 @@ class BaseNotifier(ABC):
         self.display_name = display_name
         self.owner_id = owner_id
 
+    @property
+    @abstractmethod
+    def destination(self) -> str:
+        """Where this instance delivers, redacted for logs and alert emails."""
+        ...
+
+    @abstractmethod
+    def send(self, payload: BaseModel) -> None:
+        """Deliver the notification.
+
+        Raises:
+            NotifierSendError: When it was not delivered. The error says
+                whether the caller should try again.
+        """
+        ...
+
+
+class EnvBuildableNotifier(BaseNotifier):
+    """A notifier that can also be configured in env files.
+
+    ``NOTIFIERS=…`` names it, and it reads its own vars. ``from_env()`` MUST
+    validate every var it needs and raise ``SystemExit`` with a descriptive
+    message on misconfiguration; callers may surface that message directly
+    (for example from ``validate_notifier_env()``).
+    """
+
     @classmethod
     @abstractmethod
     def from_env(cls, prefix: str = "", suffix: str = "") -> Self:
@@ -86,14 +154,3 @@ class BaseNotifier(ABC):
     def optional_env_vars() -> list[str]:
         """Env vars ``from_env()`` reads but does not require."""
         return []
-
-    @property
-    @abstractmethod
-    def destination(self) -> str:
-        """Where this instance delivers, redacted for logs and alert emails."""
-        ...
-
-    @abstractmethod
-    def send(self, payload: BaseModel) -> None:
-        """Deliver the notification. Raise on failure so callers can retry."""
-        ...

@@ -30,7 +30,7 @@ from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries, SentDelive
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier import notify
 from relay_core.notifier.models import WebhookPayloadTrades
-from relay_core.notifier.webhook import WebhookNotifier
+from relay_core.notifier.webhook.notifier import WebhookNotifier
 from relay_core.relay_id import RelayId
 
 _IBKR = RelayId("ibkr")
@@ -90,7 +90,7 @@ class TestNotifierCrud(ConsoleTestCase):
         created = await self._create(auth)
         resp = await self.client.patch(
             f"{NOTIFIERS_PATH}/{created['id']}",
-            json={"name": "Renamed", "relays": ["kraken"]},
+            json={"type": "webhook", "name": "Renamed", "relays": ["kraken"]},
             headers=auth,
         )
         self.assertEqual(resp.status, 200)
@@ -102,7 +102,7 @@ class TestNotifierCrud(ConsoleTestCase):
 
     async def test_update_unknown_is_404(self) -> None:
         auth = await self._login()
-        resp = await self.client.patch(f"{NOTIFIERS_PATH}/nope", json={"name": "x"}, headers=auth)
+        resp = await self.client.patch(f"{NOTIFIERS_PATH}/nope", json={"type": "webhook", "name": "x"}, headers=auth)
         self.assertEqual(resp.status, 404)
 
     async def test_delete(self) -> None:
@@ -198,7 +198,7 @@ class TestNotifierValidation(ConsoleTestCase):
         created = await self._create(auth, settings={"url": WEBHOOK_URL, "headerName": "X-Custom"})
         resp = await self.client.patch(
             f"{NOTIFIERS_PATH}/{created['id']}",
-            json={"secrets": {"headerValue": "tok\u00a0en"}},
+            json={"type": "webhook", "secrets": {"headerValue": "tok\u00a0en"}},
             headers=auth,
         )
         self.assertEqual(resp.status, 400)
@@ -287,7 +287,7 @@ class TestNotifierValidation(ConsoleTestCase):
         auth = await self._login()
         created = await self._create(auth)
         resp = await self.client.patch(
-            f"{NOTIFIERS_PATH}/{created['id']}", json={"secrets": {"secret": None}}, headers=auth,
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", "secrets": {"secret": None}}, headers=auth,
         )
         self.assertEqual(resp.status, 400)
         self.assertIn("secrets", (await resp.json())["fields"])
@@ -298,7 +298,7 @@ class TestNotifierValidation(ConsoleTestCase):
         for field in ("name", "enabled", "settings", "secrets"):
             with self.subTest(field=field):
                 resp = await self.client.patch(
-                    f"{NOTIFIERS_PATH}/{created['id']}", json={field: None}, headers=auth,
+                    f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", field: None}, headers=auth,
                 )
                 self.assertEqual(resp.status, 400)
                 self.assertEqual(
@@ -312,7 +312,7 @@ class TestNotifierValidation(ConsoleTestCase):
         """No union-member names in the keys, and no extra 'should be None'."""
         auth = await self._login()
         created = await self._create(auth)
-        cases = [
+        cases: list[tuple[dict[str, Any], str]] = [
             ({"name": ""}, "name"),
             ({"enabled": "maybe"}, "enabled"),
             ({"settings": {"url": "ftp://example.com"}}, "settings.url"),
@@ -321,18 +321,45 @@ class TestNotifierValidation(ConsoleTestCase):
         for body, field in cases:
             with self.subTest(field=field):
                 resp = await self.client.patch(
-                    f"{NOTIFIERS_PATH}/{created['id']}", json=body, headers=auth,
+                    f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", **body},
+                    headers=auth,
                 )
                 self.assertEqual(resp.status, 400)
                 self.assertEqual(list((await resp.json())["fields"]), [field])
 
-    async def test_patch_cannot_change_the_type(self) -> None:
+    async def test_patch_must_name_the_type(self) -> None:
+        auth = await self._login()
+        created = await self._create(auth)
+        path = f"{NOTIFIERS_PATH}/{created['id']}"
+        cases: list[tuple[dict[str, Any], str]] = [
+            ({"name": "Renamed"}, "Field required"),
+            ({"type": None, "name": "Renamed"}, "Input should be 'webhook'"),
+            ({"type": "telegraph", "name": "Renamed"}, "Input should be 'webhook'"),
+            ({"type": ["webhook"], "name": "Renamed"}, "Input should be 'webhook'"),
+        ]
+        for body, message in cases:
+            for resp in (
+                await self.client.patch(path, json=body, headers=auth),
+                await self.client.post(f"{path}/test", json=body, headers=auth),
+            ):
+                with self.subTest(body=body, url=resp.url):
+                    self.assertEqual(resp.status, 400)
+                    self.assertEqual(
+                        await resp.json(),
+                        {"error": "Invalid request", "fields": {"type": message}},
+                    )
+        resp = await self.client.get(path, headers=auth)
+        self.assertEqual(await resp.json(), created)
+
+    async def test_patch_with_only_the_type_changes_no_setting(self) -> None:
         auth = await self._login()
         created = await self._create(auth)
         resp = await self.client.patch(
             f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook"}, headers=auth,
         )
-        self.assertEqual(resp.status, 400)
+        self.assertEqual(resp.status, 200)
+        view = await resp.json()
+        self.assertEqual({**view, "updatedAt": ""}, {**created, "updatedAt": ""})
 
 
 def _payload() -> WebhookPayloadTrades:
@@ -354,7 +381,7 @@ class TestLiveReload(ConsoleTestCase):
         )
 
     @patch("relay_core.notifier.log_payload")
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_create_update_disable_delete(
         self, mock_post: MagicMock, _audit: MagicMock,
     ) -> None:
@@ -371,7 +398,7 @@ class TestLiveReload(ConsoleTestCase):
         mock_post.reset_mock()
         resp = await self.client.patch(
             f"{NOTIFIERS_PATH}/{created['id']}",
-            json={"settings": {"url": "https://example.com/second"}},
+            json={"type": "webhook", "settings": {"url": "https://example.com/second"}},
             headers=auth,
         )
         self.assertEqual(resp.status, 200)
@@ -381,7 +408,7 @@ class TestLiveReload(ConsoleTestCase):
         # Disable → nothing is sent.
         mock_post.reset_mock()
         await self.client.patch(
-            f"{NOTIFIERS_PATH}/{created['id']}", json={"enabled": False}, headers=auth,
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", "enabled": False}, headers=auth,
         )
         self.assertEqual(self.relays["ibkr"].notifiers, [])
         self._notify()
@@ -389,7 +416,7 @@ class TestLiveReload(ConsoleTestCase):
 
         # Re-enable, then delete → nothing is sent.
         await self.client.patch(
-            f"{NOTIFIERS_PATH}/{created['id']}", json={"enabled": True}, headers=auth,
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", "enabled": True}, headers=auth,
         )
         self.assertEqual(len(self.relays["ibkr"].notifiers), 1)
         await self.client.delete(f"{NOTIFIERS_PATH}/{created['id']}", headers=auth)
@@ -402,7 +429,7 @@ class TestLiveReload(ConsoleTestCase):
         self.assertEqual(len(self.relays["kraken"].notifiers), 1)
 
         await self.client.patch(
-            f"{NOTIFIERS_PATH}/{created['id']}", json={"relays": None}, headers=auth,
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", "relays": None}, headers=auth,
         )
         self.assertEqual(len(self.relays["ibkr"].notifiers), 1)
         self.assertEqual(len(self.relays["kraken"].notifiers), 1)
@@ -436,14 +463,14 @@ class TestLiveReload(ConsoleTestCase):
         before = self.relays["ibkr"].notifiers
         resp = await self.client.patch(
             f"{NOTIFIERS_PATH}/{created['id']}",
-            json={"settings": {"url": "not-a-url"}},
+            json={"type": "webhook", "settings": {"url": "not-a-url"}},
             headers=auth,
         )
         self.assertEqual(resp.status, 400)
         self.assertIs(self.relays["ibkr"].notifiers, before)
 
     @patch("relay_core.notifier.log_payload")
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_secret_rotation_changes_the_signature(
         self, mock_post: MagicMock, _audit: MagicMock,
     ) -> None:
@@ -466,13 +493,13 @@ class TestLiveReload(ConsoleTestCase):
 
         # A patch that omits secrets keeps the stored one.
         await self.client.patch(
-            f"{NOTIFIERS_PATH}/{created['id']}", json={"name": "Renamed"}, headers=auth,
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", "name": "Renamed"}, headers=auth,
         )
         self.assertEqual(signature_key(), SIGNING_SECRET)
 
         await self.client.patch(
             f"{NOTIFIERS_PATH}/{created['id']}",
-            json={"secrets": {"secret": "rotated-secret-value"}},
+            json={"type": "webhook", "secrets": {"secret": "rotated-secret-value"}},
             headers=auth,
         )
         self.assertEqual(signature_key(), "rotated-secret-value")
@@ -511,7 +538,7 @@ class TestScopeByRelayId(ConsoleTestCase):
         self.assertEqual(self.relays["ibkr"].notifiers, [])
 
         await self.client.patch(
-            f"{NOTIFIERS_PATH}/{created['id']}", json={"relays": ["ibkr"]}, headers=auth,
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", "relays": ["ibkr"]}, headers=auth,
         )
         self.assertEqual(self.relays[self._SECOND].notifiers, [])
         self.assertEqual(len(self.relays["ibkr"].notifiers), 1)
@@ -535,7 +562,7 @@ class TestScopeByRelayId(ConsoleTestCase):
         auth = await self._login()
         created = await self._create(auth, relays=["ibkr"])
         resp = await self.client.patch(
-            f"{NOTIFIERS_PATH}/{created['id']}", json={"relays": ["no-such-relay"]}, headers=auth,
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", "relays": ["no-such-relay"]}, headers=auth,
         )
         self.assertEqual(resp.status, 400)
         self.assertEqual((await resp.json())["fields"], {"relays.0": "Unknown relay"})
@@ -558,16 +585,16 @@ class TestScopeByRelayId(ConsoleTestCase):
 
         # Saving the form sends the whole scope back, the absent relay included.
         resp = await self.client.patch(
-            path, json={"name": "Renamed", "relays": ["not-running", self._SECOND]}, headers=auth,
+            path, json={"type": "webhook", "name": "Renamed", "relays": ["not-running", self._SECOND]}, headers=auth,
         )
         self.assertEqual(resp.status, 200, await resp.text())
         self.assertEqual((await resp.json())["relays"], ["not-running", self._SECOND])
         # It cannot be put back once it has been taken out of the scope.
-        await self.client.patch(path, json={"relays": [self._SECOND]}, headers=auth)
-        resp = await self.client.patch(path, json={"relays": ["not-running"]}, headers=auth)
+        await self.client.patch(path, json={"type": "webhook", "relays": [self._SECOND]}, headers=auth)
+        resp = await self.client.patch(path, json={"type": "webhook", "relays": ["not-running"]}, headers=auth)
         self.assertEqual(resp.status, 400)
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_test_delivery_is_sent_as_the_scoped_relay(self, mock_post: MagicMock) -> None:
         mock_post.return_value = MagicMock(status_code=200)
         auth = await self._login()
@@ -578,7 +605,7 @@ class TestScopeByRelayId(ConsoleTestCase):
         body = json.loads(mock_post.call_args.kwargs["content"])
         self.assertEqual((body["broker"], body["relayId"]), ("ibkr", self._SECOND))
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_saved_notifier_scoped_to_a_relay_that_no_longer_runs_can_be_tested(
         self, mock_post: MagicMock,
     ) -> None:
@@ -595,7 +622,7 @@ class TestScopeByRelayId(ConsoleTestCase):
         # A body may repeat an absent relay that is already in the stored scope.
         resp = await self.client.post(
             f"{NOTIFIERS_PATH}/{created['id']}/test",
-            json={"relays": ["not-running"]}, headers=auth,
+            json={"type": "webhook", "relays": ["not-running"]}, headers=auth,
         )
         self.assertEqual(resp.status, 200, await resp.text())
         self.assertTrue((await resp.json())["ok"])
@@ -603,7 +630,7 @@ class TestScopeByRelayId(ConsoleTestCase):
         body = json.loads(mock_post.call_args.kwargs["content"])
         self.assertEqual((body["broker"], body["relayId"]), ("ibkr", "ibkr"))
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_test_delivery_to_an_unknown_relay_is_refused_before_sending(
         self, mock_post: MagicMock,
     ) -> None:
@@ -615,14 +642,14 @@ class TestScopeByRelayId(ConsoleTestCase):
         created = await self._create(auth, relays=["ibkr"])
         resp = await self.client.post(
             f"{NOTIFIERS_PATH}/{created['id']}/test",
-            json={"relays": ["no-such-relay"]}, headers=auth,
+            json={"type": "webhook", "relays": ["no-such-relay"]}, headers=auth,
         )
         self.assertEqual(resp.status, 400)
         mock_post.assert_not_called()
 
 
 class TestSendTestRoutes(ConsoleTestCase):
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_unsaved_values_are_tested_without_being_stored(
         self, mock_post: MagicMock,
     ) -> None:
@@ -645,7 +672,7 @@ class TestSendTestRoutes(ConsoleTestCase):
         self.assertEqual(self._stored_count(), 0)
         self.assertEqual(self.relays["kraken"].notifiers, [])
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_failed_delivery_is_a_200_with_ok_false(self, mock_post: MagicMock) -> None:
         request = httpx.Request("POST", WEBHOOK_URL)
         mock_post.return_value = httpx.Response(
@@ -659,7 +686,7 @@ class TestSendTestRoutes(ConsoleTestCase):
         self.assertIn("HTTP 403", result["detail"])
         self.assertIn("quota exceeded", result["detail"])
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_invalid_unsaved_values_are_rejected_before_sending(
         self, mock_post: MagicMock,
     ) -> None:
@@ -670,7 +697,7 @@ class TestSendTestRoutes(ConsoleTestCase):
         self.assertEqual(resp.status, 400)
         mock_post.assert_not_called()
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_saved_notifier_is_tested_with_its_stored_secret(
         self, mock_post: MagicMock,
     ) -> None:
@@ -685,7 +712,7 @@ class TestSendTestRoutes(ConsoleTestCase):
         expected = hmac.new(SIGNING_SECRET.encode(), kwargs["content"].encode(), hashlib.sha256)
         self.assertEqual(kwargs["headers"]["X-Signature-256"], f"sha256={expected.hexdigest()}")
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_saved_notifier_can_be_tested_with_unsaved_edits(
         self, mock_post: MagicMock,
     ) -> None:
@@ -695,7 +722,7 @@ class TestSendTestRoutes(ConsoleTestCase):
         created = await self._create(auth)
         resp = await self.client.post(
             f"{NOTIFIERS_PATH}/{created['id']}/test",
-            json={"settings": {"url": "https://example.com/edited"}},
+            json={"type": "webhook", "settings": {"url": "https://example.com/edited"}},
             headers=auth,
         )
         self.assertEqual(resp.status, 200)
@@ -716,7 +743,7 @@ class TestSendTestRoutes(ConsoleTestCase):
 class TestSendTestWithNoRelayRunning(ConsoleTestCase):
     relay_names = ()
 
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_payload_is_sent_as_the_env_relay_of_the_first_adapter(
         self, mock_post: MagicMock,
     ) -> None:
@@ -798,7 +825,7 @@ class TestLiveReloadOfPausedNotifiers(ConsoleTestCase):
         self.assertEqual(self.relays["ibkr"].paused_notifiers, [])
 
         resp = await self.client.patch(
-            f"{NOTIFIERS_PATH}/{notifier_id}", json={"enabled": False}, headers=auth,
+            f"{NOTIFIERS_PATH}/{notifier_id}", json={"type": "webhook", "enabled": False}, headers=auth,
         )
         self.assertEqual(resp.status, 200, await resp.text())
         self.assertEqual(self.relays["ibkr"].notifiers, [])

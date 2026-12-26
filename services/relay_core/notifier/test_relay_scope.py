@@ -10,15 +10,16 @@ from unittest.mock import patch
 
 from relay_core import BrokerRelay
 from relay_core.deliveries.recorder import PausedNotifier
-from relay_core.notifier.records import WebhookRecord, build_notifier
+from relay_core.notifier.records import build_notifier
 from relay_core.notifier.relay_scope import (
     applies_to_relay,
     apply_notifiers,
     notifiers_for_relay,
     paused_notifiers_for_relay,
 )
-from relay_core.notifier.webhook import WebhookNotifier
-from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.notifier.webhook.notifier import WebhookNotifier
+from relay_core.notifier.webhook.record import WebhookRecord
+from relay_core.notifier.webhook.settings import WebhookSecrets, WebhookSettings
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import RelayName

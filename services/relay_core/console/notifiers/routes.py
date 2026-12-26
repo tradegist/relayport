@@ -28,12 +28,12 @@ from collections.abc import Collection
 from typing import get_args
 
 from aiohttp import web
-from pydantic import TypeAdapter, ValidationError
 
 from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries.store import OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.notifier.debug_inbox import debug_webhook_url
 from relay_core.notifier.records import (
     NotifierRecord,
     build_notifier,
@@ -44,7 +44,6 @@ from relay_core.notifier.records import (
     row_from_record,
 )
 from relay_core.notifier.relay_scope import apply_notifiers
-from relay_core.notifier.webhook import debug_webhook_url
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId, env_relay_id
 from relay_core.versioned_db import SchemaVersionError
@@ -57,11 +56,9 @@ from ..api import (
     json_response,
     read_json,
     to_iso,
-    validation_error,
 )
 from ..auth.middleware import get_signed_in_owner_id
 from ..models import (
-    NotifierCreate,
     NotifierDeliverySummary,
     NotifierListResponse,
     NotifierPatch,
@@ -70,28 +67,11 @@ from ..models import (
 from ..state import CONSOLE_STATE_KEY, ConsoleState
 from .conversion import apply_patch, record_from_create, to_view
 from .delivery_tester import send_test
+from .parsing import parse_create, parse_patch
 
 log = logging.getLogger("console.notifiers.routes")
 
 _NOTIFIERS_PATH = f"{CONSOLE_API_PREFIX}/notifiers"
-
-_CREATE_ADAPTER: TypeAdapter[NotifierCreate] = TypeAdapter(NotifierCreate)
-
-_PATCH_ADAPTER: TypeAdapter[NotifierPatch] = TypeAdapter(NotifierPatch)
-
-
-def _parse_create(data: object) -> NotifierCreate:
-    try:
-        return _CREATE_ADAPTER.validate_python(data)
-    except ValidationError as exc:
-        raise validation_error(exc) from None
-
-
-def _parse_patch(data: object) -> NotifierPatch:
-    try:
-        return _PATCH_ADAPTER.validate_python(data)
-    except ValidationError as exc:
-        raise validation_error(exc) from None
 
 
 def _list_sync(owner_id: OwnerId) -> list[NotifierRecord]:
@@ -185,7 +165,8 @@ def _update_sync(
     notifier. *running* are the ids of the owner's running relays.
 
     Raises:
-        ApiError: When the patch scopes the notifier to an unknown relay.
+        ApiError: When the patch scopes the notifier to an unknown relay,
+            or is for another type of notifier.
     """
     with connect() as conn:
         notifiers = OwnedNotifiers(conn, owner_id)
@@ -236,7 +217,7 @@ async def handle_create_notifier(request: web.Request) -> web.StreamResponse:
     """POST /notifiers — store a notifier and start delivering to it."""
     state = request.app[CONSOLE_STATE_KEY]
     owner_id = get_signed_in_owner_id(request)
-    payload = _parse_create(await read_json(request))
+    payload = parse_create(await read_json(request))
     _reject_unknown_relays(payload.relays, state.relays_of(owner_id).keys())
     record = record_from_create(
         payload, notifier_id=new_notifier_id(), owner_id=owner_id, now=now_iso(),
@@ -244,7 +225,7 @@ async def handle_create_notifier(request: web.Request) -> web.StreamResponse:
     async with state.mutation_lock:
         records = await asyncio.to_thread(_create_sync, record)
         apply_notifiers(state.relays.values(), owner_id=owner_id, records=records)
-    log.info("Console: notifier created (type=webhook, %d total)", len(records))
+    log.info("Console: notifier created (type=%s, %d total)", record.type, len(records))
     return json_response(to_view(record), status=201)
 
 
@@ -265,7 +246,7 @@ async def handle_update_notifier(request: web.Request) -> web.StreamResponse:
     state = request.app[CONSOLE_STATE_KEY]
     owner_id = get_signed_in_owner_id(request)
     notifier_id = request.match_info["notifier_id"]
-    patch = _parse_patch(await read_json(request))
+    patch = parse_patch(await read_json(request))
     async with state.mutation_lock:
         result = await asyncio.to_thread(
             _update_sync, owner_id, notifier_id, patch, frozenset(state.relays_of(owner_id)),
@@ -318,7 +299,7 @@ async def handle_test_unsaved(request: web.Request) -> web.StreamResponse:
     """POST /notifiers/test — test the submitted values without saving them."""
     state = request.app[CONSOLE_STATE_KEY]
     owner_id = get_signed_in_owner_id(request)
-    payload = _parse_create(await read_json(request))
+    payload = parse_create(await read_json(request))
     _reject_unknown_relays(payload.relays, state.relays_of(owner_id).keys())
     record = record_from_create(
         payload, notifier_id="unsaved", owner_id=owner_id, now=now_iso(),
@@ -338,7 +319,7 @@ async def handle_test_saved(request: web.Request) -> web.StreamResponse:
     """
     state = request.app[CONSOLE_STATE_KEY]
     owner_id = get_signed_in_owner_id(request)
-    patch = _parse_patch(await read_json(request)) if request.can_read_body else None
+    patch = parse_patch(await read_json(request)) if request.can_read_body else None
     record = await asyncio.to_thread(
         _get_sync, owner_id, request.match_info["notifier_id"],
     )

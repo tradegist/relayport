@@ -8,45 +8,22 @@ instances. This module converts between the two:
 Used only with the web console on: with the flag off, notifiers are built
 from env by each backend's ``from_env()``.
 
-Adding a notifier backend means: its stored settings next to
-``webhook_settings.py``, a record class here (joined into the
-``NotifierRecord`` union), and a branch for it in each function below that
-builds or reads a record.
+What is common to every type is here and in ``base_record.py``. What is
+specific to one type is in its own package (``webhook/record.py``). Adding a
+type means its package with a record class, joined into the
+``NotifierRecord`` union, and a branch for it in ``record_from_row`` and
+``build_notifier``.
 """
 
 import uuid
-from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from pydantic import ValidationError
 
 from relay_core.console_db.notifiers import NotifierRow, StoreCorruptError
-from relay_core.owner_id import OwnerId
-from relay_core.relay_id import RelayId
 
 from .base import BaseNotifier
-from .webhook import WebhookConfig, WebhookNotifier
-from .webhook_settings import WebhookSecrets, WebhookSettings
-
-_WEBHOOK_TYPE = "webhook"
-
-
-@dataclass(frozen=True, slots=True)
-class WebhookRecord:
-    """A stored webhook notifier, fully typed, secrets included."""
-
-    id: str
-    # Whose notifier it is. It applies only to relays of the same owner.
-    owner_id: OwnerId
-    name: str
-    enabled: bool
-    # None = every relay of the same owner.
-    relays: list[RelayId] | None
-    settings: WebhookSettings
-    secrets: WebhookSecrets
-    created_at: str
-    updated_at: str
-
+from .webhook.record import WebhookRecord, build_webhook_notifier, webhook_record_from_row
 
 # Union alias — grows as notifier backends are added.
 NotifierRecord = WebhookRecord
@@ -68,35 +45,22 @@ def record_from_row(row: NotifierRow) -> NotifierRecord:
             never includes stored values, and the Pydantic error is not
             chained — its text echoes the input, which holds secrets.
     """
-    if row.type != _WEBHOOK_TYPE:
-        raise StoreCorruptError(f"Notifier {row.id}: unknown type {row.type!r}")
     try:
-        return WebhookRecord(
-            id=row.id,
-            owner_id=row.owner_id,
-            name=row.name,
-            enabled=row.enabled,
-            # Relay ids, as stored. They are not checked against the relays
-            # that run today: a relay taken out of RELAYS for a while stays
-            # in the scope of its notifiers.
-            relays=None if row.relays is None else [RelayId(r) for r in row.relays],
-            settings=WebhookSettings.model_validate_json(row.settings_json),
-            secrets=WebhookSecrets.model_validate_json(row.secrets_json),
-            created_at=row.created_at,
-            updated_at=row.updated_at,
-        )
+        if row.type == WebhookRecord.type:
+            return webhook_record_from_row(row)
     except ValidationError as exc:
         raise StoreCorruptError(
             f"Notifier {row.id}: stored configuration is invalid "
             f"({exc.error_count()} validation error(s))"
         ) from None
+    raise StoreCorruptError(f"Notifier {row.id}: unknown type {row.type!r}")
 
 
 def row_from_record(record: NotifierRecord) -> NotifierRow:
     return NotifierRow(
         id=record.id,
         owner_id=record.owner_id,
-        type=_WEBHOOK_TYPE,
+        type=record.type,
         name=record.name,
         enabled=record.enabled,
         relays=None if record.relays is None else list(record.relays),
@@ -112,14 +76,6 @@ def load_records(rows: list[NotifierRow]) -> list[NotifierRecord]:
 
 
 def build_notifier(record: NotifierRecord) -> BaseNotifier:
-    return WebhookNotifier(
-        WebhookConfig(
-            url=record.settings.url,
-            secret=record.secrets.secret,
-            header_name=record.settings.headerName or "",
-            header_value=record.secrets.headerValue or "",
-        ),
-        instance_label=record.id,
-        display_name=record.name,
-        owner_id=record.owner_id,
-    )
+    match record:
+        case WebhookRecord():
+            return build_webhook_notifier(record)

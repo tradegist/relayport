@@ -274,8 +274,8 @@ _CONFIG = CoreConfig(
     #
     # Webhook credentials (`TARGET_WEBHOOK_URL`, `WEBHOOK_SECRET`, and
     # per-relay prefixed variants like `IBKR_TARGET_WEBHOOK_URL`) are NOT
-    # listed here. Today every webhook unit test in `test_webhook.py`
-    # patches `notifier.webhook.httpx.post`, so a real POST is not
+    # listed here. Today every webhook unit test in `notifier/webhook/`
+    # patches `notifier.webhook.notifier.httpx.post`, so a real POST is not
     # reachable. If that ever stops being true, either enumerate the
     # prefixed names or extend `CoreConfig.test_env_strip` to support
     # suffix/prefix matching — a flat list of exact names can't cover

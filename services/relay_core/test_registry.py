@@ -13,7 +13,7 @@ from relay_core.console_db.connection import connect
 from relay_core.dedup.hashed_book_trade_keys import hash_book_trade_key
 from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.encryption.test_support import TEST_KEY
-from relay_core.notifier.webhook import WebhookNotifier
+from relay_core.notifier.webhook.notifier import WebhookNotifier
 from relay_core.owner_id import OwnerId
 from relay_core.registry import (
     _VALID_RELAY_NAMES,

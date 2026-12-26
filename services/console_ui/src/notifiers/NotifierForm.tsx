@@ -10,35 +10,27 @@ import {
   Text,
   TextInput,
 } from "@mantine/core";
+import type { UseFormReturnType } from "@mantine/form";
 import { useForm } from "@mantine/form";
 import { IconAlertTriangle, IconCircleCheck, IconCircleX, IconSend } from "@tabler/icons-react";
+import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 
 import { errorMessage, isApiError } from "../api/client";
 import type { TestRequest } from "../api/queries/notifiers";
 import { useCreateNotifier, useTestNotifier, useUpdateNotifier } from "../api/queries/notifiers";
-import type { Notifier, RelayId, RelaySummary } from "../api/types";
-import { SecretField } from "../components/form/SecretField";
+import type { Notifier, NotifierCreate, NotifierPatch, RelayId, RelaySummary } from "../api/types";
 import {
   describeRelaysWithoutNotifier,
   relaysLeftWithoutNotifier,
   summariseRelaysWithoutNotifier,
 } from "./relaysWithoutNotifier";
-import type { NotifierFormValues } from "./form";
-import {
-  emptyFormValues,
-  formValuesFromNotifier,
-  isEmptyPatch,
-  mapServerErrors,
-  NAME_MAX_LENGTH,
-  relaysOf,
-  toCreatePayload,
-  toPatchPayload,
-  validateForm,
-} from "./form";
+import type { FormErrors, ServerFields, SharedFormValues } from "./form";
+import { isEmptyPatch, mapServerErrors, NAME_MAX_LENGTH, relaysOf } from "./form";
 import { relayLabelOfId } from "./format";
 
-interface NotifierFormProps {
+/** What the form needs whatever the notifier's type. */
+export interface NotifierFormProps {
   /** The notifier being edited; null to add one. */
   notifier: Notifier | null;
   /** Every stored notifier, to tell what a change leaves undelivered. */
@@ -53,7 +45,32 @@ interface NotifierFormProps {
   onDelete?: () => void;
 }
 
-export function NotifierForm({
+/** What one type of notifier brings to the form. */
+interface TypeOfNotifierProps<Values extends SharedFormValues> {
+  /** One line at the top that says what the notifier does. */
+  description: string;
+  namePlaceholder: string;
+  /** What a test delivery does. */
+  testDescription: string;
+  /** Added to it while the debug inbox receives every delivery. */
+  testDescriptionInDebugMode: string;
+  /** The stored values when editing, empty ones to add a notifier. */
+  initialValues: Values;
+  validate: (values: Values) => FormErrors<Values>;
+  toCreatePayload: (values: Values) => NotifierCreate;
+  /** The changes against the stored notifier. Called only when editing. */
+  toPatchPayload: (values: Values) => NotifierPatch;
+  serverFields: ServerFields<Values>;
+  /** The fields only this type has. */
+  renderTypeFields: (form: UseFormReturnType<Values>) => ReactNode;
+}
+
+/**
+ * The form of a notifier: its name, whether it is on, its relays, the test
+ * delivery, and saving or deleting it. Rendered by the form of each type
+ * (`webhook/WebhookForm`), which brings its own fields.
+ */
+export function NotifierForm<Values extends SharedFormValues>({
   notifier,
   allNotifiers,
   relays,
@@ -62,7 +79,17 @@ export function NotifierForm({
   onCancel,
   onDirtyChange,
   onDelete,
-}: NotifierFormProps) {
+  description,
+  namePlaceholder,
+  testDescription,
+  testDescriptionInDebugMode,
+  initialValues,
+  validate,
+  toCreatePayload,
+  toPatchPayload,
+  serverFields,
+  renderTypeFields,
+}: NotifierFormProps & TypeOfNotifierProps<Values>) {
   const create = useCreateNotifier();
   const update = useUpdateNotifier();
   const test = useTestNotifier();
@@ -71,10 +98,10 @@ export function NotifierForm({
   // The form values the shown test result was obtained with.
   const [testedValues, setTestedValues] = useState<string | null>(null);
 
-  const form = useForm<NotifierFormValues>({
+  const form = useForm<Values>({
     mode: "controlled",
-    initialValues: notifier === null ? emptyFormValues() : formValuesFromNotifier(notifier),
-    validate: validateForm,
+    initialValues,
+    validate,
   });
   const values = form.values;
 
@@ -100,7 +127,7 @@ export function NotifierForm({
 
   const showServerError = (error: unknown) => {
     if (isApiError(error) && Object.keys(error.fields).length > 0) {
-      const { errors, unmapped } = mapServerErrors(error.fields);
+      const { errors, unmapped } = mapServerErrors(error.fields, serverFields);
       form.setErrors(errors);
       setGeneralError(unmapped.length > 0 ? unmapped.join(" · ") : null);
       return;
@@ -122,7 +149,7 @@ export function NotifierForm({
       });
       return;
     }
-    const patch = toPatchPayload(notifier, submitted);
+    const patch = toPatchPayload(submitted);
     if (isEmptyPatch(patch)) {
       onSaved();
       return;
@@ -137,7 +164,7 @@ export function NotifierForm({
     if (notifier === null) {
       request = { kind: "unsaved", payload: toCreatePayload(values) };
     } else {
-      const patch = toPatchPayload(notifier, values);
+      const patch = toPatchPayload(values);
       request = {
         kind: "saved",
         id: notifier.id,
@@ -168,12 +195,12 @@ export function NotifierForm({
         )}
 
         <Text size="sm" c="dimmed">
-          Webhook — a signed HTTP POST for each batch of trades.
+          {description}
         </Text>
 
         <TextInput
           label="Name"
-          placeholder="Production webhook"
+          placeholder={namePlaceholder}
           required
           maxLength={NAME_MAX_LENGTH}
           autoFocus={notifier === null}
@@ -227,70 +254,14 @@ export function NotifierForm({
           </Alert>
         )}
 
-        <Divider label="Destination" labelPosition="left" />
-
-        <TextInput
-          label="URL"
-          type="url"
-          inputMode="url"
-          placeholder="https://example.com/webhook"
-          required
-          autoComplete="off"
-          key={form.key("url")}
-          {...form.getInputProps("url")}
-        />
-
-        <SecretField
-          label="Signing secret"
-          description="Signs every request (HMAC-SHA256, in the X-Signature-256 header). The receiver needs the same value."
-          required
-          status={notifier?.secrets.secret ?? null}
-          mode={values.secretMode}
-          value={values.secret}
-          error={form.errors.secret}
-          onModeChange={(mode) => {
-            form.setFieldValue("secretMode", mode);
-          }}
-          onValueChange={(value) => {
-            form.setFieldValue("secret", value);
-          }}
-        />
-
-        <Divider label="Custom header (optional)" labelPosition="left" />
-
-        <TextInput
-          label="Header name"
-          description="An extra header sent with every request, e.g. for the receiver's own authentication."
-          placeholder="Authorization"
-          autoComplete="off"
-          key={form.key("headerName")}
-          {...form.getInputProps("headerName")}
-        />
-
-        <SecretField
-          label="Header value"
-          clearable
-          disabled={values.headerName.trim() === ""}
-          status={notifier?.secrets.headerValue ?? null}
-          mode={values.headerValueMode}
-          value={values.headerValue}
-          error={form.errors.headerValue}
-          onModeChange={(mode) => {
-            form.setFieldValue("headerValueMode", mode);
-          }}
-          onValueChange={(value) => {
-            form.setFieldValue("headerValue", value);
-          }}
-        />
+        {renderTypeFields(form)}
 
         <Divider label="Test" labelPosition="left" />
 
         <Stack gap="xs">
           <Text size="sm" c="dimmed">
-            Sends one signed request with no trades in it, using the values in this form. Nothing is
-            saved.
-            {debugOverrideActive &&
-              " Debug mode is on, so the test goes to the debug inbox, not to this URL."}
+            {testDescription}
+            {debugOverrideActive && ` ${testDescriptionInDebugMode}`}
           </Text>
           <Group>
             <Button

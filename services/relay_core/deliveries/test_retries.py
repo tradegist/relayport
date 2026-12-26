@@ -10,8 +10,6 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import httpx
-
 from relay_core.console_db.connection import connect as connect_console_db
 from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries import retries as retries_module
@@ -28,8 +26,10 @@ from relay_core.encryption import loaded_key
 from relay_core.encryption.stored_value import UnknownKeyError
 from relay_core.encryption.test_support import OTHER_KEY
 from relay_core.notifier.models import WebhookPayloadTrades
-from relay_core.notifier.records import WebhookRecord, build_notifier, row_from_record
-from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.notifier.records import build_notifier, row_from_record
+from relay_core.notifier.test_support import failure_with_retry_answers, rejected_with
+from relay_core.notifier.webhook.record import WebhookRecord
+from relay_core.notifier.webhook.settings import WebhookSecrets, WebhookSettings
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import BuySell, Trade
@@ -75,14 +75,6 @@ _RECORD = WebhookRecord(
 )
 
 
-def _http_error(status: int) -> httpx.HTTPStatusError:
-    request = httpx.Request("POST", _URL)
-    return httpx.HTTPStatusError(
-        f"Server error for url '{_URL}'", request=request,
-        response=httpx.Response(status, request=request),
-    )
-
-
 class _RetryTestCase(unittest.TestCase):
     """A throwaway deliveries db and console db; WebhookNotifier.send is mocked."""
 
@@ -100,7 +92,7 @@ class _RetryTestCase(unittest.TestCase):
         self.addCleanup(env_patcher.stop)
         os.environ.pop("DEBUG_WEBHOOK_PATH", None)
 
-        send_patcher = patch("relay_core.notifier.webhook.WebhookNotifier.send")
+        send_patcher = patch("relay_core.notifier.webhook.notifier.WebhookNotifier.send")
         self.mock_send = send_patcher.start()
         self.addCleanup(send_patcher.stop)
         alert_patcher = patch.object(retries_module, "send_alert")
@@ -175,7 +167,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
     def test_failed_retry_is_rescheduled_with_the_next_delay(self) -> None:
         self._store_notifier()
         self._queue()
-        self.mock_send.side_effect = _http_error(503)
+        self.mock_send.side_effect = rejected_with(503)
         self._run()
 
         row = self._row()
@@ -189,7 +181,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
     def test_gives_up_after_the_last_delay_and_alerts(self) -> None:
         self._store_notifier()
         self._queue()
-        self.mock_send.side_effect = _http_error(503)
+        self.mock_send.side_effect = rejected_with(503)
         now = _NOW
         for _ in range(3):  # one retry per configured delay
             self._run(now)
@@ -219,7 +211,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
     def test_rejected_payload_is_not_retried_again(self) -> None:
         self._store_notifier()
         self._queue()
-        self.mock_send.side_effect = _http_error(400)
+        self.mock_send.side_effect = rejected_with(400)
         self._run()
         row = self._row()
         self.assertEqual((row["state"], row["last_error"]), ("failed", "HTTP 400"))
@@ -228,7 +220,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
     def test_failure_is_logged_without_the_destination(self) -> None:
         self._store_notifier()
         self._queue()
-        self.mock_send.side_effect = _http_error(503)
+        self.mock_send.side_effect = rejected_with(503)
         with self.assertLogs("deliveries.retries", level="WARNING") as captured:
             self._run()
         self.assertNotIn("do-not-log", "\n".join(captured.output))
@@ -396,6 +388,43 @@ class TestRetryDueDeliveries(_RetryTestCase):
             self.assertEqual(self._run(), 2)
         self.assertEqual(self._row()["state"], "retrying")  # tried again next cycle
         self.assertEqual(self._row(other)["state"], "delivered")
+
+
+class TestFailureSaysWhetherToRetryLater(_RetryTestCase):
+    """The worker reschedules on ``can_retry_later`` alone, whatever ``can_retry_now`` says."""
+
+    def test_failure_to_retry_later_but_not_now_is_rescheduled(self) -> None:
+        self._store_notifier()
+        self._queue()
+        self.mock_send.side_effect = failure_with_retry_answers(
+            can_retry_now=False, can_retry_later=True,
+        )
+        self._run()
+
+        row = self._row()
+        self.assertEqual((row["state"], row["last_error"]), ("retrying", "Over the quota"))
+        self.assertEqual((row["attempts"], row["retry_count"]), (2, 1))
+        # Delays are 60,300,900: the first retry ran, the second is in 300 s.
+        self.assertEqual(row["next_attempt_at"], _NOW + 300)
+        self.assertIsNotNone(row["payload"])
+        self.mock_alert.assert_not_called()
+
+    def test_failure_to_retry_now_but_not_later_ends_as_failed(self) -> None:
+        self._store_notifier()
+        self._queue()
+        self.mock_send.side_effect = failure_with_retry_answers(
+            can_retry_now=True, can_retry_later=False,
+        )
+        self._run()
+
+        row = self._row()
+        self.assertEqual((row["state"], row["last_error"]), ("failed", "Over the quota"))
+        self.assertEqual((row["attempts"], row["retry_count"]), (2, 1))
+        self.assertIsNone(row["next_attempt_at"])
+        self.assertIsNone(row["payload"])
+        # Sent once: the worker makes no attempt of its own within a cycle.
+        self.mock_send.assert_called_once_with(_PAYLOAD)
+        self.mock_alert.assert_called_once()
 
 
 class TestRetriesAreHandledForTheirOwnerOnly(_RetryTestCase):

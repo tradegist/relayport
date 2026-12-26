@@ -146,7 +146,7 @@ def test_notifier_lifecycle(console_api: httpx.Client) -> None:
 
         patched = console_api.patch(
             f"{CONSOLE_API}/notifiers/{notifier_id}",
-            json={"name": "e2e renamed", "enabled": False},
+            json={"type": "webhook", "name": "e2e renamed", "enabled": False},
         )
         assert patched.status_code == 200, patched.text
         assert patched.json()["name"] == "e2e renamed"

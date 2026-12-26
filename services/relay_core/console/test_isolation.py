@@ -158,7 +158,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
 
         resp = await self.client.patch(
             f"{NOTIFIERS_PATH}/{admins_id}",
-            json={"enabled": False, "settings": {"url": _USERS_URL}}, headers=user,
+            json={"type": "webhook", "enabled": False, "settings": {"url": _USERS_URL}}, headers=user,
         )
 
         self.assertEqual(resp.status, 404)
@@ -171,7 +171,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         user = await self._login_as_user()
         created = await self._create(user, settings={"url": _USERS_URL})
         resp = await self.client.patch(
-            f"{NOTIFIERS_PATH}/{created['id']}", json={"relays": ["kraken"]}, headers=user,
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"type": "webhook", "relays": ["kraken"]}, headers=user,
         )
         self.assertEqual(resp.status, 400)
         self.assertEqual(self._live_ids("kraken"), [])
@@ -189,7 +189,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         self.assertEqual(self._live_ids("ibkr"), [admins_id])
 
     @covers("POST", _NOTIFIER_TEST_PATH)
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_testing_another_users_notifier_sends_nothing(
         self, mock_post: MagicMock,
     ) -> None:
@@ -199,14 +199,14 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         resp = await self.client.post(f"{NOTIFIERS_PATH}/{admins_id}/test", headers=user)
         with_patch = await self.client.post(
             f"{NOTIFIERS_PATH}/{admins_id}/test",
-            json={"settings": {"url": _USERS_URL}}, headers=user,
+            json={"type": "webhook", "settings": {"url": _USERS_URL}}, headers=user,
         )
 
         self.assertEqual((resp.status, with_patch.status), (404, 404))
         mock_post.assert_not_called()
 
     @covers("POST", _UNSAVED_TEST_PATH)
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_unsaved_test_delivery_is_sent_as_the_callers_own_relay(
         self, mock_post: MagicMock,
     ) -> None:
@@ -285,7 +285,7 @@ class TestTradesReachTheOwnersNotifiersOnly(_TwoUsersTestCase):
         )
 
     @patch("relay_core.notifier.log_payload")
-    @patch("relay_core.notifier.webhook.httpx.post")
+    @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_each_relay_sends_to_its_owners_destination(
         self, mock_post: MagicMock, _audit: MagicMock,
     ) -> None:

@@ -3,7 +3,6 @@
 import hashlib
 import hmac
 import logging
-import os
 from dataclasses import dataclass
 from typing import Self
 
@@ -14,12 +13,10 @@ from relay_core.env import get_env
 from relay_core.owner_id import OwnerId
 from shared import redact_url, safe_http_error_context
 
-from .base import BaseNotifier, describe_notifier
+from ..base import EnvBuildableNotifier, NotifierSendError, describe_notifier
+from ..debug_inbox import debug_webhook_url
 
 log = logging.getLogger("notifier.webhook")
-
-_DEBUG_SERVICE_NAME = "debug"
-_DEBUG_SERVICE_PORT = 9000
 
 # Generous read budget: receivers that only ack after processing (or that
 # sit on a cold-started serverless runtime) can take well over 10s to
@@ -31,10 +28,6 @@ _TIMEOUT = httpx.Timeout(10.0, read=30.0)
 # ---------------------------------------------------------------------------
 # Env var getters — single source of truth, .strip() applied once
 # ---------------------------------------------------------------------------
-
-def get_debug_webhook_path() -> str:
-    return os.environ.get("DEBUG_WEBHOOK_PATH", "").strip()
-
 
 def _get_target_webhook_url(prefix: str, suffix: str) -> str:
     return get_env("TARGET_WEBHOOK_URL", prefix, suffix)
@@ -52,18 +45,37 @@ def _get_webhook_header_value(prefix: str, suffix: str) -> str:
     return get_env("WEBHOOK_HEADER_VALUE", prefix, suffix)
 
 
-def debug_webhook_url() -> str:
-    """Return the debug inbox URL, or ``""`` when no override is active.
+def _rejected(exc: httpx.HTTPStatusError) -> NotifierSendError:
+    """The receiver answered with an error status. Only a 5xx is worth another try."""
+    response = exc.response
+    # Surface a sanitised diagnostic context (request-id, capped
+    # text/json body) so downstream logs and alert emails can
+    # show *why* the receiver rejected the request without
+    # echoing arbitrary HTML/binary content.
+    context = safe_http_error_context(response)
+    status_line = f"HTTP {response.status_code} {response.reason_phrase}".strip()
+    is_temporary = response.status_code >= 500
+    return NotifierSendError(
+        f"{exc} — {context}" if context else str(exc),
+        reason=f"HTTP {response.status_code}",
+        test_detail=f"{status_line} — {context}" if context else status_line,
+        was_rejected=True,
+        can_retry_now=is_temporary,
+        can_retry_later=is_temporary,
+    )
 
-    When ``DEBUG_WEBHOOK_PATH`` is set, every webhook is routed to the debug
-    service (container-to-container) instead of its configured target.
-    """
-    debug_path = get_debug_webhook_path()
-    if not debug_path:
-        return ""
-    return (
-        f"http://{_DEBUG_SERVICE_NAME}:{_DEBUG_SERVICE_PORT}/debug/webhook/"
-        f"{debug_path}"
+
+def _not_reached(exc: httpx.HTTPError) -> NotifierSendError:
+    """A timeout or a network error: no answer, so another try may work."""
+    # The type only: the message of a transport error can embed the full URL.
+    kind = type(exc).__name__
+    return NotifierSendError(
+        str(exc),
+        reason=kind,
+        test_detail=f"Could not reach the destination ({kind})",
+        was_rejected=False,
+        can_retry_now=True,
+        can_retry_later=True,
     )
 
 
@@ -82,7 +94,7 @@ class WebhookConfig:
     header_value: str = ""
 
 
-class WebhookNotifier(BaseNotifier):
+class WebhookNotifier(EnvBuildableNotifier):
     """Send JSON payloads to a webhook URL with HMAC-SHA256 signature."""
 
     name = "webhook"
@@ -203,26 +215,18 @@ class WebhookNotifier(BaseNotifier):
         if self._header_name:
             headers[self._header_name] = self._header_value
 
-        resp = httpx.post(
-            self._url,
-            content=body,
-            headers=headers,
-            timeout=_TIMEOUT,
-        )
         try:
+            resp = httpx.post(
+                self._url,
+                content=body,
+                headers=headers,
+                timeout=_TIMEOUT,
+            )
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
-            # Surface a sanitised diagnostic context (request-id, capped
-            # text/json body) so downstream logs and alert emails can
-            # show *why* the receiver rejected the request without
-            # echoing arbitrary HTML/binary content.
-            context = safe_http_error_context(exc.response)
-            msg = f"{exc} — {context}" if context else str(exc)
-            raise httpx.HTTPStatusError(
-                msg,
-                request=exc.request,
-                response=exc.response,
-            ) from exc
+            raise _rejected(exc) from exc
+        except httpx.HTTPError as exc:
+            raise _not_reached(exc) from exc
         if self.owner_id is None:
             log.info("Webhook sent — status %d", resp.status_code)
         else:

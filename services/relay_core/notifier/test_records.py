@@ -11,13 +11,13 @@ from unittest.mock import patch
 
 from relay_core.console_db.notifiers import NotifierRow, StoreCorruptError
 from relay_core.notifier.records import (
-    WebhookRecord,
     build_notifier,
     record_from_row,
     row_from_record,
 )
-from relay_core.notifier.webhook import WebhookNotifier
-from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.notifier.webhook.notifier import WebhookNotifier
+from relay_core.notifier.webhook.record import WebhookRecord
+from relay_core.notifier.webhook.settings import WebhookSecrets, WebhookSettings
 from relay_core.owner_id import OwnerId
 
 _NOW = "2026-01-01T00:00:00Z"

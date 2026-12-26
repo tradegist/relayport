@@ -52,10 +52,12 @@ export interface WebhookSecrets {
 /**
  * Partial update. Omitted fields keep their stored value.
  *
- * ``relays`` distinguishes omitted (keep) from explicit ``null`` (every
- * relay). ``settings`` replaces the whole settings object when present.
+ * ``type`` is required and must be the stored one. ``relays``
+ * distinguishes omitted (keep) from explicit ``null`` (every relay).
+ * ``settings`` replaces the whole settings object when present.
  */
 export interface WebhookNotifierPatch {
+  type: NotifierType;
   name?: string;
   enabled?: boolean;
   relays?: string[] | null;

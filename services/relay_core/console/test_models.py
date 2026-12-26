@@ -37,6 +37,9 @@ class TestPatchSchemaNullability(unittest.TestCase):
                 self.assertNotIn("default", prop)
                 self.assertNotIn(field, model.model_json_schema().get("required", []))
 
+    def test_type_is_the_only_field_a_patch_must_have(self) -> None:
+        self.assertEqual(WebhookNotifierPatch.model_json_schema()["required"], ["type"])
+
     def test_fields_where_null_means_something_keep_it(self) -> None:
         # relays: null = every relay. headerValue: null = clear it.
         cases: list[tuple[type[BaseModel], str]] = [

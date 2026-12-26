@@ -1,5 +1,50 @@
 {
   "$defs": {
+    "WebhookNotifierCreate": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/NotifierType"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "relays": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settings": {
+          "$ref": "#/$defs/WebhookSettings"
+        },
+        "secrets": {
+          "$ref": "#/$defs/WebhookSecrets"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "enabled",
+        "relays",
+        "settings",
+        "secrets"
+      ],
+      "title": "WebhookNotifierCreate",
+      "type": "object"
+    },
     "WebhookSecrets": {
       "additionalProperties": false,
       "description": "Webhook secrets as submitted on create. Never returned by the API.",
@@ -52,86 +97,26 @@
       "title": "WebhookSettings",
       "type": "object"
     },
-    "WebhookNotifierCreate": {
-      "additionalProperties": false,
-      "properties": {
-        "type": {
-          "$ref": "#/$defs/NotifierType"
-        },
-        "name": {
-          "maxLength": 80,
-          "minLength": 1,
-          "type": "string"
-        },
-        "enabled": {
-          "type": "boolean"
-        },
-        "relays": {
-          "anyOf": [
-            {
-              "items": {
-                "type": "string"
-              },
-              "type": "array"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "settings": {
-          "$ref": "#/$defs/WebhookSettings"
-        },
-        "secrets": {
-          "$ref": "#/$defs/WebhookSecrets"
-        }
-      },
-      "required": [
-        "type",
-        "name",
-        "enabled",
-        "relays",
-        "settings",
-        "secrets"
-      ],
-      "title": "WebhookNotifierCreate",
-      "type": "object"
-    },
     "NotifierCreate": {
-      "allOf": [
+      "discriminator": {
+        "mapping": {
+          "webhook": "#/$defs/WebhookNotifierCreate"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
         {
           "$ref": "#/$defs/WebhookNotifierCreate"
         }
       ]
     },
-    "WebhookSecretsPatch": {
-      "additionalProperties": false,
-      "description": "Secret changes on update.\n\nFor each field: omitted = keep the stored value, a string = replace it,\nexplicit ``null`` = clear it. ``secret`` is required, so it cannot be\ncleared.",
-      "properties": {
-        "secret": {
-          "maxLength": 512,
-          "minLength": 1,
-          "type": "string"
-        },
-        "headerValue": {
-          "anyOf": [
-            {
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        }
-      },
-      "title": "WebhookSecretsPatch",
-      "type": "object"
-    },
     "WebhookNotifierPatch": {
       "additionalProperties": false,
-      "description": "Partial update. Omitted fields keep their stored value.\n\n``relays`` distinguishes omitted (keep) from explicit ``null`` (every\nrelay). ``settings`` replaces the whole settings object when present.",
+      "description": "Partial update. Omitted fields keep their stored value.\n\n``type`` is required and must be the stored one. ``relays``\ndistinguishes omitted (keep) from explicit ``null`` (every relay).\n``settings`` replaces the whole settings object when present.",
       "properties": {
+        "type": {
+          "$ref": "#/$defs/NotifierType"
+        },
         "name": {
           "maxLength": 80,
           "minLength": 1,
@@ -161,11 +146,44 @@
           "$ref": "#/$defs/WebhookSecretsPatch"
         }
       },
+      "required": [
+        "type"
+      ],
       "title": "WebhookNotifierPatch",
       "type": "object"
     },
+    "WebhookSecretsPatch": {
+      "additionalProperties": false,
+      "description": "Secret changes on update.\n\nFor each field: omitted = keep the stored value, a string = replace it,\nexplicit ``null`` = clear it. ``secret`` is required, so it cannot be\ncleared.",
+      "properties": {
+        "secret": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "headerValue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "title": "WebhookSecretsPatch",
+      "type": "object"
+    },
     "NotifierPatch": {
-      "allOf": [
+      "discriminator": {
+        "mapping": {
+          "webhook": "#/$defs/WebhookNotifierPatch"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
         {
           "$ref": "#/$defs/WebhookNotifierPatch"
         }
@@ -194,23 +212,6 @@
         "hint"
       ],
       "title": "SecretStatus",
-      "type": "object"
-    },
-    "WebhookSecretsView": {
-      "additionalProperties": false,
-      "properties": {
-        "secret": {
-          "$ref": "#/$defs/SecretStatus"
-        },
-        "headerValue": {
-          "$ref": "#/$defs/SecretStatus"
-        }
-      },
-      "required": [
-        "secret",
-        "headerValue"
-      ],
-      "title": "WebhookSecretsView",
       "type": "object"
     },
     "WebhookNotifierView": {
@@ -268,8 +269,31 @@
       "title": "WebhookNotifierView",
       "type": "object"
     },
+    "WebhookSecretsView": {
+      "additionalProperties": false,
+      "properties": {
+        "secret": {
+          "$ref": "#/$defs/SecretStatus"
+        },
+        "headerValue": {
+          "$ref": "#/$defs/SecretStatus"
+        }
+      },
+      "required": [
+        "secret",
+        "headerValue"
+      ],
+      "title": "WebhookSecretsView",
+      "type": "object"
+    },
     "NotifierView": {
-      "allOf": [
+      "discriminator": {
+        "mapping": {
+          "webhook": "#/$defs/WebhookNotifierView"
+        },
+        "propertyName": "type"
+      },
+      "oneOf": [
         {
           "$ref": "#/$defs/WebhookNotifierView"
         }
@@ -325,7 +349,17 @@
       "properties": {
         "notifiers": {
           "items": {
-            "$ref": "#/$defs/WebhookNotifierView"
+            "discriminator": {
+              "mapping": {
+                "webhook": "#/$defs/WebhookNotifierView"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/WebhookNotifierView"
+              }
+            ]
           },
           "type": "array"
         },

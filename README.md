@@ -1027,11 +1027,13 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | `GET`    | `/notifiers`            | List notifiers, with each one's delivery summary (`deliverySummaries`)  |
 | `POST`   | `/notifiers`            | Create a notifier                                                       |
 | `GET`    | `/notifiers/{id}`       | Read one notifier                                                       |
-| `PATCH`  | `/notifiers/{id}`       | Update a notifier (omitted fields are kept)                             |
+| `PATCH`  | `/notifiers/{id}`       | Update a notifier (`type` is required, other omitted fields are kept)   |
 | `DELETE` | `/notifiers/{id}`       | Delete a notifier                                                       |
 | `POST`   | `/notifiers/test`       | Test delivery with the submitted, unsaved values                        |
 | `POST`   | `/notifiers/{id}/test`  | Test delivery with the saved values; an optional body is applied as a patch for the test only |
 | `GET`    | `/relays`               | Relays this instance runs, each with its `id`, `broker` and `name`      |
+
+**A patch names the notifier's type.** The body of `PATCH /notifiers/{id}`, and the optional body of `POST /notifiers/{id}/test`, must hold `"type": "webhook"`: it says which fields the patch can have. It must be the stored type, which cannot change; a missing or different one is a `400` with a `type` field error.
 
 **Secrets are write-only.** Responses never contain a secret — only `{"isSet": true, "hint": "ab12"}` (the last four characters, and only for secrets of 16+ characters). On `PATCH`, an omitted secret is kept, a string replaces it, and an explicit `null` clears it (the signing secret is required and cannot be cleared).
 

@@ -93,7 +93,9 @@ def json_errors(handler: Handler) -> Handler:
     return wrapper
 
 
-def _field_errors(exc: ValidationError) -> tuple[dict[str, str], list[str]]:
+def _field_errors(
+    exc: ValidationError, *, union_key: str | None,
+) -> tuple[dict[str, str], list[str]]:
     """Split validation errors into per-field messages and general ones.
 
     Uses ``include_input=False``: the rejected input can be a secret.
@@ -101,8 +103,20 @@ def _field_errors(exc: ValidationError) -> tuple[dict[str, str], list[str]]:
     fields: dict[str, str] = {}
     general: list[str] = []
     for err in exc.errors(include_input=False, include_url=False):
+        loc = err["loc"]
         message = err["msg"].removeprefix(_VALUE_ERROR_PREFIX)
-        path = ".".join(str(part) for part in err["loc"])
+        if union_key is not None:
+            if err["type"] == "union_tag_not_found":
+                loc, message = (union_key,), "Field required"
+            elif err["type"] == "union_tag_invalid":
+                expected = err["ctx"]["expected_tags"].replace(", ", " or ")
+                loc, message = (union_key,), f"Input should be {expected}"
+            elif err["type"] == "model_attributes_type":
+                message = "Input should be a valid dictionary"
+            else:
+                # Starts with the member that was chosen ("webhook").
+                loc = loc[1:]
+        path = ".".join(str(part) for part in loc)
         if path:
             fields.setdefault(path, message)
         else:
@@ -110,8 +124,16 @@ def _field_errors(exc: ValidationError) -> tuple[dict[str, str], list[str]]:
     return fields, general
 
 
-def validation_error(exc: ValidationError) -> ApiError:
-    fields, general = _field_errors(exc)
+def validation_error(exc: ValidationError, *, union_key: str | None = None) -> ApiError:
+    """The ``400`` for a request body that does not validate.
+
+    *union_key* is the field that tells the members of a union apart, when
+    the body was validated against one. Pydantic then names the member in
+    each path (``webhook.settings.url``) and reports a missing or unknown
+    member against no field. Both are put back in terms of the body the
+    caller sent: ``settings.url``, and an error on *union_key*.
+    """
+    fields, general = _field_errors(exc, union_key=union_key)
     message = "; ".join(general) if general else "Invalid request"
     return ApiError(400, message, fields=fields or None)
 
