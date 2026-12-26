@@ -19,9 +19,13 @@ from relay_core.notifier import (
     is_transient_failure,
     notify,
 )
-from relay_core.notifier.base import BaseNotifier, NotifierSendError
+from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
-from relay_core.notifier.test_support import not_reached, rejected_with
+from relay_core.notifier.test_support import (
+    failure_with_retry_answers,
+    not_reached,
+    rejected_with,
+)
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import BuySell, Trade
@@ -324,12 +328,6 @@ class TestRetriesTurnedOff(_RecordingTestCase):
 class TestFailureSaysWhetherToRetry(_RecordingTestCase):
     """Trying again at once and trying again later are two separate answers."""
 
-    def _failure(self, *, now: bool, later: bool) -> NotifierSendError:
-        return NotifierSendError(
-            "over the quota", reason="Over the quota", test_detail="Over the quota",
-            was_rejected=True, can_retry_now=now, can_retry_later=later,
-        )
-
     def test_each_flag_decides_its_own_retry(self) -> None:
         for now, later, attempts, state in (
             (True, False, 3, "failed"),
@@ -337,9 +335,8 @@ class TestFailureSaysWhetherToRetry(_RecordingTestCase):
         ):
             with self.subTest(now=now, later=later):
                 payload = _payload(_trade(order_id=f"{now}-{later}"))
-                failing = _FakeNotifier(
-                    f"{now}-{later}", errors=[self._failure(now=now, later=later)] * 3,
-                )
+                failure = failure_with_retry_answers(can_retry_now=now, can_retry_later=later)
+                failing = _FakeNotifier(f"{now}-{later}", errors=[failure] * 3)
                 self._notify([_FakeNotifier("a"), failing], payload, retries=2)
                 self.assertEqual(len(failing.sent), attempts)
                 row = self._rows()[failing.instance_label]
@@ -348,7 +345,7 @@ class TestFailureSaysWhetherToRetry(_RecordingTestCase):
     def test_the_listener_backoff_follows_later(self) -> None:
         for now, later in ((True, False), (False, True)):
             with self.subTest(now=now, later=later):
-                failure = self._failure(now=now, later=later)
+                failure = failure_with_retry_answers(can_retry_now=now, can_retry_later=later)
                 self.assertIs(
                     is_transient_failure(NotificationError([("N", failure)])), later,
                 )

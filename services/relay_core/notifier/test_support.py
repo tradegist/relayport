@@ -23,3 +23,11 @@ def not_reached(kind: str = "ConnectError") -> NotifierSendError:
         reason=kind, test_detail=f"Could not reach the destination ({kind})",
         was_rejected=False, can_retry_now=True, can_retry_later=True,
     )
+
+
+def failure_with_retry_answers(*, can_retry_now: bool, can_retry_later: bool) -> NotifierSendError:
+    """A rejected send whose two retry answers are chosen by the test, so that they can differ."""
+    return NotifierSendError(
+        "over the quota", reason="Over the quota", test_detail="Over the quota",
+        was_rejected=True, can_retry_now=can_retry_now, can_retry_later=can_retry_later,
+    )

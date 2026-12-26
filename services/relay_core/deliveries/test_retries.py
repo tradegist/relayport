@@ -27,7 +27,7 @@ from relay_core.encryption.stored_value import UnknownKeyError
 from relay_core.encryption.test_support import OTHER_KEY
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.records import build_notifier, row_from_record
-from relay_core.notifier.test_support import rejected_with
+from relay_core.notifier.test_support import failure_with_retry_answers, rejected_with
 from relay_core.notifier.webhook.record import WebhookRecord
 from relay_core.notifier.webhook.settings import WebhookSecrets, WebhookSettings
 from relay_core.owner_id import OwnerId
@@ -388,6 +388,43 @@ class TestRetryDueDeliveries(_RetryTestCase):
             self.assertEqual(self._run(), 2)
         self.assertEqual(self._row()["state"], "retrying")  # tried again next cycle
         self.assertEqual(self._row(other)["state"], "delivered")
+
+
+class TestFailureSaysWhetherToRetryLater(_RetryTestCase):
+    """The worker reschedules on ``can_retry_later`` alone, whatever ``can_retry_now`` says."""
+
+    def test_failure_to_retry_later_but_not_now_is_rescheduled(self) -> None:
+        self._store_notifier()
+        self._queue()
+        self.mock_send.side_effect = failure_with_retry_answers(
+            can_retry_now=False, can_retry_later=True,
+        )
+        self._run()
+
+        row = self._row()
+        self.assertEqual((row["state"], row["last_error"]), ("retrying", "Over the quota"))
+        self.assertEqual((row["attempts"], row["retry_count"]), (2, 1))
+        # Delays are 60,300,900: the first retry ran, the second is in 300 s.
+        self.assertEqual(row["next_attempt_at"], _NOW + 300)
+        self.assertIsNotNone(row["payload"])
+        self.mock_alert.assert_not_called()
+
+    def test_failure_to_retry_now_but_not_later_ends_as_failed(self) -> None:
+        self._store_notifier()
+        self._queue()
+        self.mock_send.side_effect = failure_with_retry_answers(
+            can_retry_now=True, can_retry_later=False,
+        )
+        self._run()
+
+        row = self._row()
+        self.assertEqual((row["state"], row["last_error"]), ("failed", "Over the quota"))
+        self.assertEqual((row["attempts"], row["retry_count"]), (2, 1))
+        self.assertIsNone(row["next_attempt_at"])
+        self.assertIsNone(row["payload"])
+        # Sent once: the worker makes no attempt of its own within a cycle.
+        self.mock_send.assert_called_once_with(_PAYLOAD)
+        self.mock_alert.assert_called_once()
 
 
 class TestRetriesAreHandledForTheirOwnerOnly(_RetryTestCase):

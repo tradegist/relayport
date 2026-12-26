@@ -126,8 +126,8 @@ class TestWebhookNotifier:
         assert timeout.connect == 10.0
 
     @patch("notifier.webhook.notifier.httpx.post")
-    def test_network_error_raises(self, mock_post: MagicMock) -> None:
-        """Network failure propagates so callers can retry."""
+    def test_network_error_raises_a_send_error(self, mock_post: MagicMock) -> None:
+        """A network failure leaves ``send`` as a ``NotifierSendError``."""
         import httpx
 
         mock_post.side_effect = httpx.ConnectError("connection refused")
@@ -142,8 +142,8 @@ class TestWebhookNotifier:
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
     @patch("notifier.webhook.notifier.httpx.post")
-    def test_5xx_raises_status_error(self, mock_post: MagicMock) -> None:
-        """Server error (5xx) propagates via raise_for_status()."""
+    def test_5xx_raises_a_send_error(self, mock_post: MagicMock) -> None:
+        """A server error (5xx) leaves ``send`` as a ``NotifierSendError``."""
         import httpx
 
         resp = MagicMock()
@@ -163,8 +163,8 @@ class TestWebhookNotifier:
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
     @patch("notifier.webhook.notifier.httpx.post")
-    def test_4xx_raises_status_error(self, mock_post: MagicMock) -> None:
-        """Client error (4xx) propagates immediately."""
+    def test_4xx_raises_a_send_error(self, mock_post: MagicMock) -> None:
+        """A client error (4xx) leaves ``send`` as a ``NotifierSendError``."""
         import httpx
 
         resp = MagicMock()
