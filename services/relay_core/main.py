@@ -19,12 +19,14 @@ from .console.auth.users import sync_admin_from_env
 from .console.settings import is_web_console_enabled
 from .console_db.connection import connect as connect_console_db
 from .console_db.migration import adopt_legacy_notifiers, copy_legacy_console_db
+from .console_db.settings import LEGACY_CONSOLE_DB_FILE_NAME
 from .console_db.users import owner_id_of_user
 from .context import init_relays
 from .dedup import get_retention_days
 from .deliveries.migration import migrate_legacy_deliveries_db
 from .deliveries.recorder import RetryNotQueuedError
 from .deliveries.retries import run_delivery_retries, validate_delivery_settings
+from .deliveries.settings import LEGACY_DELIVERIES_DB_FILE_NAME
 from .deliveries.store import connect as connect_deliveries_db
 from .health import OutageAlert, OutageTracker, format_duration
 from .listener_engine import start_listener
@@ -198,8 +200,12 @@ def prepare_console_dbs(*, now: int) -> OwnerId:
         raise SystemExit(
             f"{exc}. A file written by a newer RelayPort needs that version. If "
             "CONSOLE_DB_PATH or DELIVERIES_DB_PATH names a file kept from an "
-            "older RelayPort, give it another file name: the older file next "
-            "to it is then copied into it."
+            "older RelayPort, set it to a new file name in the same directory, "
+            f"and name the older file {LEGACY_CONSOLE_DB_FILE_NAME} (console db) "
+            f"or {LEGACY_DELIVERIES_DB_FILE_NAME} (deliveries db): only a file "
+            "with that name is copied into the new one. If a file with the older "
+            "file's name plus -wal is next to it, rename that one the same way: "
+            "it can hold rows not yet in the older file."
         ) from exc
     except (sqlite3.Error, OSError) as exc:
         # The type only: the message can hold a file path.

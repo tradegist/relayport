@@ -459,6 +459,30 @@ class TestPrepareConsoleDbs(unittest.TestCase):
         self.assertIn("no schema version", str(ctx.exception))
         self.assertIn("CONSOLE_DB_PATH", str(ctx.exception))
 
+    def test_following_that_message_copies_older_files_with_custom_names(self) -> None:
+        self._create_legacy_files()
+        (self.dir / "console.db").rename(self.dir / "my-console.db")
+        (self.dir / "deliveries.db").rename(self.dir / "my-deliveries.db")
+        with patch.dict(os.environ, {
+            "CONSOLE_DB_PATH": str(self.dir / "my-console.db"),
+            "DELIVERIES_DB_PATH": str(self.dir / "my-deliveries.db"),
+        }), self.assertRaises(SystemExit) as ctx:
+            prepare_console_dbs(now=100)
+        message = str(ctx.exception)
+        self.assertIn("a new file name in the same directory", message)
+        self.assertIn("name the older file console.db (console db)", message)
+        self.assertIn("or deliveries.db (deliveries db)", message)
+        self.assertIn("plus -wal", message)
+
+        # What the message says to do; setUp already sets the new names.
+        (self.dir / "my-console.db").rename(self.dir / "console.db")
+        (self.dir / "my-deliveries.db").rename(self.dir / "deliveries.db")
+        admin = prepare_console_dbs(now=200)
+        self.assertEqual(self._notifier_ids_of(admin), ["n1"])
+        with connect_deliveries_db() as conn:
+            rows = conn.execute("SELECT owner_id, delivery_id FROM deliveries").fetchall()
+        self.assertEqual(rows, [(admin, "d1")])
+
     def test_file_that_cannot_be_written_stops_the_start_without_naming_its_path(self) -> None:
         self.dir.mkdir(parents=True)
         blocker = self.dir / "not-a-directory"

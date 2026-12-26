@@ -1,10 +1,13 @@
 """Unit tests for SQLite files that carry a schema version."""
 
+import fcntl
 import hashlib
 import sqlite3
 import stat
 import tempfile
+import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from relay_core.versioned_db import SchemaVersionError, copy_legacy_db, open_versioned_db
@@ -202,6 +205,55 @@ class TestCopyLegacyDb(_TempDirTestCase):
         leftover.write_bytes(b"half a copy")
         self.assertTrue(self._copy())
         self.assertFalse(leftover.exists())
+
+    def test_of_two_overlapping_calls_one_makes_the_file_and_the_other_waits(self) -> None:
+        self._create_legacy()
+        real_flock = fcntl.flock
+        first_is_upgrading = threading.Event()
+        second_is_at_the_lock = threading.Event()
+        upgrade_count = 0
+        results: dict[str, bool | Exception] = {}
+
+        def flock(descriptor: int, operation: int) -> None:
+            if first_is_upgrading.is_set():
+                second_is_at_the_lock.set()
+            real_flock(descriptor, operation)
+
+        def upgrade(conn: sqlite3.Connection) -> None:
+            nonlocal upgrade_count
+            upgrade_count += 1
+            if not first_is_upgrading.is_set():
+                first_is_upgrading.set()
+                second_is_at_the_lock.wait(timeout=5)
+            self._upgrade(conn)
+
+        def copy(name: str) -> None:
+            try:
+                results[name] = copy_legacy_db(
+                    legacy_path=self.legacy_path, new_path=self.path, schema_version=3,
+                    upgrade=upgrade,
+                )
+            except Exception as exc:
+                results[name] = exc
+
+        with unittest.mock.patch("relay_core.versioned_db.fcntl.flock", flock):
+            first = threading.Thread(target=copy, args=("first",))
+            second = threading.Thread(target=copy, args=("second",))
+            first.start()
+            self.assertTrue(first_is_upgrading.wait(timeout=5))
+            second.start()
+            first.join(timeout=10)
+            second.join(timeout=10)
+
+        self.assertEqual(results, {"first": True, "second": False})
+        self.assertEqual(upgrade_count, 1)
+        self.assertEqual(
+            sorted(p.name for p in self.dir.iterdir()), ["things.db", "things.sqlite"],
+        )
+        self.assertEqual(
+            self._open().execute("SELECT name, owner FROM things").fetchall(),
+            [("from-legacy", "admin")],
+        )
 
 
 if __name__ == "__main__":

@@ -15,10 +15,11 @@ caller opens its own connection inside the thread that uses it.
 """
 
 import contextlib
+import fcntl
 import os
 import sqlite3
 import tempfile
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from pathlib import Path
 
 _WORKING_COPY_SUFFIX = ".migrating"
@@ -127,8 +128,28 @@ def drop_tables_except(conn: sqlite3.Connection, kept_tables: Collection[str]) -
             conn.execute(f'DROP TABLE "{name}"')
 
 
+@contextlib.contextmanager
+def _exclusive_directory_lock(directory: Path) -> Iterator[None]:
+    """Hold an exclusive lock on *directory*, waiting for another holder.
+
+    The lock is on the directory itself, so it leaves no lock file behind,
+    and the system releases it when the process ends, however it ends. It
+    only keeps out callers that take it too, not SQLite connections.
+    """
+    descriptor = os.open(directory, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def _remove_working_copies(new_path: Path) -> None:
-    """Delete working copies an interrupted ``copy_legacy_db`` left behind."""
+    """Delete every working copy made for *new_path*.
+
+    Call it with the directory locked: without the lock, a working copy may
+    be one that another process is still upgrading.
+    """
     pattern = f"{new_path.name}.*{_WORKING_COPY_SUFFIX}*"
     for leftover in new_path.parent.glob(pattern):
         leftover.unlink(missing_ok=True)
@@ -158,12 +179,30 @@ def copy_legacy_db(
     The new file appears complete or not at all, so an interrupted run is
     simply done again from the legacy file at the next start.
 
+    Calls that overlap, from two processes starting together, take turns:
+    the first makes the file, and the others wait and then find it made.
+
     Returns True when this call made the file.
     """
     if new_path.exists() or not legacy_path.exists():
         return False
 
     new_path.parent.mkdir(parents=True, exist_ok=True)
+    with _exclusive_directory_lock(new_path.parent):
+        # Another process may have made it while this one waited.
+        if new_path.exists():
+            return False
+        return _publish_upgraded_copy(legacy_path, new_path, schema_version, upgrade)
+
+
+def _publish_upgraded_copy(
+    legacy_path: Path,
+    new_path: Path,
+    schema_version: int,
+    upgrade: Callable[[sqlite3.Connection], None],
+) -> bool:
+    """Do the three steps of ``copy_legacy_db``, with the directory locked."""
+    # Left behind by a run that was interrupted.
     _remove_working_copies(new_path)
     # mkstemp creates the file owner-only: it holds what the legacy file holds.
     handle, working_name = tempfile.mkstemp(
@@ -193,7 +232,7 @@ def copy_legacy_db(
             source.close()
             target.close()
         # A hard link fails when the name is taken, which a rename would
-        # overwrite: of two processes starting together, one publishes.
+        # overwrite: a file made without the lock is never replaced.
         with contextlib.suppress(FileExistsError):
             os.link(working_path, new_path)
             return True
