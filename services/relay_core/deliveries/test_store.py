@@ -17,6 +17,7 @@ from relay_core.deliveries.store import (
     SentDeliveryState,
     connect,
 )
+from relay_core.encryption.stored_value import DamagedValueError
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.versioned_db import SchemaVersionError
@@ -141,7 +142,7 @@ class TestRecordSendOutcome(_StoreTestCase):
         self._record(state="retrying", error="HTTP 503", next_attempt_at=_NOW + 60)
         row = self._row()
         self.assertEqual(row["state"], "retrying")
-        self.assertEqual(row["payload"], '{"p":1}')
+        self.assertEqual(self.deliveries.get_retry_payload(_KEY), '{"p":1}')
         self.assertEqual(row["next_attempt_at"], _NOW + 60)
         self.assertEqual(row["last_error"], "HTTP 503")
 
@@ -206,6 +207,52 @@ class TestRecordSkipped(_StoreTestCase):
         self.assertEqual(self._row()["state"], "delivered")
 
 
+class TestPayloadIsEncrypted(_StoreTestCase):
+    def test_file_does_not_hold_the_payload_in_plaintext(self) -> None:
+        self.deliveries.record_send_outcome(
+            _KEY, notifier_name="Prod hook", state="retrying", attempts=1, error=None,
+            now=_NOW, payload_json='{"account":"UXXXXXXX"}', next_attempt_at=_NOW,
+        )
+        for path in Path(self.db_path).parent.iterdir():
+            self.assertNotIn(b"UXXXXXXX", path.read_bytes(), path.name)
+
+    def test_payload_moved_to_another_owners_row_is_refused(self) -> None:
+        self._record(state="retrying")
+        self._record(state="retrying", deliveries=self.others_deliveries)
+        self.conn.execute(
+            "UPDATE deliveries SET payload ="
+            " (SELECT payload FROM deliveries WHERE owner_id = ?) WHERE owner_id = ?",
+            (_OWNER, _OTHER_OWNER),
+        )
+        self.conn.commit()
+        with self.assertRaises(DamagedValueError):
+            self.others_deliveries.get_retry_payload(_KEY)
+
+    def test_payload_moved_to_another_delivery_is_refused(self) -> None:
+        second = _key("d2")
+        self._record(state="retrying")
+        self._record(second, state="retrying")
+        self.conn.execute(
+            "UPDATE deliveries SET payload ="
+            " (SELECT payload FROM deliveries WHERE delivery_id = 'd1') WHERE delivery_id = 'd2'",
+        )
+        self.conn.commit()
+        with self.assertRaises(DamagedValueError):
+            self.deliveries.get_retry_payload(second)
+
+    def test_plaintext_payload_is_refused(self) -> None:
+        self._record(state="retrying")
+        self.conn.execute("UPDATE deliveries SET payload = '{}'")
+        self.conn.commit()
+        with self.assertRaises(DamagedValueError):
+            self.deliveries.get_retry_payload(_KEY)
+
+    def test_row_that_owes_nothing_has_no_payload(self) -> None:
+        self.assertIsNone(self.deliveries.get_retry_payload(_KEY))
+        self._record()
+        self.assertIsNone(self.deliveries.get_retry_payload(_KEY))
+
+
 class TestRecordRetryOutcome(_StoreTestCase):
     def test_failed_retry_is_rescheduled_and_keeps_the_payload(self) -> None:
         self._record(state="retrying", error="HTTP 503")
@@ -219,7 +266,7 @@ class TestRecordRetryOutcome(_StoreTestCase):
         self.assertEqual(row["attempts"], 2)
         self.assertEqual(row["retry_count"], 1)
         self.assertEqual(row["last_error"], "ConnectTimeout")
-        self.assertEqual(row["payload"], '{"p":1}')
+        self.assertEqual(self.deliveries.get_retry_payload(_KEY), '{"p":1}')
         self.assertEqual(row["next_attempt_at"], _NOW + 360)
 
     def test_successful_retry_drops_the_payload(self) -> None:
@@ -381,7 +428,7 @@ class TestRowsOfAnotherOwner(_StoreTestCase):
         self._record(state="delivered")
         self.assertEqual(self._row()["state"], "delivered")
         self.assertEqual(self._row(owner_id=_OTHER_OWNER)["state"], "retrying")
-        self.assertEqual(self._row(owner_id=_OTHER_OWNER)["payload"], '{"p":1}')
+        self.assertEqual(self.others_deliveries.get_retry_payload(_KEY), '{"p":1}')
 
     def test_recording_skipped_makes_a_row_of_ones_own(self) -> None:
         self.deliveries.record_skipped(_KEY, notifier_name="Sheet", now=_NOW)
@@ -394,7 +441,8 @@ class TestRowsOfAnotherOwner(_StoreTestCase):
         )
         self.assertFalse(updated)
         other = self._row(owner_id=_OTHER_OWNER)
-        self.assertEqual((other["state"], other["payload"]), ("retrying", '{"p":1}'))
+        self.assertEqual(other["state"], "retrying")
+        self.assertEqual(self.others_deliveries.get_retry_payload(_KEY), '{"p":1}')
 
     def test_summary_does_not_count_them(self) -> None:
         self.assertEqual(self.deliveries.count_deliveries_by_notifier(_NOW), {})

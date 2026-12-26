@@ -27,6 +27,7 @@ services:
       - ./services/relay_core:/app/relay_core
       - ./services/relays:/app/relays
       - ./services/shared:/app/shared
+      - ./.secrets.test/:/run/relayport-secrets:ro
     healthcheck:
       test:
         [

@@ -8,6 +8,7 @@ from cli.core import CORE_MODULES, register_parsers
 
 # Project-specific command → module mapping
 _PROJECT_MODULES: dict[str, str] = {
+    "encryption-key": "cli.encryption_key",
     "fake-fill": "cli.fake_fill",
     "poll": "cli.poll",
     "reset-db": "cli.reset_db",
@@ -50,6 +51,16 @@ def main() -> None:
     p.add_argument("--order-id", help="Order id (default: generated)")
     p.add_argument("--env", default="local", choices=["local", "prod"],
                    help="Stack to send to (default: local; DEFAULT_CLI_ENV is ignored)")
+
+    p = sub.add_parser("encryption-key",
+                       help="Create the key the relay encrypts stored secrets with")
+    step = p.add_mutually_exclusive_group()
+    step.add_argument("--change", action="store_true",
+                      help="Replace the key, keeping the old one until --finish")
+    step.add_argument("--finish", action="store_true",
+                      help="Delete the previous key, if the relay no longer uses it")
+    p.add_argument("--env", choices=["prod", "local", "e2e"],
+                   help="Stack the key belongs to (default: CLI_ENV, DEFAULT_CLI_ENV, then prod)")
 
     p = sub.add_parser("reset-db", help="Drop dedup and metadata tables (fresh state)")
     p.add_argument("-y", "--yes", action="store_true", help="Skip confirmation prompt")

@@ -21,7 +21,7 @@ class TestInitDb(unittest.TestCase):
         self.db_path = str(Path(tmp.name) / "config" / "console.sqlite")
 
     def test_creates_parent_dir_and_owner_only_file(self) -> None:
-        """The file holds plaintext secrets — it must not be group/world readable."""
+        """Encrypted or not, it must not be group/world readable."""
         with connect(self.db_path):
             pass
         mode = stat.S_IMODE(Path(self.db_path).stat().st_mode)

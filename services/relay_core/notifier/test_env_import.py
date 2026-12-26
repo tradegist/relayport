@@ -10,7 +10,7 @@ from typing import cast
 from unittest.mock import patch
 
 from relay_core.console_db.connection import connect
-from relay_core.console_db.notifiers import OwnedNotifiers
+from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
 from relay_core.notifier.env_import import load_records_at_startup, records_from_env
 from relay_core.notifier.webhook import WebhookNotifier
 from relay_core.owner_id import OwnerId
@@ -275,13 +275,11 @@ class TestLoadRecordsAtStartup(unittest.TestCase):
         with _env({}):
             load_records_at_startup(["ibkr"], _OWNER, self.db_path)
         with connect(self.db_path) as conn:
-            conn.execute(
-                "INSERT INTO notifiers (id, owner_id, type, name, enabled, relays, settings,"
-                " secrets, created_at, updated_at)"
-                " VALUES ('bad', ?, 'telegraph', 'x', 1, NULL, '{}', '{}', ?, ?)",
-                (_OWNER, _NOW, _NOW),
-            )
-            conn.commit()
+            OwnedNotifiers(conn, _OWNER).insert_notifier(NotifierRow(
+                id="bad", owner_id=_OWNER, type="telegraph", name="x", enabled=True,
+                relays=None, settings_json="{}", secrets_json="{}",
+                created_at=_NOW, updated_at=_NOW,
+            ))
         with _env({}), self.assertRaises(SystemExit) as ctx:
             load_records_at_startup(["ibkr"], _OWNER, self.db_path)
         self.assertIn("corrupted", str(ctx.exception))

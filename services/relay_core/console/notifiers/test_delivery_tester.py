@@ -79,8 +79,9 @@ class TestSendTest(unittest.TestCase):
         request = httpx.Request("POST", _URL)
         response = httpx.Response(401, json={"error": "bad signature"}, request=request)
         mock_post.return_value = response
-        with _env({}):
+        with _env({}), self.assertLogs("console.notifiers.delivery_tester") as logs:
             result = send_test(_record(), "ibkr", RelayId("ibkr"))
+        self.assertIn(f"notifier {_record().id} rejected: HTTP 401", logs.output[0])
         self.assertFalse(result.ok)
         self.assertIn("HTTP 401", result.detail)
         self.assertIn("bad signature", result.detail)

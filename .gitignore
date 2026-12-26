@@ -3,6 +3,10 @@
 .env.relays
 .env.test
 .env.local
+# Encryption keys of the droplet, the local stack and the E2E stack.
+.secrets/
+.secrets.local/
+.secrets.test/
 .pause-state
 .venv/
 terraform/.terraform/

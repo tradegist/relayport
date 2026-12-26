@@ -44,9 +44,13 @@ services:
       # Fill audit log (relay_core/notifier/audit.py) — a named volume so the
       # 30-day history survives deploys, which recreate the container.
       - relay-logs:/data/logs
-      # Console db (relay_core/console_db) — notifiers and
-      # sessions. Only written when WEB_CONSOLE_ENABLED is on.
+      # Console db (relay_core/console_db) and deliveries db — notifiers,
+      # sessions, deliveries. Only written when WEB_CONSOLE_ENABLED is on.
       - relay-config:/data/config
+      # The key that encrypts the secrets in those databases. Mounted in this
+      # service only, never in an image or an env var. The directory, not the
+      # file: it may be empty, which is fine with the web console off.
+      - ./.secrets/:/run/relayport-secrets:ro
 
   console:
     # Web console UI — a static bundle behind a file server; its API is served

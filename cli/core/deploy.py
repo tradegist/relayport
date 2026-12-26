@@ -15,6 +15,7 @@ from cli.core import (
     ensure_shared_network,
     env,
     load_env,
+    pre_sync_checks,
     require_env,
     scp_file,
     shared_network_compose_env,
@@ -22,6 +23,11 @@ from cli.core import (
     ssh_cmd,
     ssh_key_path,
     terraform,
+)
+from cli.core.secret_files import (
+    check_droplet_secret_files,
+    find_secret_files,
+    push_secret_files,
 )
 
 
@@ -38,6 +44,7 @@ def _deploy_standalone(skip_post_check: bool) -> None:
 
     require_env(*cfg.required_env)
 
+    find_secret_files()
     _run_checks(skip_e2e=True)
 
     # Export TF_VAR_* for Terraform only when a source env var is present.
@@ -81,6 +88,9 @@ def _deploy_standalone(skip_post_check: bool) -> None:
     key_path.write_text(key)
     key_path.chmod(stat.S_IRUSR | stat.S_IWUSR)  # 600
 
+    # Terraform keeps an existing droplet, which may have secret files already.
+    check_droplet_secret_files(droplet_ip, strict_host_check=False)
+
     # Rsync project files to the droplet (skip host key check — new droplet)
     _sync_local_files(droplet_ip, strict_host_check=False)
 
@@ -90,6 +100,8 @@ def _deploy_standalone(skip_post_check: bool) -> None:
     relays_env = cfg.project_dir / ".env.relays"
     if relays_env.exists():
         scp_file(relays_env, f"{cfg.remote_dir}/.env.relays", droplet_ip)
+
+    push_secret_files(droplet_ip)
 
     ensure_shared_network(droplet_ip)
 
@@ -216,6 +228,8 @@ def _deploy_shared(skip_post_check: bool) -> None:
     droplet_ip = env("DROPLET_IP")
     profiles = cfg.compose_profiles()
 
+    check_droplet_secret_files(droplet_ip)
+
     _run_checks(skip_e2e=True)
     _sync_local_files(droplet_ip)
 
@@ -224,6 +238,8 @@ def _deploy_shared(skip_post_check: bool) -> None:
     relays_env = cfg.project_dir / ".env.relays"
     if relays_env.exists():
         scp_file(relays_env, f"{cfg.remote_dir}/.env.relays", droplet_ip)
+
+    push_secret_files(droplet_ip)
 
     ensure_shared_network(droplet_ip)
 
@@ -259,7 +275,8 @@ def run(args: argparse.Namespace) -> None:
 
     mode = deploy_mode()
 
-    if mode == "standalone":
-        _deploy_standalone(args.skip_post_check)
-    else:
-        _deploy_shared(args.skip_post_check)
+    with pre_sync_checks():
+        if mode == "standalone":
+            _deploy_standalone(args.skip_post_check)
+        else:
+            _deploy_shared(args.skip_post_check)

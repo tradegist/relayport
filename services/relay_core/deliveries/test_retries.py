@@ -15,13 +15,18 @@ import httpx
 from relay_core.console_db.connection import connect as connect_console_db
 from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries import retries as retries_module
+from relay_core.deliveries.all_owners import list_due_retries_of_all_owners
 from relay_core.deliveries.retries import (
+    _retry_delivery,
     prune_old_deliveries,
     retry_due_deliveries,
     run_delivery_retries,
     validate_delivery_settings,
 )
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries, connect
+from relay_core.encryption import loaded_key
+from relay_core.encryption.stored_value import UnknownKeyError
+from relay_core.encryption.test_support import OTHER_KEY
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.records import WebhookRecord, build_notifier, row_from_record
 from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
@@ -203,6 +208,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
         self.assertEqual(alert["key"], "delivery-abandoned:n1")
         self.assertIn("Prod hook (ibkr)", alert["subject"])
         self.assertIn("HTTP 503", alert["subject"])
+        self.assertIn("Notifier id: n1\n", alert["body"])
         # Neither the trade nor the unredacted destination leaves the host.
         self.assertNotIn("AAPL", alert["body"])
         self.assertNotIn("do-not-log", alert["body"])
@@ -336,6 +342,41 @@ class TestRetryDueDeliveries(_RetryTestCase):
         self.assertNotIn("SECRET-ACCOUNT", "\n".join(captured.output))
         self.mock_send.assert_not_called()
 
+    def test_payload_that_does_not_decrypt_ends_the_retry_and_not_the_others(self) -> None:
+        self._store_notifier()
+        self._queue()
+        self._queue(_key("d2"))
+        with connect() as conn:
+            conn.execute(
+                "UPDATE deliveries SET payload ="
+                " (SELECT payload FROM deliveries WHERE delivery_id = 'd2')"
+                " WHERE delivery_id = 'd1'",
+            )
+            conn.commit()
+        with self.assertLogs("deliveries.retries", level="ERROR"):
+            self._run()
+        damaged = self._row()
+        self.assertEqual(
+            (damaged["state"], damaged["last_error"], damaged["payload"], damaged["attempts"]),
+            ("failed", "Stored payload cannot be read", None, 1),
+        )
+        self.mock_alert.assert_called_once()
+        self.assertEqual(self._row(_key("d2"))["state"], "delivered")
+
+    def test_payload_of_a_key_that_is_not_loaded_is_kept(self) -> None:
+        """The right key can still read it, so the retry is not given up."""
+        self._store_notifier()
+        self._queue()
+        loaded_key.set_loaded_key(OTHER_KEY)
+        with connect() as conn:
+            deliveries = OwnedDeliveries(conn, _OWNER)
+            [due] = list_due_retries_of_all_owners(conn, _NOW)
+            with self.assertRaises(UnknownKeyError):
+                _retry_delivery(deliveries, due, _RECORD, (60,), lambda: _NOW)
+        self.assertEqual(self._row()["state"], "retrying")
+        self.assertIsNotNone(self._row()["payload"])
+        self.mock_send.assert_not_called()
+
     def test_one_broken_delivery_does_not_stop_the_others(self) -> None:
         self._store_notifier()
         other = _key("d2")
@@ -392,7 +433,9 @@ class TestRetriesAreHandledForTheirOwnerOnly(_RetryTestCase):
         self.assertEqual(self._row(owner_id=_OWNER)["state"], "delivered")
         other = self._row(owner_id=_OTHER_OWNER)
         self.assertEqual(other["state"], "retrying")
-        self.assertEqual(other["payload"], _PAYLOAD.model_dump_json())
+        with connect() as conn:
+            others_payload = OwnedDeliveries(conn, _OTHER_OWNER).get_retry_payload(_KEY)
+        self.assertEqual(others_payload, _PAYLOAD.model_dump_json())
 
 
 class TestPruneAndSettings(_RetryTestCase):

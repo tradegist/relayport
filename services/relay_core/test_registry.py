@@ -10,7 +10,9 @@ from unittest.mock import MagicMock, patch
 
 from relay_core import BrokerRelay
 from relay_core.console_db.connection import connect
+from relay_core.dedup.hashed_book_trade_keys import hash_book_trade_key
 from relay_core.deliveries.recorder import PausedNotifier
+from relay_core.encryption.test_support import TEST_KEY
 from relay_core.notifier.webhook import WebhookNotifier
 from relay_core.owner_id import OwnerId
 from relay_core.registry import (
@@ -20,6 +22,8 @@ from relay_core.registry import (
     get_relay_names,
     load_relays,
 )
+from relay_core.relay_id import RelayId
+from shared import BuySell, Fill
 
 # The admin, who owns every relay defined in env, and another user.
 _ADMIN = OwnerId("a" * 32)
@@ -334,6 +338,24 @@ class TestLoadRelaysWithWebConsole(unittest.TestCase):
         relay = load_relays(_ADMIN)[0]
         self.assertEqual([notifier.display_name for notifier in relay.notifiers], ["Webhook"])
         self.assertEqual(relay.paused_notifiers, [])
+
+    def test_book_trade_keys_are_hashed_only_with_the_web_console_on(self) -> None:
+        fill = Fill(
+            source="flex", symbol="AAPL", assetClass="option", side=BuySell.BUY,
+            volume=1.0, price=0.0, cost=0.0, fee=0.0,
+            execId="TX1", orderId="ORD1", timestamp="2025-04-03T10:00:00", raw={},
+        )
+        with patch("relays.ibkr._book_trade_key", return_value="UXXXXXXX:AAPL"):
+            hashing = load_relays(_ADMIN)[0].book_trade_key
+            with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "false"}):
+                readable = load_relays()[0].book_trade_key
+            self.assertIsNotNone(hashing)
+            self.assertIsNotNone(readable)
+            if hashing is not None and readable is not None:
+                self.assertEqual(readable(fill), "UXXXXXXX:AAPL")
+                self.assertEqual(
+                    hashing(fill), hash_book_trade_key(RelayId("ibkr"), "UXXXXXXX:AAPL", TEST_KEY),
+                )
 
     def test_web_console_on_without_an_owner_is_refused(self) -> None:
         """Or the relays would run on env notifiers while the console edits the store."""

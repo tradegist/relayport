@@ -23,6 +23,18 @@ Configuration is split into five env files to separate concerns:
 
 Templates live in `env_examples/`. `make setup` copies them to `.<name>` if missing.
 
+## Encryption key files (MANDATORY)
+
+The web console's encryption key is a file, never an env var: `.env` reaches several containers and `docker inspect` shows variables. `cli/encryption_key_files.py` holds the paths and the checks, `cli/encryption_key.py` the command.
+
+- **One gitignored directory per stack**: `.secrets/` (droplet), `.secrets.local/`, `.secrets.test/`. Compose mounts it read-only at `/run/relayport-secrets` in `relays` only. Mount the directory, not the file: a missing file would be created as a directory, and with the console off it is empty.
+- **`make encryption-key` never overwrites and never prints a key.** `CHANGE=1` keeps the old key as `encryption_key.previous`, `FINISH=1` deletes it on both sides after the relay said nothing uses it. It follows `ENV` / `DEFAULT_CLI_ENV`. `make dev`, `make e2e-up` and `make e2e-run` create the key of their stack through a file rule.
+- **Every command that starts services on the droplet handles the key the same way**, through `cli/core/secret_files.py` and three `CoreConfig` fields (`secret_dir`, `secret_files_fn`, `check_droplet_secret_files_fn`): check the local files, compare with the droplet **before anything is transferred**, push before the services start. A new such command must do the same.
+- **Never replace a key the droplet uses with another one.** `check_droplet_key` compares SHA-256 digests. An SSH failure or an unexpected answer stops the command: only the words the remote command prints mean "no key".
+- **A pushed file appears complete or not at all** (copied under another name, made owner-only, renamed), and the previous key goes before the new one: the relay may restart at any moment.
+- **The main rsync excludes the directory by name.** `--delete` can remove a gitignored path on the droplet (see "Web console bundle").
+- With the console off nothing is checked, pushed or removed.
+
 ## Local Development
 
 - **`.venv`** is the project's virtual environment. Created by `make setup` using Homebrew Python.
@@ -77,9 +89,9 @@ Controlled by `DEPLOY_MODE` in `.env.droplet` (required, validated before any de
 - **`--delete` flag:** rsync removes files on the droplet that no longer exist locally. Correct for renames/deletions, dangerous for server-generated files.
 - **Invariant: the project directory (`/opt/relayport/`) contains only source files.** No service or container may write into the project directory. All runtime-generated data (databases, caches, logs, certificates) MUST use Docker named volumes (`dedup-data:/data/dedup`, `relay-meta:/data/meta`, `relay-logs:/data/logs`, `relay-config:/data/config`, `caddy-data:/data`). Docker volumes live under `/var/lib/docker/volumes/`, safe from rsync `--delete`. A path inside the container that is not on a volume is wiped on every deploy (containers are recreated) — the fill audit log lost its history that way until `relay-logs` was added.
 - **When adding new runtime data**, create a Docker named volume in `docker-compose.yml` and mount it. Never write to a path inside `/opt/relayport/`.
-- **`.deployed-sha`** is the only server-side file inside the project directory. Written by `cli/sync.py` after each `--local-files` sync; excluded from rsync `--delete`. Records the deployed commit SHA.
+- **`.deployed-sha`** is the only file the CLI writes on the server inside the project directory, next to the pushed env files and `.secrets/`. Written by `cli/sync.py` after each `--local-files` sync; excluded from rsync `--delete`. Records the deployed commit SHA.
 - **Built artifacts are the one other non-source content there** — today the web console bundle, `services/console_ui/dist/`. It is gitignored, so the main rsync does not send it; `_sync_local_files` sends each directory in `CoreConfig.artifact_dirs` with a second rsync. See "Web console bundle" below.
-- **rsync exclusions:** `.git/`, `.env`, `.env.relays`, `.env.droplet`, `.env.test`, `.deployed-sha`, and everything in `.gitignore` (via `--filter ':- .gitignore'`) — which is what keeps `.env.local` off the droplet.
+- **rsync exclusions:** `.git/`, `.env`, `.env.relays`, `.env.droplet`, `.env.test`, `.deployed-sha`, `.secrets/`, and everything in `.gitignore` (via `--filter ':- .gitignore'`) — which is what keeps `.env.local` off the droplet.
 
 ## Web console bundle (MANDATORY)
 
@@ -117,6 +129,7 @@ make pause     # Snapshot + delete droplet (save costs)
 make resume    # Restore from snapshot
 make sanity-check-deployment  # Run the claude sanity check against the droplet
 make poll      # Trigger immediate poll (RELAY=ibkr, IDX=1)
+make encryption-key     # Create the console's encryption key [CHANGE=1 | FINISH=1] [ENV=local]
 make watermark-reset    # Reset timestamp watermark [RELAY=ibkr or empty] [ENV=local]
 make ibkr-flex-dump     # Dump live IBKR Flex XML to services/relays/ibkr/fixtures/raw.xml
 make ibkr-flex-refresh  # Fetch live Flex, sanitize, write fixture
@@ -139,7 +152,7 @@ python3 -m cli watermark-reset --relay ibkr
 
 - **`env_file:` is the correct pattern for the `relays` service.** Base `docker-compose.yml` declares `env_file: [.env, path: .env.relays, required: false]`. Injects all app-level + relay-specific vars without enumerating each one. Only guards (`API_TOKEN: ${API_TOKEN:?...}`) and vars with compose-level defaults (`POLL_INTERVAL: ${POLL_INTERVAL:-600}`) appear in `environment:`.
 - **Test isolation uses `env_file: !override`.** `docker-compose.test.yml` overrides with `env_file: !override` followed by `- .env.test`, replacing rather than appending.
-- **Pre-deploy validation follows `WEB_CONSOLE_ENABLED`.** `_pre_sync_hook` in `cli/__init__.py` validates the env notifier vars only when the web console is off. When it is on, notifiers live in the console db, so the hook validates the admin's login, `CONSOLE_USER` and `CONSOLE_PASSWORD` (the relay refuses to boot with an invalid one), and skips `validate_notifier_env()`. It still dry-runs the relay's first-boot import (`records_from_env`, which writes nothing) and returns a **warning, never an error**, when that import would fail (`pre_sync_hook` returns warnings; `cli/core/sync.py` prints them after all other sync output, failure included): the relay will not start on a first boot with a bad env config, but the CLI cannot tell whether the remote console db is already seeded (env notifier vars are then ignored).
+- **Pre-deploy validation follows `WEB_CONSOLE_ENABLED`**, on `make sync` and `make deploy`. `_pre_sync_hook` in `cli/__init__.py` validates the env notifier vars only when the web console is off. When it is on, notifiers live in the console db, so the hook validates the admin's login, `CONSOLE_USER` and `CONSOLE_PASSWORD` (the relay refuses to boot with an invalid one), and skips `validate_notifier_env()`. It still dry-runs the relay's first-boot import (`records_from_env`, which writes nothing) and returns a **warning, never an error**, when that import would fail (`pre_sync_hook` returns warnings; `cli.core.pre_sync_checks` prints them after all other output, failure included): the relay will not start on a first boot with a bad env config, but the CLI cannot tell whether the remote console db is already seeded (env notifier vars are then ignored).
 - **`DEBUG_WEBHOOK_PATH`** enables the `debug` container. When set in `.env`, the compose default `${DEBUG_REPLICAS:-0}` is overridden to `1` by the CLI's `_compose_env()`.
 - **`.dockerignore` uses an allowlist** (`*` then `!services/<module>/**` for each module). New source files within an existing module require **no** `.dockerignore` changes.
 - **When adding a new standalone module** (`services/foo/`), add `!services/foo/**` plus test/pycache exclusions to `.dockerignore`, and add the corresponding `COPY` to the Dockerfile. Without this the build context excludes the module.

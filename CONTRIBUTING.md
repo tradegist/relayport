@@ -28,6 +28,7 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make setup             Create .venv and install all dependencies
   make sync              Push .env + .env.relays + restart (S=service B=1 LOCAL_FILES=1 ENV=local)
   make poll              Trigger an immediate poll (RELAY=ibkr IDX=1 V=1 REPLAY=N)
+  make encryption-key    Create the key that encrypts the web console's stored secrets [CHANGE=1 | FINISH=1] [ENV=local]
   make reset-db          Drop dedup and metadata tables (fresh state) [ENV=local Y=1]
   make ibkr-flex-dump    Download and print the current IBKR Flex report
   make ibkr-flex-refresh Request a fresh IBKR Flex report, then download it

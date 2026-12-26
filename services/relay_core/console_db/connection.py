@@ -11,7 +11,8 @@ with another version is refused. A new table, column or index means a new
 it; a new table also adds its module, one call in ``create_schema`` and an
 entry in ``OWNED_TABLES`` or ``GLOBAL_TABLES``.
 
-The file is created owner-only: it holds notifier secrets in plaintext.
+Notifier settings and secrets are stored encrypted (``notifiers.py``), and
+the file is created owner-only.
 
 Threading: a ``sqlite3.Connection`` is never shared across threads. Every
 caller opens its own connection inside the thread that uses it (see
@@ -20,19 +21,24 @@ caller opens its own connection inside the thread that uses it (see
 
 import contextlib
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
-from relay_core.versioned_db import open_versioned_db
+from relay_core.markers import create_markers_table
+from relay_core.versioned_db import UpgradeStep, open_versioned_db
 
 from .notifiers import create_notifiers_table
 from .sessions import create_sessions_table
 from .settings import get_console_db_path
 from .users import create_users_table
 
-SCHEMA_VERSION = 1
+# Version 1 holds notifier settings and secrets in plaintext (``migration.py``).
+SCHEMA_VERSION = 2
 
 FILE_DESCRIPTION = "The console db"
+
+# Key/value markers that belong to no table of their own.
+MARKERS_TABLE = "console_meta"
 
 # Every table is one or the other. A table whose rows belong to a user has
 # an ``owner_id`` column and is read and written through a store object
@@ -40,28 +46,25 @@ FILE_DESCRIPTION = "The console db"
 OWNED_TABLES = frozenset({"notifiers"})
 # Not owned: the users themselves, their sessions (keyed on ``user_id``),
 # and the key/value markers of the deployment.
-GLOBAL_TABLES = frozenset({"console_meta", "users", "sessions"})
+GLOBAL_TABLES = frozenset({MARKERS_TABLE, "users", "sessions"})
 
 
 def create_schema(conn: sqlite3.Connection) -> None:
     """Create every table that is missing. Does not commit."""
-    # Key/value markers that belong to no table of their own.
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS console_meta ("
-        "  key TEXT PRIMARY KEY,"
-        "  value TEXT NOT NULL"
-        ")"
-    )
+    create_markers_table(conn, MARKERS_TABLE)
     create_notifiers_table(conn)
     create_users_table(conn)
     create_sessions_table(conn)
 
 
-def init_db(db_path: str | None = None) -> sqlite3.Connection:
+def init_db(
+    db_path: str | None = None, *, upgrade_steps: Mapping[int, UpgradeStep] | None = None,
+) -> sqlite3.Connection:
     """Open (or create) the console db and return a connection.
 
     Called on every connection open: the steady state is one read of the
-    file's schema version.
+    file's schema version. *upgrade_steps* is for the startup code only
+    (``migration.py``).
 
     Raises:
         SchemaVersionError: When the file has another schema version.
@@ -71,13 +74,16 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
         schema_version=SCHEMA_VERSION,
         create_schema=create_schema,
         file_description=FILE_DESCRIPTION,
+        upgrade_steps=upgrade_steps,
     )
 
 
 @contextlib.contextmanager
-def connect(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
+def connect(
+    db_path: str | None = None, *, upgrade_steps: Mapping[int, UpgradeStep] | None = None,
+) -> Iterator[sqlite3.Connection]:
     """Open a connection for the current thread and close it afterwards."""
-    conn = init_db(db_path)
+    conn = init_db(db_path, upgrade_steps=upgrade_steps)
     try:
         yield conn
     finally:
