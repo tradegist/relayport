@@ -891,6 +891,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - Table of the latest trades and a detail drawer reading the deliveries db, with one outcome per notifier.
 - A "Resend" action per delivery, with a confirmation when the delivery already succeeded.
 - Account identifiers masked by default.
+- **The trades store is built for a later move to Postgres**: behind an owner-bound store class like `OwnedNotifiers` and `OwnedDeliveries`, with SQL in a portable form where one exists. It is the only table that grows without bound, so it is the one most likely to outgrow SQLite (see "Database: SQLite, its limits, and a move to Postgres" under "Decisions").
 
 ### Phase 4 — Alerts history
 
@@ -905,6 +906,10 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - Then add / edit / delete. Relay settings are read through env getters and the engines start once at boot, so each relay must first be startable and stoppable on its own. A change is applied by stopping and starting that relay only: a restart of the process, planned at first ("Save and restart"), would let any user interrupt everyone's listeners.
 - Broker credentials move into the store here, encrypted (see "Secrets at rest" under "Tenancy design").
 - Relays get their own id, owner and label, and pollers their own id (see "Ownership of data" under "Tenancy design").
+- **The database clean-up that was left for this phase**, because it reworks the same code (see "Database: SQLite, its limits, and a move to Postgres" under "Decisions"):
+  - The SQL of the watermarks and the bridge cursor moves out of `poller_engine.py` into a module of its own.
+  - No code outside the database packages holds a SQLite connection or catches a SQLite error: callers get a store and catch a store error. Eight files did on 2026-12-26; the database section lists them.
+  - The three small fixes: a range instead of the prefix `LIKE` in the dedup query that reads a relay's rows, write-ahead mode and a busy timeout on the metadata file, and pruning dedup rows daily instead of only at startup.
 - First-time import follows the notifier rule: relays are imported from env once, owned by the admin and with their name as id, after which the store wins over `RELAYS` and the broker env vars.
 - The local stack needs a new off switch in the same change (`FAKE_FILL_RELAYS`, added in phase 2, already loads a relay with no poller and no listener and may be the model for it). Today `RELAYS=` in the `.env.local` template is what keeps a fresh local stack from polling real broker accounts; once the store wins over env, that line stops working. The switch must keep stored relays from starting (no polling, no listener) while the API and console still run, and the template (`env_examples/env.local`) must set it.
 
