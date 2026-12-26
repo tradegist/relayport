@@ -309,13 +309,14 @@ Codes that appear as HTTP-level errors (non-200 response):
 └────────────────────────────────────────────────────────────────┘
 ```
 
-Up to five containers in a single Docker network (debug and console are optional):
+Up to six containers (debug, console and user code sandbox are optional), all but the last in a single Docker network:
 
 - **`caddy`** — [Caddy 2](https://caddyserver.com/) reverse proxy with automatic HTTPS via Let's Encrypt. Routes `/relays/*` to the relays service and `/v1/market-data/*` to market_data.
 - **`relays`** — Multi-relay service that loads broker adapters via the registry pattern. Runs pollers (periodic Flex fetch), an optional real-time WebSocket listener, and an HTTP API. Each broker adapter is a plugin that provides fetch/parse callbacks — the generic engines handle dedup, aggregation, notification, and scheduling. **Does not hold any broker sessions** — trade normally via web/mobile.
 - **`market_data`** — Market data lookup service. Exposes a REST API for dividend information via Yahoo Finance. Protected by its own Bearer token (`MD_API_TOKEN`), separate from the relay API token.
 - **`debug`** — Optional debug webhook inbox. Captures webhook payloads for inspection during development. Enabled when `DEBUG_WEBHOOK_PATH` is set.
 - **`console`** — Optional [Web Console](#web-console) UI: a static bundle behind a file server, at `/console/`. Its API is served by `relays`. Runs only when `WEB_CONSOLE_ENABLED=true`.
+- **`user_code_sandbox`** — Optional. Runs the JavaScript that users write for the columns of a Google Sheet notifier, which is still being built: nothing uses this container yet. That code is not trusted, so the container has no network, no secrets, a read-only file system and small limits on memory, CPU and processes; `relays` reaches it through a Unix socket. Runs only when the web console is on and `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are both set. After removing them, the container stays until `docker compose rm -sf user_code_sandbox` on the droplet.
 
 > **Delivery semantics.** <a name="delivery-semantics"></a> Delivery is **at-least-once**, never at-most-once. A fill is marked processed only *after* the webhook succeeds (mark-after-notify) — the deliberate trade-off is that a genuinely failed delivery is retried rather than silently lost, so any failure the relay cannot distinguish from non-delivery produces a duplicate instead. The common trigger is a slow receiver: if your endpoint accepts the request but responds after the read timeout, the relay counts the attempt as failed and re-sends — each retry and each next-cycle re-send is a duplicate on your side. **Design your webhook consumer to be idempotent**: deduplicate on the `deliveryId` field / `X-Delivery-Id` header — identical across retries and re-sends of the same trades. Full checklist with code examples: [Handling Webhooks in Your Consumer](#handling-webhooks-in-your-consumer).
 
@@ -449,6 +450,8 @@ The local stack keeps its data (console notifiers and sessions, dedup, watermark
 | `KRAKEN_WEBHOOK_SECRET`        | No       | Override `WEBHOOK_SECRET` for Kraken relay only                                                                                                                                                                                                                                                      |
 | `KRAKEN_NOTIFY_RETRIES`        | No       | Override `NOTIFY_RETRIES` for Kraken relay only                                                                                                                                                                                                                                                      |
 | `KRAKEN_NOTIFY_RETRY_DELAY_MS` | No       | Override `NOTIFY_RETRY_DELAY_MS` for Kraken relay only                                                                                                                                                                                                                                               |
+| `GOOGLE_OAUTH_CLIENT_ID`       | No       | Id of the Google OAuth client, for the Google Sheet notifier. That notifier is not available yet: today, setting both only starts the `user_code_sandbox` container                                                                                                                                      |
+| `GOOGLE_OAUTH_CLIENT_SECRET`   | No       | Secret of the same client                                                                                                                                                                                                                                                                            |
 
 Adding a new relay's vars requires no compose changes — just add prefixed vars to `.env.relays`.
 
@@ -1070,7 +1073,7 @@ curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
 
 ### Deployment
 
-The UI is a React app in `services/console_ui/`. **The droplet never runs Node**: `make sync LOCAL_FILES=1` and `make deploy` build the bundle on your machine (`npm ci` + `npm run build`, as the last pre-deploy check) and ship only `services/console_ui/dist/`, which the `console` image copies in. The bundle is built and shipped on every such deploy, whether or not the console is enabled.
+The UI is a React app in `services/console_ui/`. **The droplet never builds it**: `make sync LOCAL_FILES=1` and `make deploy` build the bundle on your machine (`npm ci` + `npm run build`, as the last pre-deploy check) and ship only `services/console_ui/dist/`, which the `console` image copies in. The bundle is built and shipped on every such deploy, whether or not the console is enabled.
 
 Caddy routes `/console/api/*` to the `relays` service and the rest of `/console/*` to the `console` container (`infra/caddy/sites/console.caddy`).
 
@@ -1393,6 +1396,7 @@ make sanity-check-deployment
 - HTTP/HTTPS open (Caddy auto-redirects HTTP → HTTPS)
 - Webhook payloads are HMAC-SHA256 signed
 - Web console (opt-in): password login, server-side sessions, throttled logins, secrets that are write-only and encrypted at rest, and a UI served with a strict Content-Security-Policy (no third-party origins)
+- Code that users write runs in a container of its own, without network, secrets or a writable disk
 - No credentials stored in the repository
 
 ## Current Status

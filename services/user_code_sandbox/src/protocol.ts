@@ -1,0 +1,75 @@
+/**
+ * What goes over the socket: one line of JSON each way, then the connection
+ * is closed. The relay's side is services/relay_core/user_code_sandbox/.
+ */
+
+import { MAX_CODE_BYTES, MAX_TRADES } from "./limits.ts";
+
+export type RunKind = "delivery" | "preview";
+
+export interface RunRequest {
+  kind: RunKind;
+  /** The body of a function that returns the cells of one row. */
+  code: string;
+  /** The fields the code can read, for each trade. Empty: only check that the code parses. */
+  trades: Record<string, unknown>[];
+}
+
+export type Cell = string | number | boolean | null;
+
+export interface CodeError {
+  message: string;
+  /** The line of the user's code, when known. */
+  line: number | null;
+}
+
+export type TradeResult = { cells: Cell[] } | { error: CodeError };
+
+export type RunErrorCode = "invalid_request" | "syntax_error" | "timed_out" | "crashed" | "busy";
+
+export interface RunError extends CodeError {
+  code: RunErrorCode;
+}
+
+/** `results` is in the order of the trades. A delivery stops at its first error. */
+export type RunReply = { results: TradeResult[] } | { error: RunError };
+
+export function runError(
+  code: RunErrorCode,
+  message: string,
+  line: number | null = null,
+): { error: RunError } {
+  return { error: { code, message, line } };
+}
+
+export class InvalidRequestError extends Error {}
+
+export function parseRequest(line: string): RunRequest {
+  let request: unknown;
+  try {
+    request = JSON.parse(line);
+  } catch {
+    throw new InvalidRequestError("The request is not JSON");
+  }
+  if (typeof request !== "object" || request === null) {
+    throw new InvalidRequestError("The request is not an object");
+  }
+  const { kind, code, trades } = request as Record<string, unknown>;
+  if (kind !== "delivery" && kind !== "preview") {
+    throw new InvalidRequestError("kind must be delivery or preview");
+  }
+  if (typeof code !== "string") throw new InvalidRequestError("code must be text");
+  if (Buffer.byteLength(code) > MAX_CODE_BYTES) {
+    throw new InvalidRequestError(`code is longer than ${MAX_CODE_BYTES} bytes`);
+  }
+  // The engine's text functions stop at this character: the rest of the code would be ignored.
+  if (code.includes("\0")) throw new InvalidRequestError("code contains a NUL character");
+  if (!Array.isArray(trades) || trades.length > MAX_TRADES || !trades.every(isPlainObject)) {
+    throw new InvalidRequestError(`trades must be a list of at most ${MAX_TRADES} objects`);
+  }
+  return { kind, code, trades };
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}

@@ -1,0 +1,145 @@
+import json
+
+import pytest
+
+from relay_core.user_code_sandbox.limits import MAX_ERROR_CHARACTERS
+from relay_core.user_code_sandbox.reply import (
+    InvalidReplyError,
+    RunKind,
+    SandboxRefusedError,
+    SheetRow,
+    SheetRowError,
+    UserCodeError,
+    clean_error_text,
+    parse_reply,
+)
+
+_ROW = {"cells": ["AAPL"]}
+_ERROR = {"error": {"message": "no", "line": 1}}
+
+
+def _parse(
+    reply: object, *, kind: RunKind = "preview", trade_count: int = 1,
+) -> list[SheetRow | SheetRowError]:
+    return parse_reply(json.dumps(reply).encode(), kind=kind, trade_count=trade_count)
+
+
+class TestAcceptedReplies:
+    def test_cells_keep_their_type(self) -> None:
+        cells = ["AAPL", -3, 10.5, True, None, "a\nb"]
+        [row] = _parse({"results": [{"cells": cells}]})
+        assert isinstance(row, SheetRow)
+        assert row.cells == cells
+        assert row.cells[3] is True
+
+    def test_failed_trade_has_its_message_and_line(self) -> None:
+        assert _parse({"results": [_ERROR]}) == [SheetRowError("no", 1)]
+
+    def test_no_trade_has_no_result(self) -> None:
+        assert _parse({"results": []}, trade_count=0) == []
+
+    def test_delivery_can_stop_at_an_error(self) -> None:
+        results = _parse({"results": [_ROW, _ERROR]}, kind="delivery", trade_count=5)
+        assert results == [SheetRow(["AAPL"]), SheetRowError("no", 1)]
+
+
+class TestRunErrors:
+    @pytest.mark.parametrize("code", ["syntax_error", "timed_out", "crashed"])
+    def test_failure_of_the_code(self, code: str) -> None:
+        with pytest.raises(UserCodeError, match=r"^why$") as raised:
+            _parse({"error": {"code": code, "message": "why", "line": 7}})
+        assert raised.value.line == 7
+
+    @pytest.mark.parametrize("code", ["busy", "invalid_request"])
+    def test_refusal_of_the_container(self, code: str) -> None:
+        with pytest.raises(SandboxRefusedError, match=f"^{code}: why$"):
+            _parse({"error": {"code": code, "message": "why", "line": None}})
+
+
+class TestRefusedReplies:
+    @pytest.mark.parametrize("line", [
+        b"", b"garbage", b"{", b"null", b"[]", b"1", b"\xff\xfe", b'{"results":',
+        b'{"results":[{"cells":[NaN]}]}',
+        b'{"results":[{"cells":[Infinity]}]}',
+        b'{"results":[{"cells":[-Infinity]}]}',
+        b'{"results":[{"cells":[1e999]}]}',
+        b'{"results":[{"cells":[' + b"9" * 5000 + b"]}]}",
+        # Half of a surrogate pair: Python could hold it, but not write it as UTF-8.
+        b'{"results":[{"cells":["\\ud800"]}]}',
+        b'{"error":{"code":"crashed","message":"\\udfff","line":null}}',
+        b'{"results":[{"cells":["\xff"]}]}',
+        b"[" * 500_000,
+        b'{"results":' + b"[" * 100_000 + b"]" * 100_000 + b"}",
+        b'{"a":' * 100_000,
+    ], ids=lambda line: repr(line[:40]))
+    def test_what_is_not_a_reply(self, line: bytes) -> None:
+        with pytest.raises(InvalidReplyError):
+            parse_reply(line, kind="preview", trade_count=1)
+
+    @pytest.mark.parametrize("cells", [
+        [], ["x"] * 51, ["x" * 1001], ["x" * 1000] * 6, [["x"]], [{}], "x", None, {"0": "x"},
+    ], ids=lambda cells: repr(cells)[:40])
+    def test_what_is_not_a_row(self, cells: object) -> None:
+        with pytest.raises(InvalidReplyError):
+            _parse({"results": [{"cells": cells}]})
+
+    @pytest.mark.parametrize("reply", [
+        {},
+        {"results": None},
+        {"results": [_ROW], "error": {"code": "busy", "message": "", "line": None}},
+        {"results": [_ROW], "more": 1},
+        {"results": [{**_ROW, "more": 1}]},
+        {"results": [{**_ROW, **_ERROR}]},
+        {"results": [{}]},
+        {"results": [{"error": {"message": 1, "line": 1}}]},
+        {"results": [{"error": {"message": "no", "line": "1"}}]},
+        {"results": [{"error": {"message": "no", "line": 0}}]},
+        {"results": [{"error": {"message": "no", "line": 10**30}}]},
+        {"results": [{"error": {"message": "no"}}]},
+        {"error": {"code": "other", "message": "", "line": None}},
+        {"error": "text"},
+    ], ids=lambda reply: json.dumps(reply)[:50])
+    def test_what_has_another_shape(self, reply: object) -> None:
+        with pytest.raises(InvalidReplyError):
+            _parse(reply)
+
+    @pytest.mark.parametrize(("kind", "results", "trade_count"), [
+        ("preview", [], 1),
+        ("preview", [_ROW, _ROW], 1),
+        ("preview", [_ROW, _ERROR], 3),
+        ("delivery", [], 1),
+        ("delivery", [_ROW], 2),
+        ("delivery", [_ERROR, _ROW], 3),
+        ("delivery", [_ROW, _ERROR], 1),
+    ])
+    def test_wrong_number_of_results(
+        self, kind: RunKind, results: list[object], trade_count: int,
+    ) -> None:
+        with pytest.raises(InvalidReplyError, match="result"):
+            _parse({"results": results}, kind=kind, trade_count=trade_count)
+
+    def test_refusal_does_not_repeat_the_reply(self) -> None:
+        with pytest.raises(InvalidReplyError) as raised:
+            _parse({"results": [{"cells": [{"secret-key": "secret-value"}]}], "secret-field": 1})
+        assert "secret" not in str(raised.value)
+        assert raised.value.__cause__ is None
+        assert raised.value.__suppress_context__
+
+
+class TestCleanErrorText:
+    def test_becomes_one_line_without_control_characters(self) -> None:
+        text = "a\r\nb\t\tc\x1b[31md\x00\x07\u202ee\u200bf\u2028g"
+        assert clean_error_text(text) == "a b c[31mdef g"
+
+    def test_is_cut(self) -> None:
+        assert len(clean_error_text("x" * 1_000_000)) == MAX_ERROR_CHARACTERS
+
+    def test_is_applied_to_every_error_of_a_reply(self) -> None:
+        hostile = "\x1b[2Jno" + "x" * 1000
+        [result] = _parse({"results": [{"error": {"message": hostile, "line": None}}]})
+        assert isinstance(result, SheetRowError)
+        with pytest.raises(UserCodeError) as raised:
+            _parse({"error": {"code": "crashed", "message": hostile, "line": None}})
+        for message in (result.message, str(raised.value)):
+            assert message.startswith("[2Jno")
+            assert len(message) < MAX_ERROR_CHARACTERS + 1

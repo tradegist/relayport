@@ -1,0 +1,34 @@
+/**
+ * Every limit of the user code sandbox. The relay's client repeats the ones it
+ * checks (services/relay_core/user_code_sandbox/limits.py): neither side trusts
+ * the other.
+ */
+
+/** The relay sends at most this many trades in one run. */
+export const MAX_TRADES = 25;
+export const MAX_CODE_BYTES = 10 * 1024;
+/** One line of JSON, the line break not counted. */
+export const MAX_REQUEST_BYTES = 1024 * 1024;
+export const MAX_REPLY_BYTES = 1024 * 1024;
+
+export const MAX_CELLS = 50;
+/** Text is counted in UTF-16 units, as `length` does in JavaScript. */
+export const MAX_CELL_CHARACTERS = 1_000;
+export const MAX_ROW_CHARACTERS = 5_000;
+export const MAX_ERROR_CHARACTERS = 500;
+
+/** For one trade. The engine only looks at the clock now and then, so it can take longer. */
+export const TRADE_TIME_LIMIT_MS = 300;
+/** For one run, from the start of its process. The process is then killed. */
+export const RUN_TIME_LIMIT_MS = 10_000;
+/** How long a killed process may take to be gone before the supervisor gives up. */
+export const KILL_GRACE_MS = 2_000;
+/** For a client to send its request once connected. */
+export const REQUEST_TIME_LIMIT_MS = 5_000;
+
+export const ENGINE_MEMORY_BYTES = 16 * 1024 * 1024;
+export const ENGINE_STACK_BYTES = 256 * 1024;
+
+/** Runs that wait for their turn. One more is answered `busy`. */
+export const MAX_WAITING_DELIVERIES = 8;
+export const MAX_WAITING_PREVIEWS = 4;

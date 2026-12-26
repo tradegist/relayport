@@ -34,15 +34,16 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make ibkr-flex-refresh Request a fresh IBKR Flex report, then download it
   make test-webhook      Send sample trades to webhook endpoint
   make types             Regenerate TypeScript + Python types from Pydantic models
-  make test              Run unit tests (pytest + the web console's Vitest)
+  make test              Run unit tests (pytest, the web console's Vitest, the user code sandbox's node:test)
   make typecheck         Run mypy strict type checking (+ tsc)
-  make lint              Run ruff linter (FIX=1 to auto-fix) + Prettier and ESLint on the web console
+  make lint              Run ruff linter (FIX=1 to auto-fix) + Prettier and ESLint on the web console and the user code sandbox
   make console-dev       Web console dev server with hot reload (API=http://localhost:15011)
   make console-build     Build the web console bundle into services/console_ui/dist/
   make e2e               Run E2E tests (starts/stops stack automatically)
-  make e2e-up            Start E2E test stack (relays + debug)
+  make e2e-up            Start E2E test stack (relays + debug + user code sandbox)
   make e2e-run           Run E2E tests (stack must be up)
   make e2e-down          Stop and remove E2E test stack
+  make user-code-sandbox-attack  Attack the real user code sandbox container (part of make e2e-run)
   make dev               Local dev: stack + backend restart on change + console UI with hot reload
   make local-up          Start full stack locally (no TLS, direct port access)
   make local-down        Stop local stack
@@ -113,7 +114,7 @@ This runs a full pre-deploy pipeline before anything reaches the droplet:
 1. Verify you're on `main` (aborts on feature branches)
 2. Verify working tree is clean (aborts on uncommitted changes)
 3. `make typecheck` — mypy strict type checking (and `tsc`)
-4. `make lint` — ruff, plus Prettier and ESLint on the web console
+4. `make lint` — ruff, plus Prettier and ESLint on the web console and the user code sandbox
 5. `make test` — all unit tests
 6. `make e2e` — E2E tests (skip with `SKIP_E2E=1`)
 7. Build the web console bundle (`npm ci` + `npm run build` in `services/console_ui/`)
@@ -135,14 +136,14 @@ make sync LOCAL_FILES=1  # deploy to your droplet
 ```bash
 make test        # run pytest and the web console's Vitest (all unit tests)
 make typecheck   # strict mypy checking, plus tsc
-make lint        # run ruff, plus Prettier and ESLint on the web console
+make lint        # run ruff, plus Prettier and ESLint on the web console and the user code sandbox
 ```
 
-`make lint` **formats** the web console (`services/console_ui/`) with Prettier before linting it — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted console code cannot pass.
+`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted console code cannot pass.
 
 ### E2E tests
 
-E2E tests run against a local Docker stack (`docker-compose.test.yml`) with the relays and debug webhook services.
+E2E tests run against a local Docker stack (`docker-compose.test.yml`) with the relays, debug webhook and user code sandbox services.
 
 ```bash
 make e2e          # start stack → run tests → stop stack
@@ -152,7 +153,7 @@ make e2e-down     # stop and remove test stack
 ```
 
 - Credentials live in `.env.test` (gitignored). Template: `env_examples/env.test`.
-- `make e2e-run` restarts `relays` and `debug` containers to pick up code changes from volume mounts, then runs the E2E tests. Safe to call repeatedly — no rebuild needed.
+- `make e2e-run` restarts the `relays`, `debug` and `user_code_sandbox` containers to pick up code changes from volume mounts, then runs the E2E tests. Safe to call repeatedly — no rebuild needed.
 - Test relays service runs on `localhost:15011` with token `test-token`.
 
 #### Listener E2E tests

@@ -18,10 +18,12 @@ from cli import (
     CONSOLE_BUNDLE_DIR,
     _build_console_bundle,
     _build_env,
+    _compose_profiles,
     _pre_sync_hook,
     call_relayport_api,
     get_cli_env,
 )
+from cli.core import load_env
 
 # Variables `_build_env` keeps: some of its exact names, and both npm prefixes.
 _BUILD_TOOLING_ENV = {
@@ -41,6 +43,8 @@ _SECRET_ENV = {
     "DO_API_TOKEN": "do-token-value",
     "VITE_API_TOKEN": "vite-value",
 }
+
+_GOOGLE_CLIENT_ENV = {"GOOGLE_OAUTH_CLIENT_ID": "id", "GOOGLE_OAUTH_CLIENT_SECRET": "secret"}
 
 
 class TestBuildEnv(unittest.TestCase):
@@ -87,6 +91,44 @@ class TestBuildConsoleBundle(unittest.TestCase):
         )
         for call in run.call_args_list:
             self.assertEqual(call.kwargs["env"], _BUILD_TOOLING_ENV)
+
+
+class TestComposeProfiles(unittest.TestCase):
+    def _profiles(self, **env_vars: str) -> str:
+        with unittest.mock.patch.dict(os.environ, env_vars, clear=True):
+            return _compose_profiles()
+
+    def test_none_with_the_web_console_off(self) -> None:
+        self.assertEqual(self._profiles(), "")
+        self.assertEqual(self._profiles(**_GOOGLE_CLIENT_ENV), "")
+
+    def test_console_alone_without_a_google_client(self) -> None:
+        self.assertEqual(self._profiles(WEB_CONSOLE_ENABLED="true"), "console")
+
+    def test_console_and_user_code_sandbox_with_a_google_client(self) -> None:
+        self.assertEqual(
+            self._profiles(WEB_CONSOLE_ENABLED="true", **_GOOGLE_CLIENT_ENV), "console,user-code-sandbox",
+        )
+
+    def test_half_a_google_client_does_not_start_the_user_code_sandbox(self) -> None:
+        for name in _GOOGLE_CLIENT_ENV:
+            half = {**_GOOGLE_CLIENT_ENV, name: "  "}
+            self.assertEqual(self._profiles(WEB_CONSOLE_ENABLED="true", **half), "console")
+
+    def test_google_client_is_read_from_env_relays(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project_dir = Path(tmp)
+            (project_dir / ".env").write_text("WEB_CONSOLE_ENABLED=true\n")
+            (project_dir / ".env.relays").write_text(
+                "".join(f"{name}={value}\n" for name, value in _GOOGLE_CLIENT_ENV.items())
+            )
+            config = unittest.mock.Mock(project_dir=project_dir)
+            with (
+                unittest.mock.patch.dict(os.environ, {}, clear=True),
+                unittest.mock.patch("cli.core._config", config),
+            ):
+                load_env()
+                self.assertEqual(_compose_profiles(), "console,user-code-sandbox")
 
 
 class TestPreSyncHookWithTheWebConsoleOn(unittest.TestCase):

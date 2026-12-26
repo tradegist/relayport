@@ -1,0 +1,149 @@
+"""Send a user's code to the user code sandbox and read what it answers."""
+
+import json
+import socket
+import time
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+from relay_core.relay_id import RelayId
+from relay_core.user_code_sandbox.limits import (
+    DELIVERY_DEADLINE_S,
+    MAX_CODE_BYTES,
+    MAX_REPLY_BYTES,
+    MAX_REQUEST_BYTES,
+    MAX_TRADES,
+    PREVIEW_DEADLINE_S,
+)
+from relay_core.user_code_sandbox.reply import (
+    InvalidReplyError,
+    RunKind,
+    SandboxRefusedError,
+    SheetRow,
+    SheetRowError,
+    parse_reply,
+)
+from shared import RelayName, Trade
+
+SOCKET_PATH = "/run/relayport-user-code-sandbox/sandbox.sock"
+
+_RECEIVE_BYTES = 64 * 1024
+
+
+class UserCodeRequestError(Exception):
+    """The code or the trades cannot be sent: trying again gives the same result."""
+
+
+class SandboxError(Exception):
+    """The user code sandbox gave no usable answer: not the fault of the user's code.
+
+    The message is written by the relay and holds nothing of the user's.
+    """
+
+
+@dataclass(frozen=True)
+class UserCodeInput:
+    """One trade the code runs for."""
+
+    trade: Trade
+    broker: RelayName
+    relay_id: RelayId
+
+    def to_fields(self) -> dict[str, object]:
+        """The fields the code can read, under the names a webhook gives them."""
+        # Through JSON, so that a value reads exactly as in a webhook.
+        fields: dict[str, object] = json.loads(self.trade.model_dump_json())
+        return {**fields, "broker": self.broker, "relayId": self.relay_id}
+
+
+def run_user_code(
+    code: str,
+    inputs: Sequence[UserCodeInput],
+    *,
+    kind: RunKind,
+    deadline_s: float | None = None,
+    socket_path: str = SOCKET_PATH,
+) -> list[SheetRow | SheetRowError]:
+    """Run *code* for each trade in the user code sandbox. Without a trade, only parse it.
+
+    Blocks for up to *deadline_s* (by default 25 s for a delivery and 15 s for
+    a preview), the wait for a turn included: call it from a worker thread.
+    See ``parse_reply`` for what a failed trade gives.
+
+    Raises:
+        UserCodeError: When the user's code failed as a whole.
+        UserCodeRequestError: When the code or the trades are too large to send.
+        SandboxError: When the container gave no usable answer.
+    """
+    request = _build_request(code, inputs, kind)
+    if deadline_s is None:
+        deadline_s = DELIVERY_DEADLINE_S if kind == "delivery" else PREVIEW_DEADLINE_S
+    try:
+        line = _exchange(request, socket_path, ends_at=time.monotonic() + deadline_s)
+        return parse_reply(line, kind=kind, trade_count=len(inputs))
+    except TimeoutError:
+        raise SandboxError(
+            f"The user code sandbox did not answer within {deadline_s:g} s"
+        ) from None
+    except OSError as exc:
+        raise SandboxError(
+            f"The user code sandbox cannot be reached: {exc.strerror or type(exc).__name__}"
+        ) from exc
+    except InvalidReplyError as exc:
+        raise SandboxError(f"The user code sandbox's reply was refused: {exc}") from exc
+    except SandboxRefusedError as exc:
+        raise SandboxError(f"The user code sandbox did not run the code: {exc}") from exc
+
+
+def _build_request(code: str, inputs: Sequence[UserCodeInput], kind: RunKind) -> bytes:
+    if len(inputs) > MAX_TRADES:
+        raise UserCodeRequestError(f"{len(inputs)} trades: at most {MAX_TRADES} fit in one run")
+    if len(code.encode("utf-8", errors="replace")) > MAX_CODE_BYTES:
+        raise UserCodeRequestError(f"The code is longer than {MAX_CODE_BYTES} bytes")
+    if "\0" in code:
+        raise UserCodeRequestError("The code contains a NUL character")
+    trades = [user_code_input.to_fields() for user_code_input in inputs]
+    # ASCII only, with escapes: the text has no line break and is always valid UTF-8.
+    request = json.dumps({"kind": kind, "code": code, "trades": trades}).encode("ascii")
+    if len(request) > MAX_REQUEST_BYTES:
+        raise UserCodeRequestError(
+            f"The trades need {len(request)} bytes: at most {MAX_REQUEST_BYTES} fit in one run"
+        )
+    return request + b"\n"
+
+
+def _exchange(request: bytes, socket_path: str, *, ends_at: float) -> bytes:
+    """Send *request* and return the one line that comes back, all before *ends_at*.
+
+    Closing the connection is what cancels the run in the container.
+    """
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(_remaining_s(ends_at))
+        connection.connect(socket_path)
+        connection.settimeout(_remaining_s(ends_at))
+        connection.sendall(request)
+        received = bytearray()
+        while True:
+            # The time that is left for everything, not a new limit per read:
+            # a reply that arrives byte by byte would otherwise never end.
+            connection.settimeout(_remaining_s(ends_at))
+            chunk = connection.recv(_RECEIVE_BYTES)
+            if not chunk:
+                raise InvalidReplyError(
+                    "The connection was closed before a complete reply"
+                )
+            received += chunk
+            if len(received) > MAX_REPLY_BYTES + 1:  # its line break
+                raise InvalidReplyError(f"The reply is longer than {MAX_REPLY_BYTES} bytes")
+            line_end = received.find(b"\n", len(received) - len(chunk))
+            if line_end != -1:
+                if line_end != len(received) - 1:
+                    raise InvalidReplyError("There is data after the reply")
+                return bytes(received[:line_end])
+
+
+def _remaining_s(ends_at: float) -> float:
+    remaining_s = ends_at - time.monotonic()
+    if remaining_s <= 0:
+        raise TimeoutError
+    return remaining_s

@@ -19,14 +19,17 @@ jobs:
         with:
           python-version: "3.11"
 
-      # The web console (services/console_ui) is linted, type-checked, tested and
-      # built with Node. `make lint` / `typecheck` / `test` run its npm scripts
-      # and install its dependencies (`npm ci`) on first use.
+      # The web console (services/console_ui) and the user code sandbox
+      # (services/user_code_sandbox) are linted, type-checked and tested with Node.
+      # `make lint` / `typecheck` / `test` run their npm scripts and install their
+      # dependencies (`npm ci`) on first use.
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: services/console_ui/package-lock.json
+          cache-dependency-path: |
+            services/console_ui/package-lock.json
+            services/user_code_sandbox/package-lock.json
 
       - name: Install dependencies
         run: make deps PYTHON=python3 PIP=pip
@@ -64,3 +67,23 @@ jobs:
       # Proves the bundle the CLI ships at deploy time still builds.
       - name: Build the web console bundle
         run: make console-build
+
+  # Hostile code against the real container that runs users' code. A new
+  # version of Node or of the engine could weaken a protection without any other
+  # test noticing. Starts no relay and needs no secret: the env file is the template.
+  user-code-sandbox-attack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: make deps PYTHON=python3 PIP=pip
+
+      - name: Attack the user code sandbox container
+        run: |
+          cp env_examples/env.test .env.test
+          make user-code-sandbox-attack PYTHON=python3

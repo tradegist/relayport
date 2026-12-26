@@ -1,0 +1,43 @@
+# `services/user_code_sandbox/` — Runs users' code
+
+The container that runs the JavaScript a user writes for the columns of a Google Sheet notifier. **That code is hostile input, and so is everything that comes back from the container.** It is the only place where such code ever runs. The relay's side is `services/relay_core/user_code_sandbox/`. Nothing uses it yet: the design and the pull requests are in [docs/console-plan.md](../../docs/console-plan.md) ("The JavaScript columns").
+
+## Layout
+
+| File                               | What it does                                                                                       |
+| ---------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `src/supervisor.ts`                | The container's main process: the socket, reading requests, the log. Never runs a user's code      |
+| `src/runQueue.ts`                  | One run at a time, deliveries before previews, a limited number waiting                            |
+| `src/runProcess.ts`                | Starts the process of one run, limits its time and output, kills it                                |
+| `src/run.ts`                       | That process: one request in, one reply out                                                        |
+| `src/engine.ts`                    | One trade in an engine made for it (QuickJS in WebAssembly)                                        |
+| `src/insideEngine.js`              | Evaluated inside the engine: gives the code its fields, checks what it returns, turns it into text |
+| `src/protocol.ts`, `src/limits.ts` | The messages, and every limit                                                                      |
+
+## Protocol
+
+One connection per run on `/run/relayport-user-code-sandbox/sandbox.sock`, one line of JSON each way, then it is closed. Closing it early cancels the run.
+
+- Request: `kind` (`delivery` or `preview`), `code` (the body of a function), `trades` (0 to 25 objects; their fields become globals). Without a trade the code is only parsed.
+- Reply: `results`, one per trade in order, each `cells` or `error` (`message`, `line`); or one `error` for the whole run, with a `code`: `invalid_request`, `syntax_error`, `timed_out`, `crashed`, `busy`. A delivery stops at its first failed trade.
+
+## Rules (MANDATORY)
+
+- **Never read a property of a value that comes out of the engine.** A getter or a proxy then runs outside the time limit. Everything is read in `insideEngine.js`, and only a text primitive leaves.
+- **`insideEngine.js` takes every built-in it uses before the user's code runs**, and builds text with `+` only. The user can replace anything on the built-in objects, so no method call on a value, no `for…of`, no spread and no template literal after that point.
+- **What leaves the engine is checked again outside it, then again by the relay.** Known bugs of the engine let code corrupt the engine's own memory, so a check inside it can be bypassed.
+- **The fixed-size `WebAssembly.Memory` is the memory limit.** `setMemoryLimit` of `quickjs-emscripten` 0.32.0 does not limit the total (its issue 271). Do not replace one with the other without the memory tests.
+- **A fresh engine per trade, a fresh process per run.** Keep the collection between trades: without it, about half of the runs that fill the memory of 25 engines were killed for the container's limit.
+- **The kill is the time limit.** The engine only looks at the clock now and then: code that catches what stops it ran for 1.9 s against a limit of 300 ms. The next run starts only when the killed process is gone.
+- **The container's restrictions in `docker-compose.yml` each have a test** in `tests/e2e/test_container.py`. A new mount, variable, capability or writable path fails one. Never give this container a secret, an env file or a network.
+- **Every limit is in `limits.ts`**, and those the relay checks as well are in `relay_core/user_code_sandbox/limits.py`. `test_limits.py` compares the two files.
+- **Never log the code, a cell or an error text.** They hold trade data. The supervisor logs counts, outcomes and durations.
+- **TypeScript runs directly in Node, without a build**: only syntax that can be erased (no `enum`, no parameter properties), and imports name the `.ts` file.
+- **Two runtime packages, exact versions**: the engine's core and one build of it. The image installs them with `npm ci`, without install scripts. Adding one needs a reason: it would run next to hostile code.
+
+## Tests
+
+- `make test`, `make lint` and `make typecheck` include this service (`user-code-sandbox-test`, `user-code-sandbox-lint`, `user-code-sandbox-typecheck`). They need Node.js 24.12 or later; the image has Node 26.
+- **Attack tests** (`tests/e2e/`, Python) send hostile code through the relay's real client to the real container. `make user-code-sandbox-attack` starts only this container and runs them; `make e2e-run` includes them, and CI runs them in a job of its own. Run them after any change here, in the client, or in the Compose service.
+- **After changing a protection, remove it and check that a test fails.**
+- The local and E2E stacks always start the container: their Compose files clear its profile. On the droplet the CLI activates the profile when the web console is on and a Google OAuth client is set.

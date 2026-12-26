@@ -1,0 +1,125 @@
+/**
+ * The container's main process: takes requests on a Unix socket and starts
+ * one process per run. It never runs a user's code itself.
+ */
+
+import { rmSync } from "node:fs";
+import { createServer, type Server, type Socket } from "node:net";
+
+import {
+  MAX_REQUEST_BYTES,
+  MAX_WAITING_DELIVERIES,
+  MAX_WAITING_PREVIEWS,
+  REQUEST_TIME_LIMIT_MS,
+} from "./limits.ts";
+import { InvalidRequestError, parseRequest, runError, type RunRequest } from "./protocol.ts";
+import { runInOwnProcess, toLine } from "./runProcess.ts";
+import { RunQueue } from "./runQueue.ts";
+
+const SOCKET_PATH = "/run/relayport-user-code-sandbox/sandbox.sock";
+/** The runs that can wait, the one that runs, and a few that are being answered. */
+const MAX_CONNECTIONS = MAX_WAITING_DELIVERIES + MAX_WAITING_PREVIEWS + 8;
+
+type Run = (requestLine: string, signal: AbortSignal) => Promise<string>;
+
+export function createSupervisor(
+  run: Run = runInOwnProcess,
+  requestTimeLimitMs = REQUEST_TIME_LIMIT_MS,
+): Server {
+  const queue = new RunQueue({
+    delivery: MAX_WAITING_DELIVERIES,
+    preview: MAX_WAITING_PREVIEWS,
+  });
+
+  const server = createServer((socket) => {
+    // The relay hangs up when it no longer waits: its run is then dropped or killed.
+    const hangUp = new AbortController();
+    let takeOutOfQueue: (() => void) | null = null;
+    socket.on("close", () => {
+      hangUp.abort();
+      takeOutOfQueue?.();
+    });
+    socket.on("error", () => {
+      socket.destroy();
+    });
+
+    readRequest(socket, requestTimeLimitMs)
+      .then((line) => {
+        const request = parseRequest(line);
+        takeOutOfQueue = queue.add(request.kind, async () => {
+          const startedAt = performance.now();
+          const reply = await run(line, hangUp.signal);
+          logRun(request, reply, performance.now() - startedAt);
+          socket.end(reply);
+        });
+        if (!takeOutOfQueue) {
+          console.warn(`A ${request.kind} was refused: too many are waiting`);
+          socket.end(toLine(runError("busy", "Too many runs are waiting")));
+        }
+      })
+      .catch((error: unknown) => {
+        const isInvalid = error instanceof InvalidRequestError;
+        console.error("A request was refused:", isInvalid ? error.message : error);
+        const message = isInvalid ? error.message : "The request could not be handled";
+        socket.end(toLine(runError("invalid_request", message)));
+      });
+  });
+  server.maxConnections = MAX_CONNECTIONS;
+  return server;
+}
+
+/** Resolve with the first line the client sends. */
+function readRequest(socket: Socket, timeLimitMs: number): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let byteCount = 0;
+    const timer = setTimeout(() => {
+      stop(new InvalidRequestError("The request did not arrive in time"));
+    }, timeLimitMs);
+    const stop = (error: InvalidRequestError | null): void => {
+      clearTimeout(timer);
+      socket.off("data", onData);
+      // Keeps reading, so that a client that hangs up is noticed.
+      socket.resume();
+      if (error) reject(error);
+      else resolve(Buffer.concat(chunks).toString("utf8"));
+    };
+    const onData = (chunk: Buffer): void => {
+      const lineEnd = chunk.indexOf("\n");
+      byteCount += lineEnd === -1 ? chunk.length : lineEnd;
+      if (byteCount > MAX_REQUEST_BYTES) {
+        stop(new InvalidRequestError(`The request is longer than ${MAX_REQUEST_BYTES} bytes`));
+        return;
+      }
+      chunks.push(lineEnd === -1 ? chunk : chunk.subarray(0, lineEnd));
+      if (lineEnd !== -1) stop(null);
+    };
+    socket.on("data", onData);
+    socket.once("close", () => {
+      clearTimeout(timer);
+    });
+  });
+}
+
+/** Counts and outcomes only: the code, the cells and the errors belong to the user. */
+function logRun(request: RunRequest, reply: string, durationMs: number): void {
+  const outcome = /^\{"error":\{"code":"([a-z_]{1,20})"/.exec(reply)?.[1] ?? "done";
+  console.log(
+    `${request.kind} of ${request.trades.length} trade(s): ${outcome} in ${Math.round(durationMs)} ms`,
+  );
+}
+
+if (import.meta.main) {
+  // Left by a previous start of this container: the volume outlives it.
+  rmSync(SOCKET_PATH, { recursive: true, force: true });
+  const server = createSupervisor();
+  server.listen(SOCKET_PATH, () => {
+    console.log("Waiting for runs");
+  });
+  for (const signal of ["SIGTERM", "SIGINT"] as const) {
+    process.on(signal, () => {
+      // The container's other processes end with this one.
+      process.exit(0);
+    });
+  }
+}

@@ -4,7 +4,7 @@ Descriptive overview of how the system fits together. **Enforceable rules** live
 
 ## System overview
 
-Up to five Docker containers in a single Compose stack on a DigitalOcean droplet (debug and console are optional):
+Up to six Docker containers in a single Compose stack on a DigitalOcean droplet (debug, console and user code sandbox are optional):
 
 | Service | Role |
 | --- | --- |
@@ -13,6 +13,7 @@ Up to five Docker containers in a single Compose stack on a DigitalOcean droplet
 | `market_data` | Market data lookup service: REST API for dividend info via Yahoo Finance. Port 8001. Protected by its own `MD_API_TOKEN` |
 | `debug` | Debug webhook inbox — captures webhook payloads for inspection. Disabled by default (`DEBUG_REPLICAS=0`), enabled when `DEBUG_WEBHOOK_PATH` is set |
 | `console` | Web console UI — a pre-built static bundle behind a file server. Behind the `console` Compose profile, which the CLI activates when `WEB_CONSOLE_ENABLED` is on. Its API is served by `relays` |
+| `user_code_sandbox` | Runs the JavaScript users write for sheet columns, isolated from everything else. Behind the `user-code-sandbox` Compose profile, which the CLI activates when the web console is on and a Google OAuth client is set. Nothing uses it yet |
 
 ## Relay registry pattern
 
@@ -35,7 +36,7 @@ env_examples/              # Env var templates (make setup copies to .<name>)
   env.local                # → .env.local (local-only overrides, never pushed)
   env.relays               # → .env.relays (relay-prefixed vars)
   env.test                 # → .env.test (E2E test config)
-docker-compose.yml             # All services (caddy, relays, debug, market_data, console)
+docker-compose.yml             # All services (caddy, relays, debug, market_data, console, user_code_sandbox)
 docker-compose.shared.yml      # Shared-mode overlay (disables Caddy)
 docker-compose.shared-network.yml # Marks SHARED_NETWORK as external
 docker-compose.local.yml   # Local dev override (direct port access, no TLS)
@@ -73,6 +74,8 @@ services/                  # Business-logic services
     console/                 # Web console backend (opt-in): the HTTP side — sign-in, sessions, /console/api
     console_db/              # Console db (web console only): every SQL statement on console.sqlite, one module per table
     deliveries/              # Deliveries db (web console only): per-notifier records, retry worker
+    user_code_sandbox/     # Client of the user code sandbox: request, deadline, what it accepts as a reply
+    google_settings.py     # Is a Google OAuth client set?
     routes/                # HTTP API (handle_health, handle_poll, auth middleware)
     tests/e2e/             # E2E tests (smoke + listener) + conftest with two-tier preflight
   relays/                  # Broker adapters (one package per broker)
@@ -102,6 +105,9 @@ services/                  # Business-logic services
     src/                   # api/ (client, queries, generated types) · auth/ · shell/ · components/ (shared UI) · notifiers/ · test/
     Dockerfile Caddyfile   # Image: caddy + the pre-built dist/ (no Node build on the droplet)
     dist/                  # Built bundle — gitignored; built and shipped by the CLI
+  user_code_sandbox/       # Runs users' code (Node, QuickJS), one process per run
+    src/                   # supervisor (socket, queue) · run (one process) · engine (one per trade)
+    tests/e2e/             # Attack tests against the real container
   market_data/             # Market data HTTP service (Yahoo Finance dividends)
     main.py errors.py utils.py
     adapters/              # MarketDataAdapter registry (singleton caching)
@@ -173,8 +179,20 @@ Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and ph
 - **Contract** — `services/relay_core/console/models.py`, exported to TypeScript as the `ConsoleApi` namespace. Secrets are write-only: responses carry only a set/unset status and a short hint.
 - **UI** — `services/console_ui/`: a React single-page app (Mantine, TanStack Query, React Router) served under `/console/`. It imports its API types from the generated `ConsoleApi` namespace, so a backend contract change it does not follow fails the typecheck. Every form is a drawer with its own route (`/console/notifiers/<id>`).
 - **Routing** — `infra/caddy/sites/console.caddy` sends `/console/api/*` to `relays:8000` and the rest of `/console/*` to the `console` container. Caddy orders `handle` blocks by path specificity, so the API route wins regardless of file order.
-- **Build and delivery** — the droplet never runs Node. On `make sync LOCAL_FILES=1` / `make deploy` the CLI builds the bundle locally as its last pre-deploy check (`npm ci` + `npm run build`, in an environment stripped of the `.env` secrets) and ships `services/console_ui/dist/` with a second rsync; the `console` image copies it in. See [cli/CLAUDE.md](../cli/CLAUDE.md).
+- **Build and delivery** — the droplet never builds it. On `make sync LOCAL_FILES=1` / `make deploy` the CLI builds the bundle locally as its last pre-deploy check (`npm ci` + `npm run build`, in an environment stripped of the `.env` secrets) and ships `services/console_ui/dist/` with a second rsync; the `console` image copies it in. See [cli/CLAUDE.md](../cli/CLAUDE.md).
 - **On/off** — the `console` service sits behind a Compose profile. `cli/__init__.py::_compose_profiles` returns it when `WEB_CONSOLE_ENABLED` is on, so with the flag off the container is neither built nor started (which is also why the E2E and local stacks do not need a bundle).
+
+## User code sandbox
+
+A user of the Google Sheet notifier writes a small JavaScript function that turns a trade into the cells of a sheet row. It runs in `services/user_code_sandbox/` and nowhere else.
+
+- **Three layers** — the code runs in QuickJS compiled to WebAssembly, which has no access to its host; that runs in a Node process started for one run and killed after 10 s; that runs in a container without network, secrets, capabilities or a writable disk. A fresh engine per trade and a fresh process per run leave nothing for the next one.
+- **The socket** — the container has no network, so `relays` reaches it through a Unix socket on a 64 KB in-memory volume, which `relays` mounts read-only. One connection per run, one line of JSON each way.
+- **The supervisor** takes the requests and runs one at a time, deliveries before previews. It is in the container and not in the relay, because a relay that restarts would forget the run it had started.
+- **The relay's client** (`relay_core/user_code_sandbox/`) has one deadline for the whole exchange and reads the reply as if the user's code had written it. `UserCodeError` and `SheetRowError` mean that the user's code failed, `SandboxError` that the container did.
+- **What remains** — every run has the same system user. Code that escaped both the engine and Node could read or change the trades of later runs.
+
+Rules: [services/user_code_sandbox/CLAUDE.md](../services/user_code_sandbox/CLAUDE.md).
 
 ## Dedup package
 

@@ -61,11 +61,11 @@ Test conventions and the three-location model layout. Service-specific rules liv
 
 ## E2E Testing
 
-- E2E tests run against a local Docker stack defined by `docker-compose.test.yml` (relays + debug, no Caddy).
+- E2E tests run against a local Docker stack defined by `docker-compose.test.yml` (relays, debug and user code sandbox, no Caddy).
 - Credentials live in `.env.test` (gitignored). Template: `env_examples/env.test`.
 - `make e2e` starts the stack, runs pytest, tears down. Always cleans up.
 - `make e2e-up` / `make e2e-down` for manual stack management during debugging.
-- `make e2e-run` restarts `relays` and `debug` containers (to pick up code changes from volume mounts), then runs E2E tests. Safe to call repeatedly — no rebuild needed.
+- `make e2e-run` restarts the `relays`, `debug` and `user_code_sandbox` containers (to pick up code changes from volume mounts), then runs the E2E tests of `relay_core` and `user_code_sandbox`. Safe to call repeatedly — no rebuild needed.
 - Test relays service runs on `localhost:15011` with hardcoded token `test-token`.
 
 ### E2E Conftest Pattern

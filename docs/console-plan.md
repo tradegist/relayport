@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first of its eight pull requests is implemented, not merged**: room for a second type of notifier, with nothing visible changed. The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first of its eight pull requests is merged** (#85): room for a second type of notifier, with nothing visible changed. **The second is implemented, not merged**: the container that runs the user's code, which nothing uses yet. The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -456,17 +456,18 @@ Agreed with the project owner point by point on 2026-12-26, before any code was 
 | Topic | Choice | Reason |
 | --- | --- | --- |
 | Engine | QuickJS compiled to WebAssembly (`quickjs-emscripten`, 0.32.0 when tried) in Node | Tried on 2026-12-26: the code sees no network, process, `require` or timer, and an endless loop, a runaway regular expression, endless recursion and excessive memory use are all stopped |
+| Name of the container | `user_code_sandbox` | It says whose code runs there and why it is locked in |
 | Where it runs | Its own container, built in this part, and the only place the code ever runs. The relay reaches it through a Unix socket on a shared volume | The socket lets the container have no network at all. A temporary version inside the relay would have been thrown away |
 | The container | No network, non-root user, read-only file system, no capabilities, `no-new-privileges`, no secrets, limits on memory, CPU and processes. The process that runs the code is the first one killed when memory runs out. The socket is on a small memory volume, mounted read-only in `relays` | See "Before registration opens" |
 | When it is started | Only when Google is configured, behind a Compose profile of its own, as the `console` container has one | A deployment without Google Sheet must not spend memory on it |
 | Isolation | One process per part of a payload, a fresh engine per trade | Nothing is shared between trades or users. What remains: all runs have the same system user, so code that escaped both the engine and Node could read or change the trades of later runs |
-| Limits | 300 ms per trade, 10 s per run, 16 MB of engine memory, **one run at a time**, deliveries before previews. A process over its time is killed | The engine's own limits are not exact: a memory-heavy loop ran for 637 ms against a limit of 300 ms, and hostile code took one process to about 240 MB (both on macOS). Two of those do not fit a droplet of 512 MB. The container's memory limit is set from a test with hostile code; if it does not fit, the droplet needs 1 GB |
+| Limits | 300 ms per trade, 10 s per run, 16 MB of engine memory (a WebAssembly memory of fixed size: the engine's own limit does not cover the total), **one run at a time**, deliveries before previews. A process over its time is killed | The engine's own limits are not exact: a memory-heavy loop ran for 637 ms against a limit of 300 ms, and hostile code took one process to about 240 MB (both on macOS). Two of those do not fit a droplet of 512 MB. The container's memory limit is set from a test with hostile code; if it does not fit, the droplet needs 1 GB |
 | What the code receives | Every field of the trade under its webhook name, **`raw` included**, plus `broker` and `relayId`. A user can reuse a field's name for their own variable. The example above says `ticker`; the field is `symbol` | The user decides what goes into their sheet, account numbers in `raw` included. Decided by the project owner against the first proposal, which left `raw` out |
 | Result | A non-empty array of text, finite numbers, booleans or empty values: at most 50 cells, 1,000 characters per cell, 5,000 per row. Checked and turned into one text of limited length **inside the engine**, then checked again by the relay | Reading a hostile result from outside the engine hung for more than 15 s: the time limit does not cover it |
 | What the relay accepts from the container | A reply of limited size, within one deadline that includes the wait for its turn. Error texts are cut and stripped of control characters | The relay does not trust the container. A limit on each read would let a slow reply go on without end |
 | Text | Always written as text, never as a formula | A value from a broker must not run as a formula in the user's sheet |
 | Time zones | The engine runs in UTC. Asking for a time zone fails with a clear message | QuickJS has no `Intl`: it ignored the time zone and returned a wrong time without an error |
-| When the code fails | No row of that part is written, and it is tried again with the notifier's code of that moment. The user sees the error and its line in the console; it is stored encrypted. The logs only say that the column code failed | A user who fixes the code while the trades are kept loses nothing. An error text can contain trade data |
+| When the code fails | No row of that part is written, and it is tried again with the notifier's code of that moment. The user sees the error and its line in the console; it is stored encrypted. The logs only say that the user's code failed | A user who fixes the code while the trades are kept loses nothing. An error text can contain trade data |
 | Preview | "Run" runs the unsaved code in the same container, on the latest trade of each source and on samples: a stock buy, a stock sell, an option, a crypto trade. Code that does not parse cannot be saved; a trade that fails is a warning | Someone who trades only options may write code that fails on a stock |
 | Protecting the relay from previews | A second preview of the same user is refused at once, before it takes a thread. Previews and saves are limited from the pull request that adds them. Parsing the code and checking the file happen outside the lock that guards changes | The engines, the console and the session check share five threads |
 | Latest trade | For each relay, the latest trade from each source, encrypted, of limited size, replaced by the next one. Only its owner sees it. Deleted with the relay or the user. Made-up fills are not kept. If it cannot be stored, the trade is delivered all the same | `raw` differs per broker and per source, so the user must see real values to write code for them. This is an exception to "Trade content" under "Chosen during phase 2, part 1" |
@@ -1069,14 +1070,14 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - `FAKE_FILL_RELAYS` loads a relay without its broker adapter, so the local stack has a relay to send through while `RELAYS` stays empty. The `.env.local` template sets it.
 - The debug inbox rejects a request that carries an `X-Debug-Respond-Status` header, which a webhook notifier can send as its custom header. That is how one notifier is made to fail while the others succeed.
 
-**Part 2, the Google Sheet notifier: pull request 1 implemented, not merged; 2 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
+**Part 2, the Google Sheet notifier: pull request 1 merged (#85), 2 implemented and not merged, 3 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
 
 | Pull request | What it contains | Left for later |
 | --- | --- | --- |
 | 1. Make room for a second type | The webhook code split from what every notifier shares, with nothing visible changed: records, API models as unions, `type` required in a patch, the form split into a shared part and the webhook fields. A failure says itself whether to try again at once and whether to try again later, instead of `notify()` testing for `httpx` errors | The second type itself, the type picker |
-| 2. The container that runs the column code | A new service, `services/column_runner/` (Node, QuickJS): one process per run, the limits, the hardened container, the socket. Its Compose profile, active only when Google is configured. The relay's client for it, with its size and time limits. Tests that attack it, run against the real container, and its memory measured on Linux | Any use of it |
+| 2. The container that runs the user's code | A new service, `services/user_code_sandbox/` (Node, QuickJS): one process per run, the limits, the hardened container, the socket. Its Compose profile, active only when Google is configured. The relay's client for it, with its size and time limits. Tests that attack it, run against the real container, and its memory measured on Linux | Any use of it |
 | 3. Google accounts | Settings and their checks in the CLI, the sign-in with its `state` and PKCE, `google_connections` (console db, next schema version), refresh, disconnect, the file check and the tab list, the limits on sign-ins and tab lists. The new table is covered by the key check and the key change, with a test that fails for any encrypted column that is not. Tested against a fake Google. **By hand, with a real client:** append a row to a picked file, PKCE with the picker, revoke and reconnect, a deleted and a protected tab | Every screen, the return page included |
-| 4. Latest trade and preview | The latest trade per relay and source (deliveries db, next schema version, covered by the key check and the key change), the relay's setting that turns it off, its route, and the preview route with its limits: the latest trades and the samples through the container | The screen |
+| 4. Latest trade and preview | The latest trade per relay and source (deliveries db, next schema version, covered by the key check and the key change), the relay's setting that turns it off, its route, and the preview route with its limits: the latest trades and the samples through the container. The mark for a cell whose code read a missing `raw` value, which the container does not report yet | The screen |
 | 5. The queue | The `waiting` state (deliveries db, next schema version), the worker, turns between users, parts and their progress, how long a trade is kept, the limit per user, the emails. Tested with a notifier made for the tests; webhooks behave as before. The rule in the `CLAUDE.md` files and their mirrors | Any use of it |
 | 6. The notifier | Settings and record, building the rows, the write to Google, which failure means what, the direct send for 0 days, preliminary fills, the debug inbox, the test row, the size limits, the limit on saves, the engines' email about errors that no notifier can carry. The API accepts the type when Google is configured | The type picker and the form, the shared quota, the hard stop |
 | 7. The screens | The type picker, the sheet form with the popup, the return page, the tab dropdown, how long trades are kept, the relay's setting for the latest trade, the code box and the preview, the Google accounts section, "Reconnect Google" | A code editor |
@@ -1089,7 +1090,7 @@ Pull requests 1, 2 and 3 do not depend on each other. 4 needs 2; 5 needs 1, and 
 1. After pull request 7, before a real Google account is connected: the whole path from a trade to a row, by one reviewer for Google's sign-in and APIs and one for security.
 2. After pull request 8, before registration opens: the limits, the separation between users, and hostile code.
 
-**Pull request 1, room for a second type: implemented** (2026-12-26), not merged and not deployed.
+**Pull request 1, room for a second type: merged** (#85, 2026-12-26), not deployed.
 
 What was built:
 
@@ -1121,6 +1122,42 @@ What was not checked:
 - **A second type for real.** The unions were tried with two members in tests only (`console/test_api.py`) and in the type check above. The split is proven by pull request 6.
 - **The forms in a browser.** Their HTML was compared in the test environment, which does no layout.
 - **No fill from a real broker, and not deployed.**
+
+**Pull request 2, the container that runs the user's code: implemented** (2026-12-26), not merged and not deployed. **Its memory is not measured on a droplet yet**, see "Open questions".
+
+What was built:
+
+- **`services/user_code_sandbox/`**: a main process that takes requests on a Unix socket and never runs a user's code, one process per run, and in it one engine per trade. Node 26 and `quickjs-emscripten` 0.32.0. The protocol and the rules are in its `CLAUDE.md`.
+- **One run at a time, and deliveries before previews, are enforced in the container.** A relay that restarts would forget the run it had started. A running preview is not interrupted for a delivery. At most 8 deliveries and 4 previews wait; the next one is refused.
+- **A run over its time is killed with everything it started**, and the next one starts when it is gone. If a killed process is still there after 2 s, the container stops and Docker starts it again. A client that closes its connection cancels its run.
+- **The relay's client**, `relay_core/user_code_sandbox/`: one deadline for the whole exchange (25 s for a delivery, 15 s for a preview), and strict checks of the reply.
+- **The Compose service** with a profile of its own, active when the console is on and `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are both set. Pull request 3 adds the other checks of these settings. The local and E2E stacks always start the container.
+- **Its image installs two locked packages with `npm ci` where it is built**, the droplet included, without install scripts. The rule that the droplet builds nothing is now about the console's bundle only.
+- **CI attacks the real container** in a job of its own (`make user-code-sandbox-attack`), which needs no secret and starts no relay. The rest of the E2E suite still does not run in CI.
+- No change to `cli/core`, the database schemas or the public webhook contract.
+
+What was found on the way:
+
+- **`setMemoryLimit` of the engine's package does not limit the total** (its issue 271): code that kept allocating got past it. The engine now gets a WebAssembly memory of fixed size.
+- **The memory of an engine is only given back by a garbage collection**, so a run asks for one after each trade. Without it, the process of a run that fills 25 engines peaked at about 165 MB instead of 120 MB (files of Node that the kernel can drop included), and 4 of 8 were killed at a limit of 128 MB.
+- **The engine has a known memory bug that a user's code can reach** (its issue 285), without a release that fixes it. What it corrupts is the engine's own memory. This is why everything that leaves the engine is checked again outside it.
+- **`/dev/shm` stays writable in a read-only container** unless `ipc: none` is set.
+- **The kill priority is not absolute.** With a limit of 96 MB, the main process was killed in one of two tries; at 128 MB, in none of four. Docker then starts the container again, and the run counts as a failure of the container, not of the user's code.
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass (1948 Python tests, 115 UI tests, 84 tests of the container's code).
+- The E2E suite passes with the attack tests in it (57 passed; the 2 listener tests are skipped as usual).
+- **The attacks**: an endless loop, a runaway regular expression, endless recursion, excessive memory use in three ways, hostile results (getters, proxies, huge and nested values), a way out to the network, the files, the environment and the processes, something left behind for the next run, and a container that answers too slowly, too much, with garbage or not at all.
+- **80 protections were removed one at a time, and a test failed for each**: 25 against the real container, 55 in the tests of its code and of the relay's client. The collection between trades was first missed by the tests and got one of its own.
+- Type safety was checked by breaking it, in the container's code, the relay's client and the attack tests.
+
+What was not checked:
+
+- **Memory on x86 and next to the other containers.** On Linux in a virtual machine on a Mac (arm64), the container used 13 to 19 MB idle, and up to about 71 MB during a run of 25 hostile trades.
+- **The CI job itself**: it has not run yet. Its command, `make user-code-sandbox-attack`, was run by hand.
+- **Code that escapes the engine.** The tests act as such code from inside the container; no escape was found or tried against the engine's memory bug.
+- **Deploying it**: the image was not built on a droplet, and the CLI's profile was only checked by unit tests.
 
 ### Phase 3 — Trades history
 
@@ -1154,12 +1191,12 @@ What was not checked:
 - **Google Sheet: writing with a picked file is not tested.** The test of 2026-12-26 showed that Google returns the file id. That the token can then write to the file is what Google's reference says, not something seen. Pull request 3 checks it by hand.
 - **Google Sheet: does revoking and reconnecting keep the files?** Google does not say. The design asks for the files again and checks each one. To see in pull request 3.
 - **Google Sheet: PKCE with this picker.** Google's metadata lists it, but no page shows the two together. To confirm in pull request 3. If the picker refuses it, decide again.
-- **Google Sheet: the memory of the column container.** Measured on macOS only. Pull request 2 measures it on Linux with hostile code and says whether a droplet of 512 MB is enough.
+- **Google Sheet: the memory of the user code sandbox.** Measured on Linux in a virtual machine on a Mac (arm64) only. The limit of 128 MB comes from that and holds there, without much to spare. Still to measure before pull request 2 is merged: an x86 droplet of 512 MB, next to the other containers, idle and with hostile code.
 - **Google Sheet: "0 days" does not mean that nothing is stored.** The setting covers the queue. The latest trade of each source has its own setting on the relay, and the fill audit log keeps 30 days of trades, readable (see "The fill audit log is readable"). Until the audit log is settled, the form must say what the setting covers.
 - **Google Sheet: dates.** A cell is text, a number, a boolean or empty, so a timestamp is written as text. Real date cells, and in which time zone, were not decided.
 - **Google Sheet: a tab the user turned into a table.** Google can append to a table by its own id. What appending by tab id does below a table was not checked, nor which errors Google returns for a deleted or a protected tab. Pull request 3 looks at both.
 - **A hard stop for webhooks, and their short retries.** The queue and the pause are for the Google Sheet notifier only. A webhook that is the only notifier of a relay is sent the same trades by the poller with no end, and by the listener for about 21 minutes, after which its trades are dropped unless the relay also has a poller.
-- **One user's slow code or slow receiver delays others.** One run at a time in the column container, so each user with slow code can make the others wait up to 10 seconds per turn. Webhook retries of all users are sent one by one. The fair queue settles the second, before registration.
+- **One user's slow code or slow receiver delays others.** One run at a time in the user code sandbox, so each user with slow code can make the others wait up to 10 seconds per turn. Webhook retries of all users are sent one by one. The fair queue settles the second, before registration.
 - **Google Sheet duplicate row after a lost response.** A write that reached Google but whose response was lost is retried and written twice. The notifier does not deduplicate (decided), and per-notifier retries do not cover this case. Deferred by the project owner on 2026-12-21 as too rare to design for now.
 - **A re-send that picked up other fills can reach a notifier twice.** A notifier that already has a delivery is skipped only when the re-sent payload has the same `deliveryId`. After a crash or a failed mark, the listener or the poller can rebuild the payload with more fills; that is a new delivery, and the notifier that already has the earlier trades is sent them again. A webhook receiver deduplicating on `deliveryId` does not catch it either (the README's "known gap"). For the Google Sheet notifier this is a duplicate row. Closing it needs a record per fill or per trade, not per payload. Not designed.
 - **`failed` rows left behind by a re-send.** When every notifier fails and the next attempt carries other fills, the first delivery's rows stay `failed` (`is_resent_by_engine` set) although their trades were delivered. They are not counted as lost, but phase 3 must show them as failed attempts, not as lost trades.
