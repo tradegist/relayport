@@ -45,7 +45,7 @@ from relay_core.notifier.records import (
 )
 from relay_core.notifier.relay_scope import apply_notifiers
 from relay_core.notifier.webhook import debug_webhook_url
-from relay_core.relay_id import RelayId
+from relay_core.relay_id import RelayId, env_relay_id
 from shared import RelayName
 
 from ..api import (
@@ -271,21 +271,23 @@ async def handle_delete_notifier(request: web.Request) -> web.StreamResponse:
     return web.Response(status=204)
 
 
-def _find_test_payload_broker(state: ConsoleState, record: NotifierRecord) -> RelayName:
-    """Pick the broker a test payload is sent as (its ``relay`` field).
+def _find_test_payload_relay(
+    state: ConsoleState, record: NotifierRecord,
+) -> tuple[RelayName, RelayId]:
+    """Pick the relay a test payload is sent as (its ``broker`` and ``relayId``).
 
-    The payload contract requires one. Prefer the broker of a running relay
-    the notifier is scoped to, then of any running relay, then the first
-    known adapter.
+    The payload contract requires both. Prefer a running relay the notifier
+    is scoped to, then any running relay. With no relay running, it is the
+    relay env would define for the first known adapter.
     """
     for relay_id in record.relays or ():
         scoped = state.relays.get(relay_id)
         if scoped is not None:
-            return scoped.broker
+            return scoped.broker, scoped.id
     for relay in state.relays.values():
-        return relay.broker
+        return relay.broker, relay.id
     fallback: RelayName = get_args(RelayName)[0]
-    return fallback
+    return fallback, env_relay_id(fallback)
 
 
 @json_errors
@@ -296,7 +298,7 @@ async def handle_test_unsaved(request: web.Request) -> web.StreamResponse:
     _reject_unknown_relays(payload.relays, state.relays.keys())
     record = record_from_create(payload, notifier_id="unsaved", now=now_iso())
     result: NotifierTestResult = await asyncio.to_thread(
-        send_test, record, _find_test_payload_broker(state, record),
+        send_test, record, *_find_test_payload_relay(state, record),
     )
     return json_response(result)
 
@@ -320,7 +322,7 @@ async def handle_test_saved(request: web.Request) -> web.StreamResponse:
             )
         record = apply_patch(record, patch, now=record.updated_at)
     result: NotifierTestResult = await asyncio.to_thread(
-        send_test, record, _find_test_payload_broker(state, record),
+        send_test, record, *_find_test_payload_relay(state, record),
     )
     return json_response(result)
 

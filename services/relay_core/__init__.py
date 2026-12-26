@@ -71,7 +71,7 @@ class BrokerRelay:
     # the bridge cursor, in-flight orders, alert cooldowns, notifier scope).
     # See ``relay_core.relay_id``.
     id: RelayId
-    # The adapter it runs, and the ``relay`` field of its webhook payloads.
+    # The adapter it runs, and the ``broker`` field of its webhook payloads.
     broker: RelayName
     # A label for people. A relay defined in env has none of its own: it is
     # its id.

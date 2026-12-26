@@ -185,7 +185,8 @@ def test_test_delivery_reaches_the_destination(
     inbox = inbox_api.get(DEBUG_INBOX_PATH).json()
     assert inbox["count"] == 1
     entry = inbox["payloads"][0]
-    assert entry["payload"]["relay"] == "ibkr"
+    assert entry["payload"]["broker"] == "ibkr"
+    assert entry["payload"]["relayId"] == "ibkr"
     assert entry["payload"]["data"] == []
     assert "test delivery" in entry["payload"]["errors"][0]
     headers = {k.lower(): v for k, v in entry["headers"].items()}

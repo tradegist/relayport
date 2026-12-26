@@ -393,8 +393,6 @@ def notify(
             f"Cannot record delivery {payload.deliveryId}: notify() was called "
             "with record_deliveries but without the relay id"
         )
-    # The relay id, not ``payload.relay``: that field is the broker, which
-    # several relays can share.
     with open_delivery_recorder(
         delivery_id=payload.deliveryId, relay_id=relay_id,
     ) as recorder:

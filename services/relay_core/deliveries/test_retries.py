@@ -42,7 +42,8 @@ _URL = "https://example.com/hook?token=do-not-log"
 _KEY = DeliveryKey(delivery_id="d1", notifier_id="n1")
 
 _PAYLOAD = WebhookPayloadTrades(
-    relay="ibkr",
+    broker="ibkr",
+    relayId="ibkr",
     data=[Trade(
         source="flex", symbol="AAPL", assetClass="equity", side=BuySell.SELL,
         volume=1.0, price=100.0, cost=100.0, fee=0.0, orderId="ORD1",
@@ -318,7 +319,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
             record_send_outcome(
                 conn, _KEY, notifier_name="Prod hook", relay_id=_IBKR, state="retrying",
                 attempts=1, error="HTTP 503", now=_NOW - 60,
-                payload_json='{"relay":"ibkr","account":"SECRET-ACCOUNT"}',
+                payload_json='{"broker":"ibkr","account":"SECRET-ACCOUNT"}',
                 next_attempt_at=_NOW,
             )
         with self.assertLogs("deliveries.retries", level="ERROR") as captured:

@@ -204,10 +204,13 @@
     },
     "WebhookPayloadTrades": {
       "additionalProperties": false,
-      "description": "Webhook payload for trade execution events.",
+      "description": "Webhook payload for trade execution events.\n\n``broker`` is the broker the trades come from, ``relayId`` the relay\nthat sent them. Several relays can run on one broker, so only\n``relayId`` tells them apart.",
       "properties": {
-        "relay": {
+        "broker": {
           "$ref": "#/$defs/RelayName"
+        },
+        "relayId": {
+          "type": "string"
         },
         "type": {
           "const": "trades",
@@ -232,7 +235,8 @@
         }
       },
       "required": [
-        "relay",
+        "broker",
+        "relayId",
         "data",
         "errors",
         "type",

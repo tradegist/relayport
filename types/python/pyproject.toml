@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "relayport-types"
-version = "0.4.0"
+version = "0.5.0"
 description = "Pydantic types for RelayPort — webhook payloads and relay API"
 requires-python = ">=3.11"
 dependencies = ["pydantic>=2.0,<3"]

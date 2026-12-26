@@ -402,7 +402,8 @@ class TestPollOnce:
         mock_notify.assert_called_once()
         sent_payload = mock_notify.call_args[0][1]
         assert isinstance(sent_payload, WebhookPayloadTrades)
-        assert sent_payload.relay == "ibkr"
+        assert sent_payload.broker == "ibkr"
+        assert sent_payload.relayId == "ibkr"
 
     @patch("relay_core.poller_engine.notify")
     def test_fills_marked_with_relay_prefix(

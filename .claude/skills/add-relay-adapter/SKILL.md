@@ -22,7 +22,7 @@ Use the existing `ibkr` and `kraken` relays as reference implementations. IBKR d
 ## 3. Implement `build_relay()` — must return a `BrokerRelay` with:
 
 - `id`: the `relay_id` argument, unchanged. Every key of the relay is built from it, so anything the adapter persists or keeps in memory (a resume cursor, a cache) must be keyed on it too, never on the broker name.
-- `broker`: the adapter's own name (must match `RelayName`). It is the `relay` field of the webhook payloads.
+- `broker`: the adapter's own name (must match `RelayName`). It is the `broker` field of the webhook payloads.
 - `name`: pass `relay_id` (a relay defined in env has no label of its own).
 - `notifiers`: pass through from the argument.
 - `poller_configs`: list of `PollerConfig` (can be empty if listener-only). Each needs:

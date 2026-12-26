@@ -20,14 +20,14 @@ def _require_defaulted_fields(schema: dict[str, Any]) -> None:
     be able to rely on them.
     """
     req: list[str] = schema.get("required", [])
-    for f in ("relay", "type", "deliveryId"):
+    for f in ("type", "deliveryId"):
         if f not in req:
             req.append(f)
     schema["required"] = req
 
 
 def compute_delivery_id(
-    relay: str, trades: list[Trade], errors: list[str],
+    broker: str, trades: list[Trade], errors: list[str],
 ) -> str:
     """Deterministic, content-derived identifier for a webhook delivery.
 
@@ -41,7 +41,13 @@ def compute_delivery_id(
     legitimately collide across distinct trades, and a collision here
     would make the receiver silently drop a real trade. Error-only
     payloads (no trades) hash the error strings instead so they don't
-    all share one ID per relay.
+    all share one ID per broker.
+
+    The relay's id is deliberately not part of it. A relay that is deleted
+    and created again gets a new id and sends its recent trades again: a
+    payload that holds the same trades as the first time then carries the
+    same ID, so the receiver drops it. A receiver that wants one copy per
+    relay keys on ``relayId`` and ``deliveryId`` together.
     """
     if trades:
         parts = sorted(
@@ -49,18 +55,26 @@ def compute_delivery_id(
         )
     else:
         parts = sorted(errors)
-    material = f"{relay}|{'|'.join(parts)}"
+    material = f"{broker}|{'|'.join(parts)}"
     return hashlib.sha256(material.encode()).hexdigest()[:16]
 
 
 class WebhookPayloadTrades(BaseModel):
-    """Webhook payload for trade execution events."""
+    """Webhook payload for trade execution events.
+
+    ``broker`` is the broker the trades come from, ``relayId`` the relay
+    that sent them. Several relays can run on one broker, so only
+    ``relayId`` tells them apart.
+    """
 
     model_config = ConfigDict(
         extra="forbid", json_schema_extra=_require_defaulted_fields,
     )
 
-    relay: RelayName
+    broker: RelayName
+    # A plain string: ids are assigned per deployment, so the set is not
+    # known here. A relay defined in env has its env name as id ("ibkr").
+    relayId: str
     type: Literal["trades"] = "trades"
     deliveryId: str = ""
     data: list[Trade]
@@ -75,7 +89,7 @@ class WebhookPayloadTrades(BaseModel):
         """
         if not self.deliveryId:
             self.deliveryId = compute_delivery_id(
-                self.relay, self.data, self.errors,
+                self.broker, self.data, self.errors,
             )
         return self
 
