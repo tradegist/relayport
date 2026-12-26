@@ -932,7 +932,7 @@ A key is never replaced by accident: these commands stop, with nothing sent, whe
 **What it protects against:** someone who gets a copy of the databases, such as a volume backup, or a bug that exposes stored rows. **What it does not protect against:**
 
 - Someone with root on the droplet, control of the relay, or a snapshot of the droplet, which includes the one `make pause` makes: they hold both the key and the data.
-- Someone who can change the database files: they can put an old value back, or delete one.
+- Someone who can change the database files: they can put an old value back, or delete one. They can also replace a value with one of their own, by making a file look like one from before encryption: at its next start the relay encrypts what it finds in such a file and uses it from then on. That can change where a notifier sends trades, or what a waiting retry sends.
 - Older copies: snapshots and backups made before the upgrade, and disk blocks the file system has freed but not yet reused.
 - `.env`, where the webhook secrets you configured before the import stay readable until you remove them.
 - The fill audit log on the `relay-logs` volume, which holds trades in readable form for 30 days.
