@@ -292,7 +292,7 @@ Two independent reviews were run on 2026-12-24 and 2026-12-25, one on multi-tena
 - **Email:** send from a background task, so that response time does not reveal whether an address exists; put the link's token in the URL fragment, so that it reaches no server log; keep at least one alert email a day for each user.
 - **Test deliveries:** one at a time per user, and a pause on a notifier that keeps failing.
 - **Console changes:** the lock and the rebuild of notifier lists are global today; make them per owner.
-- **SQLite under load:** write-ahead mode and a busy timeout on the meta database, which has neither; fewer bridge cursor writes (one per message today); a retry when marking finds the database busy, because a failed mark after a send means a duplicate; indexes that start with `owner_id`; a range instead of `LIKE` for a relay's rows.
+- **SQLite under load** (measured and put in order on 2026-12-26, see "Database: SQLite, its limits, and a move to Postgres"): write-ahead mode and a busy timeout on the meta database, which has neither; fewer bridge cursor writes (one per message today); a retry when marking finds the database busy, because a failed mark after a send means a duplicate; indexes that start with `owner_id`; a range instead of `LIKE` for a relay's rows.
 - **Delivery summary:** filter by owner in SQL. Today it reads every row and filters afterwards.
 - **"Env relay" needs a definition** once phase 5 imports them: three rules depend on it (`API_TOKEN` reach, failing fast, the audit file). If imported relays still fail fast, a bad admin credential keeps every user down.
 - **Alert emails are written for the operator**: they print the raw error and commands to run on the droplet. A user needs different text, and `send_alert` needs the owner as an argument and in its cooldown key.
@@ -389,6 +389,86 @@ Implementation choices made while building it, on 2026-12-26. They are in the co
 | Test delivery with no relay  | A user who runs no relay gets a test payload named after the first known broker, with the id env gives that broker (`ibkr`)                                                                                         | The payload needs both fields. It names no other user's data, but it is the id of the admin's relay: give it a neutral value when relays move to the database (phase 5)                     |
 | Admin routes                 | None exist, so the test "a normal session gets `404` on every admin route" is not written                                                                                                                           | It comes with the first admin route, in the registration step                                                                                                                              |
 | Two users in tests           | The second user is inserted straight into the users table by a test helper                                                                                                                                          | Nothing in the product creates a user but the admin yet                                                                                                                                    |
+
+### Database: SQLite, its limits, and a move to Postgres
+
+Discussed with the project owner on 2026-12-26, after part 3 of the tenancy foundation. The question was whether to build a database abstraction layer now, so that SQLite could later be swapped for a managed Postgres without touching the logic, and at how many users SQLite would start to suffer.
+
+**Decided:** no abstraction layer now, and capacity is not something to work on while there are no users. The limits below are far beyond the 50 users the plan caps sign-ups at. What matters before the first users is under "Before registration opens", and none of it is about load.
+
+**Where the SQL is today** (counted on 2026-12-26, about 75 statements):
+
+| Area                                  | Statements | State of the boundary                                           |
+| ------------------------------------- | ---------- | --------------------------------------------------------------- |
+| Console db (`console_db/`)            | 33         | One module per table, owner-bound store classes                 |
+| Deliveries db (`deliveries/`)         | 17         | The same pattern                                                |
+| Dedup (`dedup/`)                      | 13         | A library of functions; the engines open the connections        |
+| Watermarks and the bridge cursor      | 8          | Inline in `poller_engine.py`, no boundary                       |
+| Exchange-rate cache (`fx/store.py`)   | 4          | Its own small module                                            |
+
+Eight files outside the three database packages (`console_db/`, the deliveries store modules, `dedup/`) name `sqlite3`, to hold a connection or to catch its errors: `main.py`, the notifier routes, the admin sync, the recorder, the retry worker, `poller_engine.py`, `fx/store.py` and the IBKR adapter.
+
+**Why no abstraction layer now.**
+
+- The easy part is small and can be done at any time: closing those leaks (callers get a store, not a connection, and catch a store error), and the SQL dialect. The SQLite-only constructs are few: `INSERT OR IGNORE` and `INSERT OR REPLACE` (14 uses), `BEGIN IMMEDIATE` (6), ordering by `rowid`, a prefix `LIKE` in dedup, and two aggregate shortcuts in the delivery summary.
+- The hard part is not SQL, and no layer written today would hide it:
+  - **Connections.** Every operation opens its own connection inside a worker thread, which costs nothing with a local file. Postgres needs a pool.
+  - **Failure in the delivery path.** Mark-after-notify assumes the mark almost never fails. With a database over the network, a timeout between the send and the mark is a normal event, and each one is a duplicate webhook. That changes engine logic, not only the store.
+  - **Locking.** `BEGIN IMMEDIATE` takes one writer lock for the whole file. The admin's creation, the env import and the migration rely on it.
+  - **Migrations.** `versioned_db.py` is built on SQLite features: `PRAGMA user_version`, the backup API, file names.
+  - **Tests and local runs.** The Python tests use throwaway SQLite files and run in about 13 seconds. Postgres needs a database in CI, in the E2E stack and in `make dev`.
+  - **The flag-off path.** A relay with no console must still run with no database server, so SQLite stays and there would be two backends to maintain, not one replaced.
+- A layer designed against one backend encodes that backend's assumptions. Which ones only shows when the second backend is written.
+
+**What to do instead.**
+
+- Close the leaks as each area is touched. Phase 5 reworks relays and watermarks, so most of it belongs there.
+- Write new SQL in a portable form where one exists.
+- Build the trades history (phase 3) behind the same store pattern: it is the table most likely to outgrow SQLite.
+- When the move happens, use SQLAlchemy Core with Alembic instead of a second set of hand-written statements. It brings the dialect, the pool and the migrations together.
+
+**How far SQLite goes.** Scenario given by the project owner: an average user has 5 trades a day and one relay polling at the default interval (10 minutes). That is 144 polls a day, each with two or three indexed reads, and about 25 small write transactions a day (per trade: the dedup mark, the watermark, one delivery row per notifier).
+
+| Users   | Write transactions a day | Average per second |
+| ------- | ------------------------ | ------------------ |
+| 1,000   | 25,000                   | 0.3                |
+| 10,000  | 250,000                  | 3                  |
+| 100,000 | 2,500,000                | 29                 |
+
+SQLite commits one writer at a time per file, and each commit waits for the disk: a few hundred commits a second per file on an SSD (an estimate, not measured on the droplet). Dedup, metadata and deliveries are separate files and do not queue behind each other. Trades cluster around market open, so peaks are well above the average.
+
+What gives way first, in order:
+
+1. **Around 150 to 300 relays: the worker threads, not the database.** Polls, sends, retries and console requests share Python's default pool, 5 threads on one CPU, and a poll holds a thread for the whole broker fetch. The range assumes 10 to 20 seconds per fetch, which was not measured. This is the fair queue under "Many users in one process".
+2. **Around 5,000 to 10,000 users: one dedup query.** `get_recently_processed_order_ids` reads a relay's rows with a prefix `LIKE`, which SQLite cannot serve from the index. Measured on 1.8 million rows in memory (2,000 users with 90 days of fills): a full table scan, 49 ms; the same rows read as a range on the key use the index and take 0.1 ms. At about 10,000 users the file is about 1 GB (estimated at 100 KB per user), no longer fits in a small droplet's memory, and each scan reads from disk. The fix is one line.
+3. **The metadata file under bursts.** It is not in write-ahead mode, so a writer blocks readers. Every poll reads its watermark there and a listener writes its cursor on every message. Contention shows as "database is locked", and a failed mark after a send is a duplicate webhook. No user count can be put on it; at 5 trades a day it is far off.
+4. **Around 50,000 to 100,000 users: the write ceiling at peaks.** By then one process on one droplet has run out of memory and CPU anyway.
+
+**What a larger droplet changes** (4 vCPUs and 8 GB, in place of 1 vCPU):
+
+| Limit                                    | Small droplet                   | 4 vCPUs, 8 GB                   | Why                                                           |
+| ---------------------------------------- | ------------------------------- | ------------------------------- | ------------------------------------------------------------- |
+| Worker threads                           | 5                               | 8                               | Python sizes the default pool as cores + 4                    |
+| Relays the pool can poll                 | 150 to 300                      | 240 to 480                      | Polls wait on the broker: this is a setting, not hardware     |
+| Dedup file that stays in memory          | About 1 GB, near 10,000 users   | About 6 GB, near 60,000 users   | More page cache                                               |
+| Commits per second per file              | A few hundred                   | The same                        | A commit waits for the disk, not the CPU                      |
+| Metadata file blocking readers           | Present                         | The same                        | It is a locking mode, not a resource                          |
+| Python work in the relay process         | One core                        | One core                        | The interpreter runs one thread of Python at a time           |
+| A second machine, backups                | Missing                         | Missing                         | Not a capacity question                                       |
+
+- The extra memory postpones the dedup scan's cliff but does not remove it: the cost of one scan grows with the table and the number of scans with the users, so the total grows with the square. From the 49 ms measured: about 3.5 thread-hours a day at 10,000 users, 30 at 30,000 and 85 at 50,000, out of the 192 that 8 threads give for everything.
+- Three of the four cores stay mostly idle. Only work that releases the interpreter lock runs in parallel (SQLite queries, Argon2, TLS). If a poll costs about 20 ms of CPU (not measured), one core is full near 30,000 to 50,000 users.
+- So a larger droplet is a reasonable first move and cheaper than any rewrite, but it does not help where trouble comes first. In order of value: a larger pool of their own for the engines (thousands of relays on either droplet), the three small fixes below, then the larger droplet once memory is what is short, which will most likely be listener connections and the trades history.
+
+**The three small fixes**, already in "Review of the tenancy design" under "SQLite under load": a range instead of the prefix `LIKE`, write-ahead mode and a busy timeout on the metadata file, and pruning dedup rows daily instead of only at startup. To be done when phase 5 reworks that code; nothing needs them sooner.
+
+**What will force a move to Postgres.** None of it is load:
+
+- **A second machine.** SQLite files on a local disk cannot be shared by relay processes on two hosts. This comes with the need for redundancy.
+- **Backups.** Not designed (see "Open questions"). A managed database provides them.
+- **The trades history (phase 3).** The only table that grows without bound: about 1,800 rows per user and year. With raw payloads kept, an estimated 20 to 40 GB a year at 10,000 users: a disk and backup problem before a speed problem.
+
+**Not verified:** every figure above except the two query timings is an estimate. Not measured: commits per second on the droplet, the duration and CPU cost of a poll, the size of a dedup row on disk, the memory of a listener connection.
 
 ## Architecture
 
@@ -860,7 +940,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - **Privacy notice and terms** (before registration). Needed before storing other people's trading data. Not written, and what the law requires has not been checked.
 - **Where a new relay starts** (phase 5). A new relay has no watermark or dedup rows, so its first poll sends every trade the broker still reports. The same happens when a relay is deleted and added again. A payload that then holds the same trades as the first time carries the same `deliveryId`, so a receiver that deduplicates on it drops it; a payload that groups the trades differently has a new one and is not dropped.
 - **One alert when a broker fails for many users.** Today's design emails each user, which can use up the shared limit of 30. A single "IBKR is failing for N users" alert to the admin was suggested, not decided.
-- **Dedup rows are pruned only when the relay starts.** A relay that runs for months keeps them longer than `DEDUP_RETENTION_DAYS`. Make it daily, in a separate change.
+- **Dedup rows are pruned only when the relay starts.** A relay that runs for months keeps them longer than `DEDUP_RETENTION_DAYS`. Make it daily, in a separate change; planned with phase 5, with the two other small database fixes (see "Database: SQLite, its limits, and a move to Postgres").
 - **Version display.** Stamping the bundle with the commit SHA would let the console show its version and detect a UI and API mismatch. Not decided.
 
 ## Repo checklist
