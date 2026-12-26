@@ -63,9 +63,9 @@ updates:
     labels:
       - "dependencies"
 
-  # Python deps. One entry per directory containing a requirements*.txt or
-  # pyproject.toml with a [project] table — Dependabot scans the configured
-  # directory only, so each manifest location needs its own entry.
+  # Python deps. Dependabot scans only the directories listed, so every
+  # location holding a requirements*.txt or a pyproject.toml with a [project]
+  # table must appear in an entry below.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
@@ -80,27 +80,22 @@ updates:
     labels:
       - "dependencies"
 
+  # The services' runtime deps, as ONE entry over all three directories. CI
+  # installs every requirements.txt into one environment and the services must
+  # pin the same version of a shared dependency (aiohttp, pydantic), so an
+  # update has to change all of them in one PR: a PR that bumps a single
+  # directory cannot be installed and always fails CI. When a service gains a
+  # requirements.txt, add its directory here.
   - package-ecosystem: "pip"
-    directory: "/services/relay_core"
+    directories:
+      - "/services/relay_core"
+      - "/services/market_data"
+      - "/services/debug"
     schedule:
       interval: "weekly"
       day: "monday"
     groups:
-      python-relay-core:
-        patterns:
-          - "*"
-    commit-message:
-      prefix: "deps"
-    labels:
-      - "dependencies"
-
-  - package-ecosystem: "pip"
-    directory: "/services/debug"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    groups:
-      python-debug:
+      python-services:
         patterns:
           - "*"
     commit-message:

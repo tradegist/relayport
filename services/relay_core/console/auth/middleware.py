@@ -35,7 +35,7 @@ SESSION_COOKIE = "relayport_console_session"
 CSRF_HEADER = "X-RelayPort-Console"
 
 # Request key under which the middleware leaves the validated session.
-SESSION_REQUEST_KEY = "console_session"
+SESSION_REQUEST_KEY = web.RequestKey("console_session", Session)
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
