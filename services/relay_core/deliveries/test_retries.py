@@ -264,7 +264,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
         self.assertEqual(self._row()["state"], "delivered")
 
     def test_retry_of_a_second_relay_on_the_broker_goes_to_its_own_notifier(self) -> None:
-        """The scope is checked against the relay id; the payload's relay is the broker."""
+        """The scope is checked against the relay id, not the payload's broker."""
         self._store_notifier(relays=[_SECOND_RELAY_ON_IBKR])
         self._queue(relay_id=_SECOND_RELAY_ON_IBKR)
         self._run()
