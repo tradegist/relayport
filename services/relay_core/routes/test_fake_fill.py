@@ -16,6 +16,7 @@ from relay_core.context import _reset, init_relays
 from relay_core.dedup import get_processed_ids, init_db
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.routes import create_app
 from relay_core.routes.fake_fill import FakeFillRequest, build_fake_fill
@@ -25,10 +26,19 @@ _TOKEN = "test-secret-token"
 _AUTH = {"Authorization": f"Bearer {_TOKEN}"}
 _URL = "/relays/ibkr/fake-fill"
 
+# The owner of a relay and its notifiers when the web console is on.
+_OWNER = OwnerId("a" * 32)
 
-def _notifier(notifier_id: str, error: Exception | None = None) -> MagicMock:
-    """A console-built notifier stand-in: its store id is ``instance_label``."""
+
+def _notifier(
+    notifier_id: str, error: Exception | None = None, *, owner_id: OwnerId | None = None,
+) -> MagicMock:
+    """A notifier stand-in: its store id is ``instance_label``.
+
+    Nobody owns it unless *owner_id* is given, as with the web console off.
+    """
     notifier = MagicMock()
+    notifier.owner_id = owner_id
     notifier.instance_label = notifier_id
     notifier.display_name = f"Notifier {notifier_id}"
     notifier.send.side_effect = error
@@ -165,8 +175,11 @@ class TestFakeFill(_FakeFillTestCase):
         self.assertTrue(self._is_marked("FAKE-2"))
 
     async def test_partial_failure_is_recorded_and_queued(self) -> None:
+        self.relay.owner_id = _OWNER
         self.relay.records_deliveries = True
-        self.relay.notifiers = [_notifier("a"), _notifier("b", _http_503())]
+        self.relay.notifiers = [
+            _notifier("a", owner_id=_OWNER), _notifier("b", _http_503(), owner_id=_OWNER),
+        ]
 
         status, data = await self._post({"side": "sell"})
 

@@ -37,6 +37,7 @@ from .listener_engine import (
 from .listener_engine import (
     is_listener_enabled as is_listener_enabled,
 )
+from .owner_id import OwnerId as OwnerId
 from .parsing import require_float as require_float
 from .parsing import require_str as require_str
 from .poller_engine import (
@@ -77,7 +78,11 @@ class BrokerRelay:
     # its id.
     name: str
     notifiers: list[BaseNotifier]
-    # Web console only (both set by the registry, never by an adapter).
+    # Web console only (all three set by the registry, never by an adapter).
+    # Whose relay it is: the admin, for a relay defined in env. Its
+    # notifiers and its delivery rows have the same owner. None with the
+    # web console off, where nothing is owned.
+    owner_id: OwnerId | None = None
     # True makes the engines record every marked delivery in the
     # deliveries db; it stays False when notifiers come from env.
     records_deliveries: bool = False

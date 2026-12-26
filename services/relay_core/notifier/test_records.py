@@ -18,8 +18,11 @@ from relay_core.notifier.records import (
 )
 from relay_core.notifier.webhook import WebhookNotifier
 from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.owner_id import OwnerId
 
 _NOW = "2026-01-01T00:00:00Z"
+
+_OWNER = OwnerId("a" * 32)
 
 _LONG_SECRET = "0123456789abcdef-signing-key"
 
@@ -29,6 +32,7 @@ _URL = "https://example.com/hook"
 def _record(**overrides: Any) -> WebhookRecord:
     base = WebhookRecord(
         id="n1",
+        owner_id=_OWNER,
         name="Prod hook",
         enabled=True,
         relays=None,
@@ -80,7 +84,8 @@ class TestRowConversion(unittest.TestCase):
     def test_scope_naming_a_relay_that_does_not_run_is_kept(self) -> None:
         """A relay taken out of RELAYS for a while must not make its notifiers unreadable."""
         row = NotifierRow(
-            id="n1", type="webhook", name="x", enabled=True, relays=["ibkr", "not-running"],
+            id="n1", owner_id=_OWNER, type="webhook", name="x", enabled=True,
+            relays=["ibkr", "not-running"],
             settings_json=WebhookSettings(url=_URL).model_dump_json(),
             secrets_json=WebhookSecrets(secret="s").model_dump_json(),
             created_at=_NOW, updated_at=_NOW,

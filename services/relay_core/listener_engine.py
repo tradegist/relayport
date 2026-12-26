@@ -357,6 +357,7 @@ def _send_and_mark(
                 retries=relay.notify_retries,
                 retry_delay_ms=relay.notify_retry_delay_ms,
                 relay_id=relay_id,
+                owner_id=relay.owner_id,
                 record_deliveries=relay.records_deliveries,
                 paused_notifiers=relay.paused_notifiers,
             )
@@ -449,6 +450,7 @@ def _send_no_mark(
         retries=relay.notify_retries,
         retry_delay_ms=relay.notify_retry_delay_ms,
         relay_id=relay_id,
+        owner_id=relay.owner_id,
     )
 
 

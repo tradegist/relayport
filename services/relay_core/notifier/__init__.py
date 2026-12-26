@@ -16,6 +16,7 @@ from relay_core.deliveries.recorder import (
     open_delivery_recorder,
 )
 from relay_core.env import get_env, get_env_int
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
 from .audit import log_payload
@@ -331,6 +332,37 @@ def _recorded_name(notifier: BaseNotifier) -> str:
     return notifier.display_name or type(notifier).__name__
 
 
+class NotifierOwnerMismatchError(Exception):
+    """A relay was about to send to a notifier that belongs to another owner.
+
+    Sending a user's trades to another user's destination is the worst leak
+    this system can have, so the dispatch is refused as a whole. The message
+    names ids only.
+    """
+
+
+def _refuse_notifiers_of_another_owner(
+    notifiers: list[BaseNotifier],
+    *,
+    relay_id: RelayId | None,
+    owner_id: OwnerId | None,
+) -> None:
+    """Raise unless every notifier has the relay's owner.
+
+    The last check before a payload leaves. ``relay_scope.applies_to_relay``
+    already keeps another owner's notifier off a relay's list; this catches
+    a list that was built or assigned wrongly.
+    """
+    foreign_ids = [
+        notifier.instance_label for notifier in notifiers if notifier.owner_id != owner_id
+    ]
+    if foreign_ids:
+        raise NotifierOwnerMismatchError(
+            f"Relay {relay_id or '(unknown)'} was given {len(foreign_ids)} notifier(s) "
+            f"of another owner ({', '.join(foreign_ids)}) — nothing was sent"
+        )
+
+
 def notify(
     notifiers: list[BaseNotifier],
     payload: BaseModel,
@@ -338,10 +370,15 @@ def notify(
     retries: int = 0,
     retry_delay_ms: int = 1000,
     relay_id: RelayId | None = None,
+    owner_id: OwnerId | None = None,
     record_deliveries: bool = False,
     paused_notifiers: Sequence[PausedNotifier] = (),
 ) -> None:
     """Dispatch payload to all configured notifiers.
+
+    *owner_id* is the owner of the relay that dispatches (None with the web
+    console off). Every notifier must have that same owner: if one does
+    not, nothing is sent to any of them.
 
     Each backend is retried up to ``retries`` times on retryable failure
     (5xx, timeout, network error). 4xx errors are not retried.
@@ -369,10 +406,13 @@ def notify(
     ``paused_notifiers`` get a ``skipped`` row and are never sent.
 
     Raises:
+        NotifierOwnerMismatchError: A notifier has another owner than the
+            relay. Nothing was sent. The caller must NOT mark fills.
         NotificationError: Every backend failed.
         RetryNotQueuedError: ``record_deliveries`` only — a retry could not
             be queued. The caller must NOT mark fills.
     """
+    _refuse_notifiers_of_another_owner(notifiers, relay_id=relay_id, owner_id=owner_id)
     log_payload(relay_id, payload)
 
     if not record_deliveries:
@@ -388,13 +428,13 @@ def notify(
             f"Cannot record the delivery of a {type(payload).__name__}: only "
             "payloads with a deliveryId can be recorded"
         )
-    if relay_id is None:
+    if relay_id is None or owner_id is None:
         raise RuntimeError(
             f"Cannot record delivery {payload.deliveryId}: notify() was called "
-            "with record_deliveries but without the relay id"
+            "with record_deliveries but without the relay id or its owner"
         )
     with open_delivery_recorder(
-        delivery_id=payload.deliveryId, relay_id=relay_id,
+        owner_id=owner_id, relay_id=relay_id, delivery_id=payload.deliveryId,
     ) as recorder:
         for paused in paused_notifiers:
             recorder.record_skipped(paused)

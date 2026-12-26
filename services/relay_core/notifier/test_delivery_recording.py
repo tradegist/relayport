@@ -12,14 +12,18 @@ import httpx
 from pydantic import BaseModel
 
 from relay_core.deliveries.recorder import PausedNotifier, RetryNotQueuedError
-from relay_core.deliveries.store import connect, record_send_outcome
-from relay_core.notifier import NotificationError, notify
+from relay_core.deliveries.store import OwnedDeliveries, connect
+from relay_core.notifier import NotificationError, NotifierOwnerMismatchError, notify
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import BuySell, Trade
 
 _IBKR = RelayId("ibkr")
+
+_OWNER = OwnerId("a" * 32)
+_OTHER_OWNER = OwnerId("b" * 32)
 
 
 def _http_error(status: int) -> httpx.HTTPStatusError:
@@ -35,9 +39,17 @@ class _FakeNotifier(BaseNotifier):
     name = "fake"
 
     def __init__(
-        self, notifier_id: str, *, errors: list[Exception] | None = None, name: str = "",
+        self,
+        notifier_id: str,
+        *,
+        errors: list[Exception] | None = None,
+        name: str = "",
+        owner_id: OwnerId | None = None,
     ) -> None:
-        super().__init__(instance_label=notifier_id, display_name=name or f"Notifier {notifier_id}")
+        super().__init__(
+            instance_label=notifier_id, display_name=name or f"Notifier {notifier_id}",
+            owner_id=owner_id if owner_id is not None else _OWNER,
+        )
         self._errors = list(errors or [])
         self.sent: list[BaseModel] = []
 
@@ -82,7 +94,7 @@ class _RecordingTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.tmp_dir = Path(tmp.name)
-        self.db_path = str(self.tmp_dir / "deliveries.db")
+        self.db_path = str(self.tmp_dir / "deliveries.sqlite")
         env_patcher = patch.dict(
             os.environ, {"DELIVERIES_DB_PATH": self.db_path, **self.extra_env},
         )
@@ -107,7 +119,8 @@ class _RecordingTestCase(unittest.TestCase):
     ) -> None:
         notify(
             list(notifiers), payload, retries=retries, retry_delay_ms=0,
-            relay_id=_IBKR, record_deliveries=True, paused_notifiers=paused or [],
+            relay_id=_IBKR, owner_id=_OWNER, record_deliveries=True,
+            paused_notifiers=paused or [],
         )
 
     def _rows(self) -> dict[str, dict[str, Any]]:
@@ -128,17 +141,68 @@ class TestRelayOfARecordedDelivery(_RecordingTestCase):
             broker="ibkr", relayId=second_relay_on_ibkr, data=[_trade()], errors=[],
         )
         notify(
-            [_FakeNotifier("a")], payload, relay_id=second_relay_on_ibkr, record_deliveries=True,
+            [_FakeNotifier("a")], payload, relay_id=second_relay_on_ibkr, owner_id=_OWNER,
+            record_deliveries=True,
         )
-        self.assertEqual(self._rows()["a"]["relay"], "3f9c2a7d")
+        self.assertEqual(self._rows()["a"]["relay_id"], "3f9c2a7d")
+
+    def test_row_belongs_to_the_owner_of_the_relay(self) -> None:
+        self._notify([_FakeNotifier("a")], _payload())
+        self.assertEqual(self._rows()["a"]["owner_id"], _OWNER)
+
+    def test_same_delivery_by_a_second_relay_is_sent_and_recorded_again(self) -> None:
+        """Two relays on one broker account send the same trades under one
+        delivery id: the second must not be skipped as already delivered."""
+        payload = _payload()
+        self._notify([_FakeNotifier("a")], payload)
+        second = _FakeNotifier("a")
+        notify(
+            [second], payload, relay_id=RelayId("3f9c2a7d"), owner_id=_OWNER,
+            record_deliveries=True,
+        )
+        self.assertEqual(second.sent, [payload])
+        with connect(self.db_path) as conn:
+            relay_ids = {row[0] for row in conn.execute("SELECT relay_id FROM deliveries")}
+        self.assertEqual(relay_ids, {"ibkr", "3f9c2a7d"})
 
     def test_recording_without_a_relay_id_is_refused_before_anything_is_sent(self) -> None:
         notifier = _FakeNotifier("a")
         with self.assertRaises(RuntimeError) as ctx:
-            notify([notifier], _payload(), record_deliveries=True)
+            notify([notifier], _payload(), owner_id=_OWNER, record_deliveries=True)
         self.assertIn("relay id", str(ctx.exception))
         self.assertEqual(notifier.sent, [])
         self.assertEqual(self._rows(), {})
+
+
+class TestNotifierOfAnotherOwner(_RecordingTestCase):
+    """The last check before a payload leaves: notifier and relay have one owner."""
+
+    def test_nothing_is_sent_to_anyone_and_nothing_is_recorded(self) -> None:
+        mine = _FakeNotifier("mine")
+        theirs = _FakeNotifier("theirs", owner_id=_OTHER_OWNER)
+        with self.assertRaises(NotifierOwnerMismatchError) as ctx:
+            self._notify([mine, theirs], _payload())
+        self.assertEqual((mine.sent, theirs.sent), ([], []))
+        self.assertEqual(self._rows(), {})
+        self.assertIn("theirs", str(ctx.exception))
+
+    def test_notifier_nobody_owns_is_refused_for_an_owned_relay(self) -> None:
+        """A notifier built from env has no owner; a relay of the console has one."""
+        from_env = _FakeNotifier("")
+        from_env.owner_id = None
+        with self.assertRaises(NotifierOwnerMismatchError):
+            self._notify([from_env], _payload())
+        self.assertEqual(from_env.sent, [])
+
+    def test_owned_notifier_is_refused_when_the_caller_names_no_owner(self) -> None:
+        notifier = _FakeNotifier("a")
+        with self.assertRaises(NotifierOwnerMismatchError):
+            notify([notifier], _payload(), relay_id=_IBKR)
+        self.assertEqual(notifier.sent, [])
+
+    def test_it_is_not_a_delivery_failure(self) -> None:
+        """An engine that catches ``NotificationError`` must not treat it as one."""
+        self.assertFalse(issubclass(NotifierOwnerMismatchError, NotificationError))
 
 
 class TestRecordedOutcomes(_RecordingTestCase):
@@ -151,7 +215,7 @@ class TestRecordedOutcomes(_RecordingTestCase):
         self.assertEqual({k: r["state"] for k, r in rows.items()}, {"a": "delivered", "b": "delivered"})
         self.assertEqual(rows["a"]["delivery_id"], payload.deliveryId)
         self.assertEqual(rows["a"]["notifier_name"], "Notifier a")
-        self.assertEqual(rows["a"]["relay"], "ibkr")
+        self.assertEqual(rows["a"]["relay_id"], "ibkr")
         self.assertEqual(rows["a"]["attempts"], 1)
         self.assertIsNone(rows["a"]["payload"])
 
@@ -378,9 +442,8 @@ class TestDeliveriesDbProblems(_RecordingTestCase):
                 raise sqlite3.OperationalError("database or disk is full")
             record_send_outcome(*args, **kwargs)
 
-        with patch(
-            "relay_core.deliveries.recorder.record_send_outcome", failing_for_retrying,
-        ), \
+        record_send_outcome = OwnedDeliveries.record_send_outcome
+        with patch.object(OwnedDeliveries, "record_send_outcome", failing_for_retrying), \
              self.assertRaisesRegex(RetryNotQueuedError, "cannot queue the retry"):
             self._notify(
                 [_FakeNotifier("a"), _FakeNotifier("b", errors=[_http_error(503)])], _payload(),
@@ -389,8 +452,8 @@ class TestDeliveriesDbProblems(_RecordingTestCase):
         self.assertEqual({k: r["state"] for k, r in self._rows().items()}, {"a": "delivered"})
 
     def test_delivered_row_that_cannot_be_written_does_not_fail_the_delivery(self) -> None:
-        with patch(
-            "relay_core.deliveries.recorder.record_send_outcome",
+        with patch.object(
+            OwnedDeliveries, "record_send_outcome",
             side_effect=sqlite3.OperationalError("locked"),
         ):
             self._notify([_FakeNotifier("a")], _payload())
@@ -407,5 +470,6 @@ class TestRecordingOff(_RecordingTestCase):
     def test_deliveries_db_is_not_touched(self) -> None:
         a = _FakeNotifier("a")
         b = _FakeNotifier("b", errors=[_http_error(503)])
-        notify([a, b], _payload(), relay_id=_IBKR)  # partial success, as before
+        # Partial success, as with the web console off.
+        notify([a, b], _payload(), relay_id=_IBKR, owner_id=_OWNER)
         self.assertFalse(Path(self.db_path).exists())

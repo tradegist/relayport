@@ -9,6 +9,11 @@ Each attempt uses the notifier's *current* stored configuration, so an
 operator who corrects a URL or a secret fixes the pending retries too. One
 exception: a retry queued while ``DEBUG_WEBHOOK_PATH`` sent every webhook
 to the debug inbox is dropped, never sent, once the relay runs without it.
+
+The worker finds the due rows of every owner (``all_owners.py``). Each row
+is then handled for its own owner only: its notifier is looked up among
+that owner's notifiers, and its outcome is written through that owner's
+``OwnedDeliveries``.
 """
 
 import asyncio
@@ -21,16 +26,21 @@ from pydantic import ValidationError
 
 from relay_core.alerter import send_alert
 from relay_core.console_db.connection import connect as connect_console_db
-from relay_core.console_db.notifiers import list_notifiers
+from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.notifier import is_retryable_error, short_failure_reason
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
-from relay_core.notifier.records import NotifierRecord, build_notifier, load_records
+from relay_core.notifier.records import NotifierRecord, build_notifier, record_from_row
 from relay_core.notifier.relay_scope import applies_to_relay
 from relay_core.notifier.webhook import debug_webhook_url
 
+from .all_owners import (
+    DueRetry,
+    list_due_retries_of_all_owners,
+    prune_deliveries_of_all_owners,
+)
 from .settings import get_delivery_retention_days, get_delivery_retry_delays_s
-from .store import DueRetry, connect, list_due_retries, prune, record_retry_outcome
+from .store import OwnedDeliveries, connect
 
 log = logging.getLogger("deliveries.retries")
 
@@ -39,9 +49,16 @@ RETRY_CHECK_INTERVAL_S = 30
 PRUNE_INTERVAL_S = 24 * 3600
 
 
-def _load_notifier_records() -> dict[str, NotifierRecord]:
-    with connect_console_db() as conn:
-        return {record.id: record for record in load_records(list_notifiers(conn))}
+def _find_notifier_record(
+    console_conn: sqlite3.Connection, retry: DueRetry,
+) -> NotifierRecord | None:
+    """Return the notifier a retry is owed to, as stored now.
+
+    Looked up among the notifiers of the row's owner: None when it was
+    deleted, and for an id that is another owner's notifier.
+    """
+    row = OwnedNotifiers(console_conn, retry.owner_id).get_notifier(retry.key.notifier_id)
+    return None if row is None else record_from_row(row)
 
 
 def _alert_abandoned_delivery(
@@ -53,12 +70,12 @@ def _alert_abandoned_delivery(
     """
     send_alert(
         subject=(
-            f"[relayport] {retry.notifier_name} ({retry.relay_id}): "
+            f"[relayport] {retry.notifier_name} ({retry.key.relay_id}): "
             f"delivery failed, no more retries — {reason}"
         ),
         body=(
             f"Notifier:    {retry.notifier_name}\n"
-            f"Relay:       {retry.relay_id}\n"
+            f"Relay:       {retry.key.relay_id}\n"
             f"Destination: {notifier.destination}\n"
             f"Delivery id: {retry.key.delivery_id}\n"
             f"Retries:     {retries_made}\n"
@@ -77,7 +94,7 @@ def _alert_abandoned_delivery(
 
 
 def _retry_delivery(
-    conn: sqlite3.Connection,
+    deliveries: OwnedDeliveries,
     retry: DueRetry,
     record: NotifierRecord | None,
     delays_s: tuple[int, ...],
@@ -85,8 +102,9 @@ def _retry_delivery(
 ) -> None:
     """Send one due delivery again and record what happened.
 
-    Logs name a notifier by its store id: its name is free text the
-    operator typed, which may hold a domain or an address.
+    *deliveries* and *record* are those of the row's owner. Logs name a
+    notifier by its store id: its name is free text the operator typed,
+    which may hold a domain or an address.
     """
     delivery_id = retry.key.delivery_id
 
@@ -100,8 +118,8 @@ def _retry_delivery(
             "the notifier's own destination",
             delivery_id, retry.key.notifier_id,
         )
-        record_retry_outcome(
-            conn, retry.key, state="failed", was_sent=False,
+        deliveries.record_retry_outcome(
+            retry.key, state="failed", was_sent=False,
             error="Queued for the debug inbox; DEBUG_WEBHOOK_PATH is now unset",
             now=int(clock()),
         )
@@ -112,23 +130,25 @@ def _retry_delivery(
             "Delivery %s: notifier %s was deleted — its retry is dropped",
             delivery_id, retry.key.notifier_id,
         )
-        record_retry_outcome(
-            conn, retry.key, state="failed", was_sent=False,
+        deliveries.record_retry_outcome(
+            retry.key, state="failed", was_sent=False,
             error="Notifier was deleted", now=int(clock()),
         )
         return
 
-    if not record.enabled or not applies_to_relay(record, retry.relay_id):
+    if not record.enabled or not applies_to_relay(
+        record, relay_id=retry.key.relay_id, relay_owner_id=retry.owner_id,
+    ):
         # Skipped, not queued: a retry that comes due while its notifier
         # is paused (or out of the relay's scope) is dropped. Turning the
         # notifier back on before then lets the retry go ahead.
         log.warning(
             "Delivery %s: notifier %s is paused or no longer applies to "
             "relay %s — its retry is dropped",
-            delivery_id, record.id, retry.relay_id,
+            delivery_id, record.id, retry.key.relay_id,
         )
-        record_retry_outcome(
-            conn, retry.key, state="skipped", was_sent=False,
+        deliveries.record_retry_outcome(
+            retry.key, state="skipped", was_sent=False,
             error=None, now=int(clock()),
         )
         return
@@ -154,8 +174,8 @@ def _retry_delivery(
                 delivery_id, retries_made, len(delays_s), record.id, reason, delay_s,
             )
             now = int(clock())
-            record_retry_outcome(
-                conn, retry.key, state="retrying", was_sent=True,
+            deliveries.record_retry_outcome(
+                retry.key, state="retrying", was_sent=True,
                 error=reason, now=now, next_attempt_at=now + delay_s,
             )
             return
@@ -165,8 +185,8 @@ def _retry_delivery(
             "to it again",
             delivery_id, record.id, retries_made, reason,
         )
-        record_retry_outcome(
-            conn, retry.key, state="failed", was_sent=True,
+        deliveries.record_retry_outcome(
+            retry.key, state="failed", was_sent=True,
             error=reason, now=int(clock()),
         )
         _alert_abandoned_delivery(
@@ -178,8 +198,8 @@ def _retry_delivery(
         "Delivery %s: delivered to notifier %s on retry %d",
         delivery_id, record.id, retries_made,
     )
-    record_retry_outcome(
-        conn, retry.key, state="delivered", was_sent=True,
+    deliveries.record_retry_outcome(
+        retry.key, state="delivered", was_sent=True,
         error=None, now=int(clock()),
     )
 
@@ -192,22 +212,26 @@ def retry_due_deliveries(clock: Callable[[], float] = time.time) -> int:
     delivery does not stop the others.
     """
     with connect() as conn:
-        due = list_due_retries(conn, int(clock()))
+        due = list_due_retries_of_all_owners(conn, int(clock()))
         if not due:
             return 0
-        records = _load_notifier_records()
         delays_s = get_delivery_retry_delays_s()
-        for retry in due:
-            try:
-                _retry_delivery(
-                    conn, retry, records.get(retry.key.notifier_id), delays_s, clock,
-                )
-            except Exception:
-                # The row stays due and is tried again on the next check.
-                log.exception(
-                    "Delivery %s: unexpected error while retrying it",
-                    retry.key.delivery_id,
-                )
+        with connect_console_db() as console_conn:
+            for retry in due:
+                try:
+                    _retry_delivery(
+                        OwnedDeliveries(conn, retry.owner_id),
+                        retry,
+                        _find_notifier_record(console_conn, retry),
+                        delays_s,
+                        clock,
+                    )
+                except Exception:
+                    # The row stays due and is tried again on the next check.
+                    log.exception(
+                        "Delivery %s: unexpected error while retrying it",
+                        retry.key.delivery_id,
+                    )
     return len(due)
 
 
@@ -215,7 +239,7 @@ def prune_old_deliveries(clock: Callable[[], float] = time.time) -> int:
     """Delete deliveries db rows past ``DELIVERY_RETENTION_DAYS``. Blocking."""
     days = get_delivery_retention_days()
     with connect() as conn:
-        deleted = prune(conn, days=days, now=int(clock()))
+        deleted = prune_deliveries_of_all_owners(conn, days=days, now=int(clock()))
     if deleted:
         log.info("Deliveries db: pruned %d row(s) older than %d days", deleted, days)
     return deleted

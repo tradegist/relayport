@@ -4,18 +4,30 @@ Every function takes a connection that the caller opened with
 ``connection.connect()`` in the thread that uses it, and every write
 commits. A password is stored as a hash only.
 
-A user's id is what everything they own will be keyed on (``owner_id``),
-which is why the type lives here, with the console db, and not with the
-console's sign-in code.
+A user's id is what everything they own is keyed on (``owner_id``), which
+is why the type lives here, with the console db, and not with the console's
+sign-in code.
 """
 
 import sqlite3
 from dataclasses import dataclass
 from typing import NewType
 
+from relay_core.owner_id import OwnerId
+
 # A user's permanent, random id. Its own type so that mypy rejects a notifier
 # id, a relay id or a sign-in name where a user is expected.
 UserId = NewType("UserId", str)
+
+
+def owner_id_of_user(user_id: UserId) -> OwnerId:
+    """Return the owner id of what *user_id* owns: the same value.
+
+    The one place a user becomes an owner. Call it with a user id that was
+    authenticated (a session's) or read from the users table, never with
+    one taken from a request.
+    """
+    return OwnerId(user_id)
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,11 +48,7 @@ class UserRow:
 
 
 def create_users_table(conn: sqlite3.Connection) -> None:
-    """Create the users table if it is missing. Does not commit.
-
-    Called on every connection open (``connection.init_db``), so it must
-    stay cheap: each statement is a no-op once the table or index exists.
-    """
+    """Create the users table if it is missing. Does not commit."""
     conn.execute(
         "CREATE TABLE IF NOT EXISTS users ("
         "  id TEXT PRIMARY KEY,"

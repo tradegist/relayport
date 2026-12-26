@@ -1,19 +1,34 @@
 """Unit tests for relay_core.main — poll loop outage reporting, startup."""
 
 import asyncio
+import hashlib
 import os
+import sqlite3
+import tempfile
 import unittest
 from dataclasses import dataclass
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from relay_core import BrokerRelay, FetchConfigError, FetchError, PollerConfig
-from relay_core.deliveries.recorder import RetryNotQueuedError
+from relay_core.console.auth.sessions import check_session, sign_in
+from relay_core.console_db.connection import connect as connect_console_db
+from relay_core.console_db.migration import copy_legacy_console_db
+from relay_core.console_db.notifiers import OwnedNotifiers
+from relay_core.console_db.users import get_admin, owner_id_of_user
+from relay_core.deliveries.recorder import RetryNotQueuedError, open_delivery_recorder
+from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.health import OutageAlert
-from relay_core.main import NEEDS_ACTION_PAUSE_S, _poll_loop, amain
+from relay_core.main import NEEDS_ACTION_PAUSE_S, _poll_loop, amain, prepare_console_dbs
 from relay_core.notifier import NotificationError
+from relay_core.notifier.env_import import load_records_at_startup
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
 _IBKR = RelayId("ibkr")
+
+# The admin, as ``prepare_console_dbs`` returns it.
+_ADMIN = OwnerId("a" * 32)
 
 
 def _relay(pollers: int = 1, interval: int = 600) -> BrokerRelay:
@@ -168,7 +183,7 @@ class TestPollLoopOutageReporting(unittest.IsolatedAsyncioTestCase):
 
 @dataclass(frozen=True, slots=True)
 class _StartupMocks:
-    sync_admin: MagicMock
+    prepare_console_dbs: MagicMock
     load_relays: MagicMock
     validate_delivery_settings: MagicMock
     delivery_retry_worker: AsyncMock
@@ -178,7 +193,7 @@ async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _St
     """Run amain() until it waits forever, then stop it."""
     with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": web_console_enabled}), \
          patch("relay_core.main.configure_logging"), \
-         patch("relay_core.main.sync_admin_from_env") as sync_admin, \
+         patch("relay_core.main.prepare_console_dbs", return_value=_ADMIN) as prepare, \
          patch("relay_core.main.load_relays", return_value=[]) as load_relays, \
          patch("relay_core.main.init_relays"), \
          patch("relay_core.main.start_api_server", new_callable=AsyncMock), \
@@ -193,7 +208,7 @@ async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _St
         task.cancel()
         with test.assertRaises(asyncio.CancelledError):
             await task
-    return _StartupMocks(sync_admin, load_relays, validate, worker)
+    return _StartupMocks(prepare, load_relays, validate, worker)
 
 
 class TestDeliveryRetryWorkerStartup(unittest.IsolatedAsyncioTestCase):
@@ -215,24 +230,27 @@ class TestDeliveryRetryWorkerStartup(unittest.IsolatedAsyncioTestCase):
         mocks.delivery_retry_worker.assert_not_called()
 
 
-class TestAdminSyncAtStartup(unittest.IsolatedAsyncioTestCase):
-    """The admin's row follows env on every start — only with the web console on.
+class TestConsoleDbsArePreparedAtStartup(unittest.IsolatedAsyncioTestCase):
+    """The console's databases are prepared first — only with the web console on.
 
-    With the flag off there are no users: syncing would create console.db
-    and require a CONSOLE_PASSWORD a headless deployment does not have.
+    With the flag off there are no users and nothing is owned: preparing
+    would create the console db and require a CONSOLE_PASSWORD a headless
+    deployment does not have.
     """
 
-    async def test_admin_is_synced_before_relays_load_with_the_web_console_on(self) -> None:
+    async def test_relays_load_for_the_admin_with_the_web_console_on(self) -> None:
         with patch("relay_core.main.time.time", return_value=1234.9):
             mocks = await _start_amain(self, "true")
-        mocks.sync_admin.assert_called_once_with(now=1234)
+        mocks.prepare_console_dbs.assert_called_once_with(now=1234)
+        # The admin owns every relay defined in env.
+        mocks.load_relays.assert_called_once_with(_ADMIN)
 
-    async def test_admin_sync_comes_first(self) -> None:
-        """A failed sync must stop the start before anything else reads the store."""
+    async def test_preparing_comes_first(self) -> None:
+        """A failure must stop the start before anything else reads the console db."""
         with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "true"}), \
              patch("relay_core.main.configure_logging"), \
              patch(
-                 "relay_core.main.sync_admin_from_env",
+                 "relay_core.main.prepare_console_dbs",
                  side_effect=SystemExit("CONSOLE_PASSWORD is required"),
              ), \
              patch("relay_core.main.load_relays") as load_relays, \
@@ -240,7 +258,237 @@ class TestAdminSyncAtStartup(unittest.IsolatedAsyncioTestCase):
             await amain()
         load_relays.assert_not_called()
 
-    async def test_admin_is_not_synced_with_the_web_console_off(self) -> None:
+    async def test_nothing_is_prepared_and_nobody_owns_the_relays_with_the_web_console_off(
+        self,
+    ) -> None:
         mocks = await _start_amain(self, "false")
-        mocks.sync_admin.assert_not_called()
-        mocks.load_relays.assert_called_once_with()
+        mocks.prepare_console_dbs.assert_not_called()
+        mocks.load_relays.assert_called_once_with(None)
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+class TestPrepareConsoleDbs(unittest.TestCase):
+    """The start of a deployment with the web console on, on real files."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name) / "config"
+        self.console_db_path = self.dir / "console.sqlite"
+        self.deliveries_db_path = self.dir / "deliveries.sqlite"
+        patcher = patch.dict(os.environ, {
+            "WEB_CONSOLE_ENABLED": "true",
+            "CONSOLE_PASSWORD": "correct-horse-battery",
+            "CONSOLE_DB_PATH": str(self.console_db_path),
+            "DELIVERIES_DB_PATH": str(self.deliveries_db_path),
+        })
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("CONSOLE_USER", None)
+
+    def _create_legacy_files(self) -> None:
+        """What a deployment from before users and owners left on its volume."""
+        self.dir.mkdir(parents=True)
+        console = sqlite3.connect(str(self.dir / "console.db"))
+        console.execute("CREATE TABLE console_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+        console.execute(
+            "INSERT INTO console_meta VALUES ('notifiers_seeded_at', '2026-01-01T00:00:00Z')",
+        )
+        console.execute(
+            "CREATE TABLE notifiers (id TEXT PRIMARY KEY, type TEXT NOT NULL,"
+            " name TEXT NOT NULL, enabled INTEGER NOT NULL, relays TEXT,"
+            " settings TEXT NOT NULL, secrets TEXT NOT NULL, created_at TEXT NOT NULL,"
+            " updated_at TEXT NOT NULL)"
+        )
+        console.execute(
+            "INSERT INTO notifiers VALUES ('n1', 'webhook', 'Prod hook', 1, '[\"ibkr\"]',"
+            " '{\"url\":\"https://example.com/hook\"}',"
+            " '{\"secret\":\"0123456789abcdef-signing-key\"}',"
+            " '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')"
+        )
+        console.execute(
+            "CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, password_fp TEXT NOT NULL,"
+            " created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)"
+        )
+        console.execute("INSERT INTO sessions VALUES ('old-hash', 'old-fp', 0, 9999999999)")
+        console.commit()
+        console.close()
+
+        deliveries = sqlite3.connect(str(self.dir / "deliveries.db"))
+        deliveries.execute(
+            "CREATE TABLE deliveries (delivery_id TEXT NOT NULL, notifier_id TEXT NOT NULL,"
+            " notifier_name TEXT NOT NULL, relay TEXT NOT NULL, state TEXT NOT NULL,"
+            " attempts INTEGER NOT NULL, retry_count INTEGER NOT NULL,"
+            " is_resent_by_engine INTEGER NOT NULL, has_debug_override INTEGER NOT NULL,"
+            " last_error TEXT, payload TEXT, created_at INTEGER NOT NULL,"
+            " updated_at INTEGER NOT NULL, next_attempt_at INTEGER,"
+            " PRIMARY KEY (delivery_id, notifier_id))"
+        )
+        deliveries.execute(
+            "INSERT INTO deliveries VALUES ('d1', 'n1', 'Prod hook', 'ibkr', 'delivered',"
+            " 1, 0, 0, 0, NULL, NULL, 1800000000, 1800000000, NULL)"
+        )
+        deliveries.commit()
+        deliveries.close()
+
+    def _notifier_ids_of(self, owner_id: OwnerId) -> list[str]:
+        with connect_console_db() as conn:
+            return [row.id for row in OwnedNotifiers(conn, owner_id).list_notifiers()]
+
+    def test_new_deployment_gets_both_files_and_the_admin(self) -> None:
+        admin = prepare_console_dbs(now=100)
+        self.assertEqual(
+            sorted(path.name for path in self.dir.iterdir()),
+            ["console.sqlite", "deliveries.sqlite"],
+        )
+        with connect_console_db() as conn:
+            stored_admin = get_admin(conn)
+        self.assertIsNotNone(stored_admin)
+        if stored_admin is not None:
+            self.assertEqual(owner_id_of_user(stored_admin.id), admin)
+
+    def test_earlier_files_open_with_everything_owned_by_the_admin(self) -> None:
+        self._create_legacy_files()
+        admin = prepare_console_dbs(now=100)
+
+        self.assertEqual(self._notifier_ids_of(admin), ["n1"])
+        with connect_deliveries_db() as conn:
+            rows = conn.execute(
+                "SELECT owner_id, relay_id, delivery_id, notifier_id, state FROM deliveries",
+            ).fetchall()
+        self.assertEqual(rows, [(admin, "ibkr", "d1", "n1", "delivered")])
+
+    def test_a_delivery_made_before_is_not_sent_again(self) -> None:
+        """The engine re-sends unmarked fills; the notifier that has them is skipped."""
+        self._create_legacy_files()
+        admin = prepare_console_dbs(now=100)
+        with open_delivery_recorder(
+            owner_id=admin, relay_id=_IBKR, delivery_id="d1",
+        ) as recorder:
+            self.assertEqual(recorder.find_delivered_or_queued_notifier_ids(), {"n1"})
+
+    def test_the_admin_signs_in_and_sessions_of_a_shared_password_are_gone(self) -> None:
+        self._create_legacy_files()
+        prepare_console_dbs(now=100)
+        self.assertIsNone(check_session("old-hash", now=100))
+        self.assertIsNotNone(sign_in("admin", "correct-horse-battery", ttl_s=60, now=100))
+
+    def test_env_notifiers_are_not_imported_a_second_time(self) -> None:
+        """The import marker travels with the copied file."""
+        self._create_legacy_files()
+        env = {
+            "NOTIFIERS": "webhook", "TARGET_WEBHOOK_URL": "https://example.com/from-env",
+            "WEBHOOK_SECRET": "0123456789abcdef-signing-key",
+        }
+        admin = prepare_console_dbs(now=100)
+        with patch.dict(os.environ, env), self.assertLogs("notifier.env_import", level="WARNING"):
+            records = load_records_at_startup(["ibkr"], admin)
+        self.assertEqual([record.id for record in records], ["n1"])
+
+    def test_earlier_files_are_left_byte_for_byte(self) -> None:
+        self._create_legacy_files()
+        before = (_sha256(self.dir / "console.db"), _sha256(self.dir / "deliveries.db"))
+        prepare_console_dbs(now=100)
+        after = (_sha256(self.dir / "console.db"), _sha256(self.dir / "deliveries.db"))
+        self.assertEqual(after, before)
+
+    def test_no_other_file_is_made(self) -> None:
+        """Nothing here touches the dedup or metadata db, so no trade is sent again."""
+        self._create_legacy_files()
+        prepare_console_dbs(now=100)
+        with connect_console_db(), connect_deliveries_db():
+            pass
+        self.assertEqual(
+            {path.name for path in self.dir.iterdir()} - {
+                # The write-ahead files of the two connections just opened.
+                "console.sqlite-wal", "console.sqlite-shm",
+                "deliveries.sqlite-wal", "deliveries.sqlite-shm",
+            },
+            {"console.db", "deliveries.db", "console.sqlite", "deliveries.sqlite"},
+        )
+
+    def test_later_starts_change_nothing(self) -> None:
+        self._create_legacy_files()
+        admin = prepare_console_dbs(now=100)
+        self.assertEqual(prepare_console_dbs(now=200), admin)
+        self.assertEqual(self._notifier_ids_of(admin), ["n1"])
+        with connect_deliveries_db() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM deliveries").fetchone()[0], 1)
+
+    def test_a_start_interrupted_after_the_copy_is_finished_by_the_next(self) -> None:
+        """The copy was published, but the process stopped before the admin
+        existed: the notifiers still wait for their owner."""
+        self._create_legacy_files()
+        self.assertTrue(copy_legacy_console_db())
+        admin = prepare_console_dbs(now=100)
+        self.assertEqual(self._notifier_ids_of(admin), ["n1"])
+
+    def test_a_start_interrupted_before_the_deliveries_db_is_finished_by_the_next(self) -> None:
+        self._create_legacy_files()
+        with patch(
+            "relay_core.main.migrate_legacy_deliveries_db",
+            side_effect=sqlite3.OperationalError("disk I/O error"),
+        ), self.assertRaises(SystemExit):
+            prepare_console_dbs(now=100)
+        self.assertFalse(self.deliveries_db_path.exists())
+
+        admin = prepare_console_dbs(now=200)
+        self.assertEqual(self._notifier_ids_of(admin), ["n1"])
+        with connect_deliveries_db() as conn:
+            owners = conn.execute("SELECT owner_id FROM deliveries").fetchall()
+        self.assertEqual(owners, [(admin,)])
+
+    def test_file_of_another_schema_version_stops_the_start(self) -> None:
+        prepare_console_dbs(now=100)
+        with connect_deliveries_db() as conn:
+            conn.execute("PRAGMA user_version = 99")
+            conn.commit()
+        with self.assertRaises(SystemExit) as ctx:
+            prepare_console_dbs(now=200)
+        self.assertIn("The deliveries db has schema version 99", str(ctx.exception))
+        self.assertNotIn(str(self.dir), str(ctx.exception))
+
+    def test_path_that_names_an_unversioned_file_stops_the_start_and_says_what_to_do(self) -> None:
+        self._create_legacy_files()
+        with patch.dict(os.environ, {"CONSOLE_DB_PATH": str(self.dir / "console.db")}), \
+             self.assertRaises(SystemExit) as ctx:
+            prepare_console_dbs(now=100)
+        self.assertIn("no schema version", str(ctx.exception))
+        self.assertIn("CONSOLE_DB_PATH", str(ctx.exception))
+
+    def test_following_that_message_copies_older_files_with_custom_names(self) -> None:
+        self._create_legacy_files()
+        (self.dir / "console.db").rename(self.dir / "my-console.db")
+        (self.dir / "deliveries.db").rename(self.dir / "my-deliveries.db")
+        with patch.dict(os.environ, {
+            "CONSOLE_DB_PATH": str(self.dir / "my-console.db"),
+            "DELIVERIES_DB_PATH": str(self.dir / "my-deliveries.db"),
+        }), self.assertRaises(SystemExit) as ctx:
+            prepare_console_dbs(now=100)
+        message = str(ctx.exception)
+        self.assertIn("a new file name in the same directory", message)
+        self.assertIn("name the older file console.db (console db)", message)
+        self.assertIn("or deliveries.db (deliveries db)", message)
+        self.assertIn("plus -wal", message)
+
+        # What the message says to do; setUp already sets the new names.
+        (self.dir / "my-console.db").rename(self.dir / "console.db")
+        (self.dir / "my-deliveries.db").rename(self.dir / "deliveries.db")
+        admin = prepare_console_dbs(now=200)
+        self.assertEqual(self._notifier_ids_of(admin), ["n1"])
+        with connect_deliveries_db() as conn:
+            rows = conn.execute("SELECT owner_id, delivery_id FROM deliveries").fetchall()
+        self.assertEqual(rows, [(admin, "d1")])
+
+    def test_file_that_cannot_be_written_stops_the_start_without_naming_its_path(self) -> None:
+        self.dir.mkdir(parents=True)
+        blocker = self.dir / "not-a-directory"
+        blocker.write_text("")
+        with patch.dict(os.environ, {"DELIVERIES_DB_PATH": str(blocker / "deliveries.sqlite")}), \
+             self.assertRaises(SystemExit) as ctx:
+            prepare_console_dbs(now=100)
+        self.assertIn("DELIVERIES_DB_PATH", str(ctx.exception))
+        self.assertNotIn(str(blocker), str(ctx.exception))

@@ -15,8 +15,11 @@ from relay_core.notifier.records import (
 )
 from relay_core.notifier.webhook import WebhookNotifier
 from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.owner_id import OwnerId
 
 _NOW = "2026-01-01T00:00:00Z"
+
+_OWNER = OwnerId("a" * 32)
 
 _LONG_SECRET = "0123456789abcdef-signing-key"
 
@@ -26,6 +29,7 @@ _URL = "https://example.com/hook"
 def _record(**overrides: Any) -> WebhookRecord:
     base = WebhookRecord(
         id="n1",
+        owner_id=_OWNER,
         name="Prod hook",
         enabled=True,
         relays=None,
@@ -63,15 +67,17 @@ def _create(**overrides: object) -> WebhookNotifierCreate:
 
 class TestRecordFromCreate(unittest.TestCase):
     def test_builds_record(self) -> None:
-        record = record_from_create(_create(relays=["kraken"]), notifier_id="abc", now=_NOW)
-        self.assertEqual(record.id, "abc")
+        record = record_from_create(
+            _create(relays=["kraken"]), notifier_id="abc", owner_id=_OWNER, now=_NOW,
+        )
+        self.assertEqual((record.id, record.owner_id), ("abc", _OWNER))
         self.assertEqual(record.relays, ["kraken"])
         self.assertEqual(record.created_at, _NOW)
         self.assertEqual(record.updated_at, _NOW)
 
     def test_header_value_without_header_name_is_not_stored(self) -> None:
         payload = _create(secrets={"secret": _LONG_SECRET, "headerValue": "orphan"})
-        record = record_from_create(payload, notifier_id="abc", now=_NOW)
+        record = record_from_create(payload, notifier_id="abc", owner_id=_OWNER, now=_NOW)
         self.assertIsNone(record.secrets.headerValue)
 
 

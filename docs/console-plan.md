@@ -102,7 +102,7 @@ The five design points were proposed and agreed by the project owner on 2026-12-
 
 | Topic                                   | Choice                                                                                                                                                                                                                  | Reason                                                                                                                                                                               |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Storage                                 | Its own SQLite file, `/data/config/deliveries.db`, on the existing `relay-config` volume (`DELIVERIES_DB_PATH`). Code in `relay_core/deliveries/`                                                                       | Keeps high-churn rows out of the file that holds secrets; no Compose change                                                                                                          |
+| Storage                                 | Its own SQLite file, `/data/config/deliveries.db` (`deliveries.sqlite` since the tenancy foundation, part 3), on the existing `relay-config` volume (`DELIVERIES_DB_PATH`). Code in `relay_core/deliveries/`                                                                       | Keeps high-churn rows out of the file that holds secrets; no Compose change                                                                                                          |
 | When active                             | Only with `WEB_CONSOLE_ENABLED` on                                                                                                                                                                                      | Rows are keyed on the store's notifier ids; env-built notifiers have none, and there is at most one per relay, so a partial failure cannot happen                                    |
 | Record                                  | One row per payload (`deliveryId`) and notifier: state, attempts, last error, times, and a snapshot of the notifier's name                                                                                              | The `deliveryId` already exists, is content-derived and stays the same across retries                                                                                                |
 | States                                  | `delivered`, `retrying`, `failed`, `skipped`                                                                                                                                                                            | Match the "Delivery" row of the status table under "UX guidelines"                                                                                                                   |
@@ -292,7 +292,7 @@ Two independent reviews were run on 2026-12-24 and 2026-12-25, one on multi-tena
 - **Email:** send from a background task, so that response time does not reveal whether an address exists; put the link's token in the URL fragment, so that it reaches no server log; keep at least one alert email a day for each user.
 - **Test deliveries:** one at a time per user, and a pause on a notifier that keeps failing.
 - **Console changes:** the lock and the rebuild of notifier lists are global today; make them per owner.
-- **SQLite under load:** write-ahead mode and a busy timeout on the meta database, which has neither; fewer bridge cursor writes (one per message today); a retry when marking finds the database busy, because a failed mark after a send means a duplicate; indexes that start with `owner_id`; a range instead of `LIKE` for a relay's rows.
+- **SQLite under load** (measured and put in order on 2026-12-26, see "Database: SQLite, its limits, and a move to Postgres"): write-ahead mode and a busy timeout on the meta database, which has neither; fewer bridge cursor writes (one per message today); a retry when marking finds the database busy, because a failed mark after a send means a duplicate; indexes that start with `owner_id`; a range instead of `LIKE` for a relay's rows.
 - **Delivery summary:** filter by owner in SQL. Today it reads every row and filters afterwards.
 - **"Env relay" needs a definition** once phase 5 imports them: three rules depend on it (`API_TOKEN` reach, failing fast, the audit file). If imported relays still fail fast, a bad admin credential keeps every user down.
 - **Alert emails are written for the operator**: they print the raw error and commands to run on the droplet. A user needs different text, and `send_alert` needs the owner as an argument and in its cooldown key.
@@ -363,6 +363,113 @@ Decided with the project owner on 2026-12-26, the day after part 2. Part 2 left 
 | Retries already queued | A `retrying` row stored with the old fields no longer validates: the retry worker ends it as `failed` and does not send it                              | No deployment runs the console, so no conversion was written                                                                                                                       |
 | Type packages          | TypeScript 0.4.0, Python 0.5.0                                                                                                                          | The contract changed                                                                                                                                                               |
 
+### Chosen during the tenancy foundation, part 3 (ownership and the store)
+
+Implementation choices made while building it, on 2026-12-26. They are in the code; change them deliberately. Rules for working with owned data are in [services/relay_core/CLAUDE.md](../services/relay_core/CLAUDE.md) ("Ownership" and "Versioned database files").
+
+| Topic                        | Choice                                                                                                                                                                                                              | Reason                                                                                                                                                                                      |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The owner type               | `OwnerId`, a `NewType` over `str`, in `relay_core/owner_id.py`. It is not `UserId`: a user becomes an owner in one function, `owner_id_of_user()`                                                                   | mypy refuses a user id taken from a request where an owner is expected. The conversion is one place to look at, and it is where an account layer would go                                  |
+| The owned store              | One class per owned table, bound to a connection and an owner: `OwnedNotifiers`, `OwnedDeliveries`. "Tenancy design" calls it `OwnedStore`                                                                          | The SQL stays one module per table. One class for every owned table would grow with each feature                                                                                           |
+| Jobs over every owner's rows | `deliveries/all_owners.py`: the due retries and the pruning. The console db has no such module yet                                                                                                                  | Nothing needs every owner's notifiers: the retry worker looks a notifier up for the owner of the row, and startup loads the admin's. The module comes with the first job that needs it     |
+| Notifiers table              | `owner_id TEXT NOT NULL` and an index on `(owner_id, created_at)`. The primary key is still the notifier id                                                                                                         | Ids are random and unique in the deployment, so a row is found by id and owner together                                                                                                    |
+| Delivery rows                | Key `(owner_id, relay_id, delivery_id, notifier_id)`. The `relay` column is renamed `relay_id`                                                                                                                      | As designed. A relay that re-sends a delivery now looks only at its own rows                                                                                                               |
+| An owner on a notifier       | `BaseNotifier.owner_id`: the owner of the stored record, `None` for one built from env                                                                                                                              | `notify()` gets a list of notifier objects, not records, and must be able to compare                                                                                                       |
+| What `notify()` does         | A notifier of another owner in the list: `NotifierOwnerMismatchError` before anything is sent, to anyone. The fills stay unmarked                                                                                   | It can only come from a bug. Skipping that notifier and sending to the rest would hide it; the poller's outage alert reports a dispatch that keeps failing                                 |
+| The owner of an env relay    | `main` passes the admin to `registry.load_relays(env_relays_owner_id)`. The registry refuses an owner with the flag off and no owner with it on                                                                     | Explicit, and one of two silent failures is ruled out: relays that run on env notifiers while the console edits the store                                                                  |
+| Live reload                  | `apply_notifiers(relays, owner_id=…, records=…)` rebuilds that owner's relays only. The lock that serialises changes is still one for the whole console                                                             | Another user's lists are not even rebuilt. A lock per owner is in the review's list, for when there are several users                                                                      |
+| New file names               | `console.sqlite` and `deliveries.sqlite`. The files without a version, `console.db` and `deliveries.db`, are looked for next to them                                                                                | No number in the name: later schema versions are in `PRAGMA user_version`, not in the name                                                                                                 |
+| A path that names an old file | `CONSOLE_DB_PATH` or `DELIVERIES_DB_PATH` set to a file with tables and no version stops the start. The message says to set a new file name in the same directory and to name the old file `console.db` or `deliveries.db`, and to rename its `-wal` file with it if there is one | The old file is never changed in place                                                                                                                                                     |
+| Schema version               | 1 for both files. Any other version is refused, a newer one included. No step from one version to the next exists yet                                                                                               | There is only one version. The first schema change adds the step, in `open_versioned_db`                                                                                                   |
+| How the copy is published    | Into a working copy next to the new name, upgraded in one transaction, then linked under the new name, which fails if the name is taken. The directory is locked meanwhile                                          | The new file appears complete or not at all, and of two processes starting together one publishes and the other waits for it. A rename would overwrite                                     |
+| Console db migration         | Two steps around the admin's creation: the copy sets the notifiers aside in a `legacy_notifiers` table, then `adopt_legacy_notifiers` gives them to the admin                                                       | The admin may not exist in the old file, and creating it needs the password from env. Each step is one transaction, and a later start finishes an interrupted one                          |
+| Deliveries db migration      | One step, after the admin exists: the copy is published with every row already owned                                                                                                                                | Nothing has to wait                                                                                                                                                                        |
+| What the copy leaves out     | Sessions keyed on a shared password, and any table the build does not know                                                                                                                                          | The first belong to no user. The second would stay in the file with nothing reading or pruning it                                                                                          |
+| The old files                | Opened read-only, never changed, never deleted here. SQLite may create their empty `-wal` and `-shm` files next to them                                                                                             | They are the way back. The encryption pull request deletes them                                                                                                                            |
+| Test delivery with no relay  | A user who runs no relay gets a test payload named after the first known broker, with the id env gives that broker (`ibkr`)                                                                                         | The payload needs both fields. It names no other user's data, but it is the id of the admin's relay: give it a neutral value when relays move to the database (phase 5)                     |
+| Admin routes                 | None exist, so the test "a normal session gets `404` on every admin route" is not written                                                                                                                           | It comes with the first admin route, in the registration step                                                                                                                              |
+| Two users in tests           | The second user is inserted straight into the users table by a test helper                                                                                                                                          | Nothing in the product creates a user but the admin yet                                                                                                                                    |
+
+### Database: SQLite, its limits, and a move to Postgres
+
+Discussed with the project owner on 2026-12-26, after part 3 of the tenancy foundation. The question was whether to build a database abstraction layer now, so that SQLite could later be swapped for a managed Postgres without touching the logic, and at how many users SQLite would start to suffer.
+
+**Decided:** no abstraction layer now, and capacity is not something to work on while there are no users. The limits below are far beyond the 50 users the plan caps sign-ups at. What matters before the first users is under "Before registration opens", and none of it is about load.
+
+**Where the SQL is today** (counted on 2026-12-26, about 75 statements):
+
+| Area                                  | Statements | State of the boundary                                           |
+| ------------------------------------- | ---------- | --------------------------------------------------------------- |
+| Console db (`console_db/`)            | 33         | One module per table, owner-bound store classes                 |
+| Deliveries db (`deliveries/`)         | 17         | The same pattern                                                |
+| Dedup (`dedup/`)                      | 13         | A library of functions; the engines open the connections        |
+| Watermarks and the bridge cursor      | 8          | Inline in `poller_engine.py`, no boundary                       |
+| Exchange-rate cache (`fx/store.py`)   | 4          | Its own small module                                            |
+
+Eight files outside the three database packages (`console_db/`, the deliveries store modules, `dedup/`) name `sqlite3`, to hold a connection or to catch its errors: `main.py`, the notifier routes, the admin sync, the recorder, the retry worker, `poller_engine.py`, `fx/store.py` and the IBKR adapter.
+
+**Why no abstraction layer now.**
+
+- The easy part is small and can be done at any time: closing those leaks (callers get a store, not a connection, and catch a store error), and the SQL dialect. The SQLite-only constructs are few: `INSERT OR IGNORE` and `INSERT OR REPLACE` (14 uses), `BEGIN IMMEDIATE` (6), ordering by `rowid`, a prefix `LIKE` in dedup, and two aggregate shortcuts in the delivery summary.
+- The hard part is not SQL, and no layer written today would hide it:
+  - **Connections.** Every operation opens its own connection inside a worker thread, which costs nothing with a local file. Postgres needs a pool.
+  - **Failure in the delivery path.** Mark-after-notify assumes the mark almost never fails. With a database over the network, a timeout between the send and the mark is a normal event, and each one is a duplicate webhook. That changes engine logic, not only the store.
+  - **Locking.** `BEGIN IMMEDIATE` takes one writer lock for the whole file. The admin's creation, the env import and the migration rely on it.
+  - **Migrations.** `versioned_db.py` is built on SQLite features: `PRAGMA user_version`, the backup API, file names.
+  - **Tests and local runs.** The Python tests use throwaway SQLite files and run in about 13 seconds. Postgres needs a database in CI, in the E2E stack and in `make dev`.
+  - **The flag-off path.** A relay with no console must still run with no database server, so SQLite stays and there would be two backends to maintain, not one replaced.
+- A layer designed against one backend encodes that backend's assumptions. Which ones only shows when the second backend is written.
+
+**What to do instead.**
+
+- Close the leaks as each area is touched. Phase 5 reworks relays and watermarks, so most of it belongs there.
+- Write new SQL in a portable form where one exists.
+- Build the trades history (phase 3) behind the same store pattern: it is the table most likely to outgrow SQLite.
+- When the move happens, use SQLAlchemy Core with Alembic instead of a second set of hand-written statements. It brings the dialect, the pool and the migrations together.
+
+**How far SQLite goes.** Scenario given by the project owner: an average user has 5 trades a day and one relay polling at the default interval (10 minutes). That is 144 polls a day, each with two or three indexed reads, and about 25 small write transactions a day (per trade: the dedup mark, the watermark, one delivery row per notifier).
+
+| Users   | Write transactions a day | Average per second |
+| ------- | ------------------------ | ------------------ |
+| 1,000   | 25,000                   | 0.3                |
+| 10,000  | 250,000                  | 3                  |
+| 100,000 | 2,500,000                | 29                 |
+
+SQLite commits one writer at a time per file, and each commit waits for the disk: a few hundred commits a second per file on an SSD (an estimate, not measured on the droplet). Dedup, metadata and deliveries are separate files and do not queue behind each other. Trades cluster around market open, so peaks are well above the average.
+
+What gives way first, in order:
+
+1. **Around 150 to 300 relays: the worker threads, not the database.** Polls, sends, retries and console requests share Python's default pool, 5 threads on one CPU, and a poll holds a thread for the whole broker fetch. The range assumes 10 to 20 seconds per fetch, which was not measured. This is the fair queue under "Many users in one process".
+2. **Around 5,000 to 10,000 users: one dedup query.** `get_recently_processed_order_ids` reads a relay's rows with a prefix `LIKE`, which SQLite cannot serve from the index. Measured on 1.8 million rows in memory (2,000 users with 90 days of fills): a full table scan, 49 ms; the same rows read as a range on the key use the index and take 0.1 ms. At about 10,000 users the file is about 1 GB (estimated at 100 KB per user), no longer fits in a small droplet's memory, and each scan reads from disk. The fix is one line.
+3. **The metadata file under bursts.** It is not in write-ahead mode, so a writer blocks readers. Every poll reads its watermark there and a listener writes its cursor on every message. Contention shows as "database is locked", and a failed mark after a send is a duplicate webhook. No user count can be put on it; at 5 trades a day it is far off.
+4. **Around 50,000 to 100,000 users: the write ceiling at peaks.** By then one process on one droplet has run out of memory and CPU anyway.
+
+**What a larger droplet changes** (4 vCPUs and 8 GB, in place of 1 vCPU):
+
+| Limit                                    | Small droplet                   | 4 vCPUs, 8 GB                   | Why                                                           |
+| ---------------------------------------- | ------------------------------- | ------------------------------- | ------------------------------------------------------------- |
+| Worker threads                           | 5                               | 8                               | Python sizes the default pool as cores + 4                    |
+| Relays the pool can poll                 | 150 to 300                      | 240 to 480                      | Polls wait on the broker: this is a setting, not hardware     |
+| Dedup file that stays in memory          | About 1 GB, near 10,000 users   | About 6 GB, near 60,000 users   | More page cache                                               |
+| Commits per second per file              | A few hundred                   | The same                        | A commit waits for the disk, not the CPU                      |
+| Metadata file blocking readers           | Present                         | The same                        | It is a locking mode, not a resource                          |
+| Python work in the relay process         | One core                        | One core                        | The interpreter runs one thread of Python at a time           |
+| A second machine, backups                | Missing                         | Missing                         | Not a capacity question                                       |
+
+- The extra memory postpones the dedup scan's cliff but does not remove it: the cost of one scan grows with the table and the number of scans with the users, so the total grows with the square. From the 49 ms measured: about 3.5 thread-hours a day at 10,000 users, 30 at 30,000 and 85 at 50,000, out of the 192 that 8 threads give for everything.
+- Three of the four cores stay mostly idle. Only work that releases the interpreter lock runs in parallel (SQLite queries, Argon2, TLS). If a poll costs about 20 ms of CPU (not measured), one core is full near 30,000 to 50,000 users.
+- So a larger droplet is a reasonable first move and cheaper than any rewrite, but it does not help where trouble comes first. In order of value: a larger pool of their own for the engines (thousands of relays on either droplet), the three small fixes below, then the larger droplet once memory is what is short, which will most likely be listener connections and the trades history.
+
+**The three small fixes**, already in "Review of the tenancy design" under "SQLite under load": a range instead of the prefix `LIKE`, write-ahead mode and a busy timeout on the metadata file, and pruning dedup rows daily instead of only at startup. To be done when phase 5 reworks that code; nothing needs them sooner.
+
+**What will force a move to Postgres.** None of it is load:
+
+- **A second machine.** SQLite files on a local disk cannot be shared by relay processes on two hosts. This comes with the need for redundancy.
+- **Backups.** Not designed (see "Open questions"). A managed database provides them.
+- **The trades history (phase 3).** The only table that grows without bound: about 1,800 rows per user and year. With raw payloads kept, an estimated 20 to 40 GB a year at 10,000 users: a disk and backup problem before a speed problem.
+
+**Not verified:** every figure above except the two query timings is an estimate. Not measured: commits per second on the droplet, the duration and CPU cost of a poll, the size of a dedup row on disk, the memory of a listener connection.
+
 ## Architecture
 
 ```
@@ -384,13 +491,13 @@ Decided with the project owner on 2026-12-25, after part 1 of the tenancy founda
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | `services/console_ui/`             | The UI (React). Renamed from `services/console` so that the name says which side it is                            | Sign-in page, notifiers                                                               |
 | `services/relay_core/console/`     | The HTTP side only, the backend of the UI. One package per feature, plus the shared handler tools and the API contract | `auth/` (sign-in, passwords, sessions), `notifiers/` (routes, API conversion, test delivery) |
-| `services/relay_core/console_db/`  | Every SQL statement on `console.db`, one module per table, and the `UserId` type                                  | `users`, `sessions`, `notifiers`, `connection`                                        |
+| `services/relay_core/console_db/`  | Every SQL statement on the console db, one module per table, and the `UserId` type                                | `users`, `sessions`, `notifiers` (`OwnedNotifiers`), `connection`, `migration`        |
 | With the engines                   | What the registry, the engines or a worker need with no request involved                                          | `notifier/`: stored records, relay scope and live reload, env import                  |
 
-- **The test for new code:** does an engine, the registry or a worker need it with no request involved? Then it is not console code. Is it SQL on `console.db`? Then it goes in `console_db/`. Only what serves a request goes in `console/`.
+- **The test for new code:** does an engine, the registry or a worker need it with no request involved? Then it is not console code. Is it SQL on the console db? Then it goes in `console_db/`. Only what serves a request goes in `console/`.
 - **Dependencies point one way:** `console` → `notifier` → `console_db`. Nothing in `console_db/` or `notifier/` imports `console`; `main.py`, `registry.py` and the app factory do, to switch it on, and the CLI reads its env getters.
 - **"Console db" is the name of the database.** It was called the "config store" until 2026-12-25. The name was dropped because the file holds users and sessions too, and "config" already means an in-memory settings object in this codebase (`PollerConfig`, `WebhookConfig`).
-- **Part 3 of the tenancy foundation builds on this.** The owner-bound store object and the separate module for system-wide queries go in `console_db/`. The `UserId` type is already there, and the users table with it: an owner is needed by the engines, while sign-in, passwords and sessions stay in `console/auth/`.
+- **Part 3 of the tenancy foundation built on this.** The owner-bound stores are with their tables (`console_db/notifiers.py`, `deliveries/store.py`), and the jobs over every owner's rows in `deliveries/all_owners.py`. Two modules sit at the root of `relay_core/`, next to `relay_id.py`, because the engines, both databases and the console all use them: `owner_id.py` and `versioned_db.py`.
 - **Phase 5 follows the same split:** a `relays` table module in `console_db/`, the relay routes in `console/relays/`, and what starts and stops a relay with the engines.
 
 ### Notifier refactor
@@ -402,9 +509,9 @@ Decided with the project owner on 2026-12-25, after part 1 of the tenancy founda
 
 ### Console db
 
-- `services/relay_core/console_db/` holds the SQL: `connection.py` opens the SQLite file at `/data/config/console.db` on the `relay-config` named volume, and each table has its own module (`users.py`, `sessions.py`, `notifiers.py`).
+- `services/relay_core/console_db/` holds the SQL: `connection.py` opens the SQLite file at `/data/config/console.sqlite` on the `relay-config` named volume, and each table has its own module (`users.py`, `sessions.py`, `notifiers.py`). The file carries a schema version and is refused when it has another one.
 - It follows the existing SQLite rules: connections created inside the worker thread, explicit `commit()` after every write, PRAGMA-gated and race-safe migrations.
-- Notifier row: `id`, `type`, `name`, `enabled`, `relays` (null means all relays), `settings` (non-secret fields), `secrets`, `created_at`, `updated_at`.
+- Notifier row: `id`, `owner_id`, `type`, `name`, `enabled`, `relays` (null means all relays of its owner), `settings` (non-secret fields), `secrets`, `created_at`, `updated_at`.
 - The API never returns secrets. It returns "set" plus a short hint (for example the last four characters).
 
 ### Import from env
@@ -424,7 +531,7 @@ Decided with the project owner on 2026-12-25, after part 1 of the tenancy founda
 
 Implemented in the first part of phase 2, in `services/relay_core/deliveries/`. Rules for working on it are in [services/relay_core/CLAUDE.md](../services/relay_core/CLAUDE.md); operator-facing behaviour is in the README's "Delivery records and retries".
 
-- `store.py` — SQLite, one row per `(delivery_id, notifier_id)`. `recorder.py` — what `notify()` writes while it dispatches. `retries.py` — the worker. `settings.py` — env getters.
+- `store.py` — SQLite, one row per `(owner_id, relay_id, delivery_id, notifier_id)`, read and written through `OwnedDeliveries`. `all_owners.py` — the worker's jobs over every owner's rows. `recorder.py` — what `notify()` writes while it dispatches. `retries.py` — the worker. `migration.py` — makes the file from one without a schema version. `settings.py` — env getters.
 - `notify()` takes `record_deliveries` and `paused_notifiers`. Only the two call sites that mark fills afterwards pass them (`poll_once`'s main send and the listener's `_send_and_mark`), from `BrokerRelay.records_deliveries` and `BrokerRelay.paused_notifiers`, which the registry and `apply_notifiers()` set.
 - A `delivered` row is committed right after each send; a `retrying` row (with the payload) is committed before `notify()` returns, which is before the fills are marked.
 - The worker is one task started by `main.py`. Each cycle runs in one worker thread with its own connections, so two attempts at the same row never overlap. Its updates only touch rows still in `retrying`.
@@ -589,7 +696,7 @@ Agreed on 2026-12-24, after the multi-tenancy decision. The phases below keep th
 
 ### Tenancy foundation
 
-**Parts 1 and 2 of 3 implemented.** Part 1 (users and sessions) was merged in #76 on 2026-12-25; part 2 (the relay id) was built on 2026-12-25 and is not merged. Neither is deployed. It is built in the three parts named at the end of this section; part 3 (ownership and the store) is not started. Together they make everything stored by the console belong to a user, while the admin is the only user.
+**All three parts implemented.** Part 1 (users and sessions) was merged in #76 on 2026-12-25, part 2 (the relay id) in #78 and the payload change that followed it in #79 on 2026-12-26; part 3 (ownership and the store) was built on 2026-12-26 and is not merged. None is deployed. Together they make everything stored by the console belong to a user, while the admin is the only user.
 
 What it contains:
 
@@ -681,6 +788,31 @@ What was not checked:
 - **No receiver was run against the new payload.** Whatever receives the webhooks of a deployment must read `broker` instead of `relay` from the same deploy on.
 - **Not deployed**, and no fill from a real broker.
 
+**Part 3, ownership and the store: implemented** (2026-12-26). Code: `services/relay_core/owner_id.py` and `versioned_db.py`; the owner-bound stores `console_db/notifiers.py` (`OwnedNotifiers`) and `deliveries/store.py` (`OwnedDeliveries`), with `deliveries/all_owners.py`; the two `migration.py` modules and `main.prepare_console_dbs()`; the owner on `BrokerRelay`, on a notifier and in `notify()`; `notifier/relay_scope.py`; the retry worker; the registry; and the console routes (`console/notifiers/routes.py`, `console/relays.py`, `console/auth/middleware.py`). Decisions are in "Chosen during the tenancy foundation, part 3".
+
+It covers the rest of the list above: `owner_id` on notifiers and deliveries, the delivery key, the owned stores and the separate module, an owner on each running relay, the versioned migration into new files, and the isolation tests. Nothing visible changes: the admin is the only user and owns everything. The console API and its generated types are unchanged.
+
+Against "Done when":
+
+- **Flag off.** The existing tests pass with what they assert unchanged, with two exceptions in their setup. The fake notifiers of `notifier/test_notifier.py` now say that nobody owns them (`MagicMock(owner_id=None)`, 19 places), because `notify()` compares a notifier's owner with the relay's and a bare mock's attribute equals nothing. And one test now expects `load_relays(None)` where it expected `load_relays()`. A new test runs a relay with the flag off (load, API, a poll that sends and marks) and checks that neither database file is opened.
+- **A database from before opens with everything owned by the admin, and nothing is sent again.** Tested on files built in the two shapes that exist (before users, and with users), and run once for real: the local development volume held a `console.db` and a `deliveries.db` from part 2, and the relay made both new files from them at its start, with the notifier and the delivery row owned by the admin, the admin's id and sessions kept, and the checksums of the two old files unchanged.
+- **Two users cannot see, change, test or receive anything of each other's.** `console/test_isolation.py` tries every console route with two users. Removing an owner filter makes a test fail: see below.
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass (1676 Python tests, 115 UI tests), and the E2E suite passes (16 passed, 2 listener tests skipped as usual).
+- **27 guarantees were removed one at a time, and a test failed for each**: the owner filter of each statement of the two stores, the relay in the delivery key, the owner comparison in `applies_to_relay`, the live reload limited to one owner, the check in `notify()`, the owner passed at each of the four places an engine calls `notify()`, the retry worker's lookup and write for the row's owner, the three route checks, the owner the registry sets, the adoption of the waiting notifiers, and the refusal of another schema version. The replay path of an owned relay had no test; it has two now.
+- mypy refuses a user id, a notifier id from the URL and a relay id where an owner is expected.
+- A route registered without a two-user case, a public store method without a statement check, and a table that is neither owned nor global each fail a test.
+
+What was not checked:
+
+- **Not deployed.** The migration ran on the local development volume only, not on a droplet.
+- **Two relay processes starting at the same time.** One makes the copy under a lock on the directory while the other waits; the test of that uses two threads, not two processes.
+- **A process killed in the middle of the copy.** The tests fail the upgrade step and leave a working copy behind; none kills a process.
+- **Two users in a browser.** Nothing in the product creates a second user, so the UI was only run as the admin, through its existing tests.
+- **A large old file.** The copy holds one transaction for the whole upgrade; the local files were under 100 KB.
+
 ### Before registration opens
 
 - Everything in "Tenancy design" that is not in the foundation or the encryption pull request. "Ownership of data" is included: deleting and disabling a user must work.
@@ -759,6 +891,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - Table of the latest trades and a detail drawer reading the deliveries db, with one outcome per notifier.
 - A "Resend" action per delivery, with a confirmation when the delivery already succeeded.
 - Account identifiers masked by default.
+- **The trades store is built for a later move to Postgres**: behind an owner-bound store class like `OwnedNotifiers` and `OwnedDeliveries`, with SQL in a portable form where one exists. It is the only table that grows without bound, so it is the one most likely to outgrow SQLite (see "Database: SQLite, its limits, and a move to Postgres" under "Decisions").
 
 ### Phase 4 — Alerts history
 
@@ -773,6 +906,10 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - Then add / edit / delete. Relay settings are read through env getters and the engines start once at boot, so each relay must first be startable and stoppable on its own. A change is applied by stopping and starting that relay only: a restart of the process, planned at first ("Save and restart"), would let any user interrupt everyone's listeners.
 - Broker credentials move into the store here, encrypted (see "Secrets at rest" under "Tenancy design").
 - Relays get their own id, owner and label, and pollers their own id (see "Ownership of data" under "Tenancy design").
+- **The database clean-up that was left for this phase**, because it reworks the same code (see "Database: SQLite, its limits, and a move to Postgres" under "Decisions"):
+  - The SQL of the watermarks and the bridge cursor moves out of `poller_engine.py` into a module of its own.
+  - No code outside the database packages holds a SQLite connection or catches a SQLite error: callers get a store and catch a store error. Eight files did on 2026-12-26; the database section lists them.
+  - The three small fixes: a range instead of the prefix `LIKE` in the dedup query that reads a relay's rows, write-ahead mode and a busy timeout on the metadata file, and pruning dedup rows daily instead of only at startup.
 - First-time import follows the notifier rule: relays are imported from env once, owned by the admin and with their name as id, after which the store wins over `RELAYS` and the broker env vars.
 - The local stack needs a new off switch in the same change (`FAKE_FILL_RELAYS`, added in phase 2, already loads a relay with no poller and no listener and may be the model for it). Today `RELAYS=` in the `.env.local` template is what keeps a fresh local stack from polling real broker accounts; once the store wins over env, that line stops working. The switch must keep stored relays from starting (no polling, no listener) while the API and console still run, and the template (`env_examples/env.local`) must set it.
 
@@ -808,7 +945,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - **Privacy notice and terms** (before registration). Needed before storing other people's trading data. Not written, and what the law requires has not been checked.
 - **Where a new relay starts** (phase 5). A new relay has no watermark or dedup rows, so its first poll sends every trade the broker still reports. The same happens when a relay is deleted and added again. A payload that then holds the same trades as the first time carries the same `deliveryId`, so a receiver that deduplicates on it drops it; a payload that groups the trades differently has a new one and is not dropped.
 - **One alert when a broker fails for many users.** Today's design emails each user, which can use up the shared limit of 30. A single "IBKR is failing for N users" alert to the admin was suggested, not decided.
-- **Dedup rows are pruned only when the relay starts.** A relay that runs for months keeps them longer than `DEDUP_RETENTION_DAYS`. Make it daily, in a separate change.
+- **Dedup rows are pruned only when the relay starts.** A relay that runs for months keeps them longer than `DEDUP_RETENTION_DAYS`. Make it daily, in a separate change; planned with phase 5, with the two other small database fixes (see "Database: SQLite, its limits, and a move to Postgres").
 - **Version display.** Stamping the bundle with the commit SHA would let the console show its version and detect a UI and API mismatch. Not decided.
 
 ## Repo checklist

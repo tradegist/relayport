@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 
 from relay_core.console_db.connection import connect as connect_console_db
-from relay_core.console_db.notifiers import insert_notifier, update_notifier
+from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries import retries as retries_module
 from relay_core.deliveries.retries import (
     prune_old_deliveries,
@@ -21,15 +21,11 @@ from relay_core.deliveries.retries import (
     run_delivery_retries,
     validate_delivery_settings,
 )
-from relay_core.deliveries.store import (
-    DeliveryKey,
-    connect,
-    record_retry_outcome,
-    record_send_outcome,
-)
+from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries, connect
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.records import WebhookRecord, build_notifier, row_from_record
 from relay_core.notifier.webhook_settings import WebhookSecrets, WebhookSettings
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import BuySell, Trade
 
@@ -37,9 +33,18 @@ _IBKR = RelayId("ibkr")
 # A relay with an id of its own on the same broker: its payloads also say "ibkr".
 _SECOND_RELAY_ON_IBKR = RelayId("3f9c2a7d")
 
+_OWNER = OwnerId("a" * 32)
+_OTHER_OWNER = OwnerId("b" * 32)
+
 _NOW = 1_800_000_000
 _URL = "https://example.com/hook?token=do-not-log"
-_KEY = DeliveryKey(delivery_id="d1", notifier_id="n1")
+
+
+def _key(delivery_id: str = "d1", relay_id: RelayId = _IBKR) -> DeliveryKey:
+    return DeliveryKey(relay_id=relay_id, delivery_id=delivery_id, notifier_id="n1")
+
+
+_KEY = _key()
 
 _PAYLOAD = WebhookPayloadTrades(
     broker="ibkr",
@@ -54,6 +59,7 @@ _PAYLOAD = WebhookPayloadTrades(
 
 _RECORD = WebhookRecord(
     id="n1",
+    owner_id=_OWNER,
     name="Prod hook",
     enabled=True,
     relays=None,
@@ -78,8 +84,8 @@ class _RetryTestCase(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.deliveries_db_path = str(Path(tmp.name) / "deliveries.db")
-        self.console_db_path = str(Path(tmp.name) / "console.db")
+        self.deliveries_db_path = str(Path(tmp.name) / "deliveries.sqlite")
+        self.console_db_path = str(Path(tmp.name) / "console.sqlite")
         env_patcher = patch.dict(os.environ, {
             "DELIVERIES_DB_PATH": self.deliveries_db_path,
             "CONSOLE_DB_PATH": self.console_db_path,
@@ -99,7 +105,7 @@ class _RetryTestCase(unittest.TestCase):
     def _store_notifier(self, **overrides: Any) -> None:
         record = dataclasses.replace(_RECORD, **overrides)
         with connect_console_db() as conn:
-            insert_notifier(conn, row_from_record(record))
+            OwnedNotifiers(conn, record.owner_id).insert_notifier(row_from_record(record))
 
     def _queue(
         self,
@@ -107,22 +113,25 @@ class _RetryTestCase(unittest.TestCase):
         *,
         next_attempt_at: int = _NOW,
         has_debug_override: bool = False,
-        relay_id: RelayId = _IBKR,
+        owner_id: OwnerId = _OWNER,
+        payload_json: str | None = None,
     ) -> None:
         with connect() as conn:
-            record_send_outcome(
-                conn, key, notifier_name="Prod hook", relay_id=relay_id, state="retrying",
+            OwnedDeliveries(conn, owner_id).record_send_outcome(
+                key, notifier_name="Prod hook", state="retrying",
                 attempts=1, error="HTTP 503", now=_NOW - 60,
-                payload_json=_PAYLOAD.model_dump_json(), next_attempt_at=next_attempt_at,
+                payload_json=payload_json or _PAYLOAD.model_dump_json(),
+                next_attempt_at=next_attempt_at,
                 has_debug_override=has_debug_override,
             )
 
-    def _row(self, key: DeliveryKey = _KEY) -> dict[str, Any]:
+    def _row(self, key: DeliveryKey = _KEY, owner_id: OwnerId = _OWNER) -> dict[str, Any]:
         with connect() as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute(
-                "SELECT * FROM deliveries WHERE delivery_id = ? AND notifier_id = ?",
-                (key.delivery_id, key.notifier_id),
+                "SELECT * FROM deliveries WHERE owner_id = ? AND relay_id = ?"
+                " AND delivery_id = ? AND notifier_id = ?",
+                (owner_id, key.relay_id, key.delivery_id, key.notifier_id),
             ).fetchone()
         return dict(row)
 
@@ -257,7 +266,9 @@ class TestRetryDueDeliveries(_RetryTestCase):
         self.assertEqual(self._row()["state"], "retrying")
 
         with connect_console_db() as conn:
-            update_notifier(conn, row_from_record(dataclasses.replace(_RECORD, enabled=True)))
+            OwnedNotifiers(conn, _OWNER).update_notifier(
+                row_from_record(dataclasses.replace(_RECORD, enabled=True)),
+            )
         self._run(_NOW + 300)
 
         self.mock_send.assert_called_once_with(_PAYLOAD)
@@ -266,18 +277,20 @@ class TestRetryDueDeliveries(_RetryTestCase):
     def test_retry_of_a_second_relay_on_the_broker_goes_to_its_own_notifier(self) -> None:
         """The scope is checked against the relay id, not the payload's broker."""
         self._store_notifier(relays=[_SECOND_RELAY_ON_IBKR])
-        self._queue(relay_id=_SECOND_RELAY_ON_IBKR)
+        second_relays_key = _key(relay_id=_SECOND_RELAY_ON_IBKR)
+        self._queue(second_relays_key)
         self._run()
         self.mock_send.assert_called_once_with(_PAYLOAD)
-        self.assertEqual(self._row()["state"], "delivered")
+        self.assertEqual(self._row(second_relays_key)["state"], "delivered")
 
     def test_notifier_of_the_other_relay_on_the_broker_does_not_get_the_retry(self) -> None:
         """Same broker, different relay: a broker name must not put it in scope."""
         self._store_notifier(relays=[_IBKR])
-        self._queue(relay_id=_SECOND_RELAY_ON_IBKR)
+        second_relays_key = _key(relay_id=_SECOND_RELAY_ON_IBKR)
+        self._queue(second_relays_key)
         self._run()
         self.mock_send.assert_not_called()
-        self.assertEqual(self._row()["state"], "skipped")
+        self.assertEqual(self._row(second_relays_key)["state"], "skipped")
 
     def test_notifier_moved_to_another_relay_ends_the_retry_as_skipped(self) -> None:
         self._store_notifier(relays=["kraken"])
@@ -315,13 +328,7 @@ class TestRetryDueDeliveries(_RetryTestCase):
 
     def test_unreadable_stored_payload_fails_without_echoing_it(self) -> None:
         self._store_notifier()
-        with connect() as conn:
-            record_send_outcome(
-                conn, _KEY, notifier_name="Prod hook", relay_id=_IBKR, state="retrying",
-                attempts=1, error="HTTP 503", now=_NOW - 60,
-                payload_json='{"broker":"ibkr","account":"SECRET-ACCOUNT"}',
-                next_attempt_at=_NOW,
-            )
+        self._queue(payload_json='{"broker":"ibkr","account":"SECRET-ACCOUNT"}')
         with self.assertLogs("deliveries.retries", level="ERROR") as captured:
             self._run()
         row = self._row()
@@ -331,10 +338,11 @@ class TestRetryDueDeliveries(_RetryTestCase):
 
     def test_one_broken_delivery_does_not_stop_the_others(self) -> None:
         self._store_notifier()
-        other = DeliveryKey(delivery_id="d2", notifier_id="n1")
+        other = _key("d2")
         self._queue()
         self._queue(other)
         calls = {"count": 0}
+        record_retry_outcome = OwnedDeliveries.record_retry_outcome
 
         def flaky(*args: Any, **kwargs: Any) -> bool:
             calls["count"] += 1
@@ -342,18 +350,56 @@ class TestRetryDueDeliveries(_RetryTestCase):
                 raise sqlite3.OperationalError("database is locked")
             return record_retry_outcome(*args, **kwargs)
 
-        with patch("relay_core.deliveries.retries.record_retry_outcome", flaky), \
+        with patch.object(OwnedDeliveries, "record_retry_outcome", flaky), \
              self.assertLogs("deliveries.retries", level="ERROR"):
             self.assertEqual(self._run(), 2)
         self.assertEqual(self._row()["state"], "retrying")  # tried again next cycle
         self.assertEqual(self._row(other)["state"], "delivered")
 
 
+class TestRetriesAreHandledForTheirOwnerOnly(_RetryTestCase):
+    """A row is retried with its owner's notifier, and its outcome written to its owner's row."""
+
+    def test_retry_never_goes_to_a_notifier_of_another_owner(self) -> None:
+        """The row names a notifier id that is another owner's: for the
+        row's owner there is no such notifier."""
+        self._store_notifier(owner_id=_OTHER_OWNER)
+        self._queue(owner_id=_OWNER)
+        with self.assertLogs("deliveries.retries", level="WARNING"):
+            self._run()
+        self.mock_send.assert_not_called()
+        row = self._row()
+        self.assertEqual((row["state"], row["last_error"]), ("failed", "Notifier was deleted"))
+        self.assertIsNone(row["payload"])
+
+    def test_two_owners_rows_with_the_same_ids_are_each_handled_for_their_owner(self) -> None:
+        self._store_notifier(owner_id=_OWNER)
+        self._queue(owner_id=_OWNER)
+        self._queue(owner_id=_OTHER_OWNER)
+        with self.assertLogs("deliveries.retries", level="WARNING"):
+            self.assertEqual(self._run(), 2)
+        # Sent once: for the owner who has the notifier.
+        self.mock_send.assert_called_once_with(_PAYLOAD)
+        self.assertEqual(self._row(owner_id=_OWNER)["state"], "delivered")
+        self.assertEqual(self._row(owner_id=_OTHER_OWNER)["state"], "failed")
+
+    def test_outcome_is_written_to_the_owners_row_only(self) -> None:
+        self._store_notifier(owner_id=_OWNER)
+        self._queue(owner_id=_OWNER)
+        # Another owner's row with the same ids, not due yet.
+        self._queue(owner_id=_OTHER_OWNER, next_attempt_at=_NOW + 3600)
+        self._run()
+        self.assertEqual(self._row(owner_id=_OWNER)["state"], "delivered")
+        other = self._row(owner_id=_OTHER_OWNER)
+        self.assertEqual(other["state"], "retrying")
+        self.assertEqual(other["payload"], _PAYLOAD.model_dump_json())
+
+
 class TestPruneAndSettings(_RetryTestCase):
     def test_prune_uses_the_retention_setting(self) -> None:
         with connect() as conn:
-            record_send_outcome(
-                conn, _KEY, notifier_name="n", relay_id=_IBKR, state="delivered",
+            OwnedDeliveries(conn, _OWNER).record_send_outcome(
+                _KEY, notifier_name="n", state="delivered",
                 attempts=1, error=None, now=_NOW - 8 * 86400,
             )
         with patch.dict(os.environ, {"DELIVERY_RETENTION_DAYS": "7"}):

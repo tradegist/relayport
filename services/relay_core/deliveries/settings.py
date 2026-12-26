@@ -1,8 +1,15 @@
 """Deliveries db env getters — each var is read in exactly one place."""
 
+from pathlib import Path
+
 from relay_core.env import get_env, get_env_int
 
-DEFAULT_DELIVERIES_DB_PATH = "/data/config/deliveries.db"
+DEFAULT_DELIVERIES_DB_PATH = "/data/config/deliveries.sqlite"
+
+# The name of a deliveries db file without a schema version. One found next
+# to the deliveries db is copied into it once
+# (``migration.migrate_legacy_deliveries_db``).
+LEGACY_DELIVERIES_DB_FILE_NAME = "deliveries.db"
 
 DEFAULT_RETENTION_DAYS = 30
 
@@ -19,6 +26,16 @@ _NO_RETRIES = "none"
 def get_deliveries_db_path() -> str:
     """Read DELIVERIES_DB_PATH (default: the ``relay-config`` volume)."""
     return get_env("DELIVERIES_DB_PATH", default=DEFAULT_DELIVERIES_DB_PATH)
+
+
+def get_legacy_deliveries_db_path(db_path: str | None = None) -> Path:
+    """Where a deliveries db without a schema version is looked for.
+
+    Next to the deliveries db (*db_path*, or ``DELIVERIES_DB_PATH``).
+    """
+    return Path(db_path or get_deliveries_db_path()).with_name(
+        LEGACY_DELIVERIES_DB_FILE_NAME,
+    )
 
 
 def get_delivery_retention_days() -> int:

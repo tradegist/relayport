@@ -20,6 +20,7 @@ from relay_core.deliveries.recorder import PausedNotifier, RetryNotQueuedError
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.inflight import INFLIGHT_ORDERS
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.owner_id import OwnerId
 from relay_core.poller_engine import (
     FetchError,
     PollerConfig,
@@ -40,6 +41,9 @@ from relay_core.relay_id import RelayId
 from shared import BuySell, Fill, Trade, to_epoch
 
 _IBKR = RelayId("ibkr")
+
+# The owner of a relay and its notifiers when the web console is on.
+_OWNER = OwnerId("a" * 32)
 _KRAKEN = RelayId("kraken")
 
 # ── Fixtures ─────────────────────────────────────────────────────────
@@ -1106,6 +1110,7 @@ class TestBookTradeCrossPathDedup:
 def _console_notifier(notifier_id: str, error: Exception | None = None) -> MagicMock:
     """A console-built notifier stand-in: its store id is ``instance_label``."""
     notifier = MagicMock()
+    notifier.owner_id = _OWNER
     notifier.instance_label = notifier_id
     notifier.display_name = f"Notifier {notifier_id}"
     notifier.send.side_effect = error
@@ -1135,6 +1140,7 @@ class TestDeliveryRecording:
 
     def _set_relay(self, notifiers: list[MagicMock], fill: Fill) -> None:
         relay = get_relay(_IBKR)
+        relay.owner_id = _OWNER
         relay.records_deliveries = True
         relay.notifiers = list(notifiers)
         _set_poller(_MockPollerConfig(fetch=lambda: "<xml/>", parse=lambda _: ([fill], [])))

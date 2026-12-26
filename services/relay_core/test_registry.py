@@ -12,6 +12,7 @@ from relay_core import BrokerRelay
 from relay_core.console_db.connection import connect
 from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.notifier.webhook import WebhookNotifier
+from relay_core.owner_id import OwnerId
 from relay_core.registry import (
     _VALID_RELAY_NAMES,
     _load_adapter,
@@ -19,6 +20,10 @@ from relay_core.registry import (
     get_relay_names,
     load_relays,
 )
+
+# The admin, who owns every relay defined in env, and another user.
+_ADMIN = OwnerId("a" * 32)
+_OTHER_OWNER = OwnerId("b" * 32)
 
 # ── Env var setup ────────────────────────────────────────────────────
 
@@ -240,7 +245,7 @@ class TestLoadRelaysWithWebConsole(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.db_path = str(Path(tmp.name) / "console.db")
+        self.db_path = str(Path(tmp.name) / "console.sqlite")
         env = {
             "WEB_CONSOLE_ENABLED": "true",
             "CONSOLE_DB_PATH": self.db_path,
@@ -257,7 +262,7 @@ class TestLoadRelaysWithWebConsole(unittest.TestCase):
     def test_first_boot_imports_env_notifiers_into_the_store(
         self, mock_env_loader: MagicMock,
     ) -> None:
-        relays = load_relays()
+        relays = load_relays(_ADMIN)
         # The env loader is bypassed entirely — the store is the source.
         mock_env_loader.assert_not_called()
         notifiers = relays[0].notifiers
@@ -268,14 +273,14 @@ class TestLoadRelaysWithWebConsole(unittest.TestCase):
         self.assertTrue(Path(self.db_path).exists())
 
     def test_store_wins_over_env_on_later_boots(self) -> None:
-        load_relays()
+        load_relays(_ADMIN)
         with patch.dict(os.environ, {"TARGET_WEBHOOK_URL": "https://example.com/edited-env"}):
-            relays = load_relays()
+            relays = load_relays(_ADMIN)
         notifier = cast(WebhookNotifier, relays[0].notifiers[0])
         self.assertEqual(notifier._url, "https://example.com/from-env")
 
     def test_relays_record_deliveries_and_know_their_paused_notifiers(self) -> None:
-        relay = load_relays()[0]
+        relay = load_relays(_ADMIN)[0]
         self.assertTrue(relay.records_deliveries)
         self.assertEqual(relay.paused_notifiers, [])
 
@@ -283,7 +288,7 @@ class TestLoadRelaysWithWebConsole(unittest.TestCase):
         with connect(self.db_path) as conn:
             conn.execute("UPDATE notifiers SET enabled = 0 WHERE id = ?", (notifier_id,))
             conn.commit()
-        relay = load_relays()[0]
+        relay = load_relays(_ADMIN)[0]
         self.assertEqual(relay.notifiers, [])
         self.assertEqual(
             relay.paused_notifiers, [PausedNotifier(id=notifier_id, name="Webhook")],
@@ -293,16 +298,59 @@ class TestLoadRelaysWithWebConsole(unittest.TestCase):
         with patch.dict(os.environ, {
             "RELAYS": "", "FAKE_FILL_RELAYS": "kraken", "DEBUG_WEBHOOK_PATH": "local-dev",
         }):
-            relay = load_relays()[0]
+            relay = load_relays(_ADMIN)[0]
         self.assertEqual(relay.name, "kraken")
         self.assertTrue(relay.records_deliveries)
+        self.assertEqual(relay.owner_id, _ADMIN)
         # The env webhook was imported for the fake-fill relay too.
         self.assertEqual(len(relay.notifiers), 1)
+
+    def test_every_relay_and_its_notifiers_belong_to_the_owner_of_the_env_relays(self) -> None:
+        relays = load_relays(_ADMIN)
+        self.assertEqual({relay.owner_id for relay in relays}, {_ADMIN})
+        self.assertEqual(
+            {notifier.owner_id for relay in relays for notifier in relay.notifiers}, {_ADMIN},
+        )
+
+    def test_notifiers_of_another_owner_in_the_store_are_not_loaded(self) -> None:
+        """A relay defined in env is the admin's: it sends to the admin's notifiers only."""
+        load_relays(_ADMIN)  # imports the env notifier for the admin
+        with connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO notifiers (id, owner_id, type, name, enabled, relays, settings,"
+                " secrets, created_at, updated_at)"
+                " SELECT 'theirs', ?, type, 'Theirs', 1, NULL, settings, secrets,"
+                " created_at, updated_at FROM notifiers",
+                (_OTHER_OWNER,),
+            )
+            conn.execute(
+                "INSERT INTO notifiers (id, owner_id, type, name, enabled, relays, settings,"
+                " secrets, created_at, updated_at)"
+                " SELECT 'theirs-off', ?, type, 'Theirs, off', 0, NULL, settings, secrets,"
+                " created_at, updated_at FROM notifiers WHERE id != 'theirs'",
+                (_OTHER_OWNER,),
+            )
+            conn.commit()
+        relay = load_relays(_ADMIN)[0]
+        self.assertEqual([notifier.display_name for notifier in relay.notifiers], ["Webhook"])
+        self.assertEqual(relay.paused_notifiers, [])
+
+    def test_web_console_on_without_an_owner_is_refused(self) -> None:
+        """Or the relays would run on env notifiers while the console edits the store."""
+        with self.assertRaises(RuntimeError):
+            load_relays()
+
+    def test_an_owner_with_the_web_console_off_is_refused(self) -> None:
+        with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "false"}), \
+             self.assertRaises(RuntimeError):
+            load_relays(_ADMIN)
 
     def test_flag_off_never_touches_the_store(self) -> None:
         with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "false"}):
             relays = load_relays()
         self.assertFalse(relays[0].records_deliveries)
+        self.assertIsNone(relays[0].owner_id)
         self.assertEqual(len(relays[0].notifiers), 1)
         self.assertEqual(relays[0].notifiers[0].display_name, "")
+        self.assertIsNone(relays[0].notifiers[0].owner_id)
         self.assertFalse(Path(self.db_path).exists())

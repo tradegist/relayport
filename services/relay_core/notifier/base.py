@@ -5,6 +5,8 @@ from typing import Self
 
 from pydantic import BaseModel
 
+from relay_core.owner_id import OwnerId
+
 
 class BaseNotifier(ABC):
     """Interface all notifier backends must implement.
@@ -24,8 +26,14 @@ class BaseNotifier(ABC):
 
     name: str
 
-    def __init__(self, *, instance_label: str = "", display_name: str = "") -> None:
-        """Record how this instance is identified in alerts.
+    def __init__(
+        self,
+        *,
+        instance_label: str = "",
+        display_name: str = "",
+        owner_id: OwnerId | None = None,
+    ) -> None:
+        """Record how this instance is identified in alerts, and whose it is.
 
         Args:
             instance_label: Distinguishes instances of one backend in the
@@ -33,9 +41,13 @@ class BaseNotifier(ABC):
                 env-built notifiers, the store id for console-built ones.
             display_name: Operator-given name (console-built notifiers
                 only). Empty for env-built notifiers.
+            owner_id: The owner of a console-built notifier. ``notify()``
+                sends to it only for a relay of the same owner. None for
+                an env-built notifier, which nobody owns.
         """
         self.instance_label = instance_label
         self.display_name = display_name
+        self.owner_id = owner_id
 
     @classmethod
     @abstractmethod

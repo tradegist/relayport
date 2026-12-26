@@ -26,11 +26,7 @@ from relay_core.console.test_support import (
 )
 from relay_core.console_db.connection import connect
 from relay_core.deliveries.recorder import PausedNotifier
-from relay_core.deliveries.store import (
-    DeliveryKey,
-    SentDeliveryState,
-    record_send_outcome,
-)
+from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries, SentDeliveryState
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier import notify
 from relay_core.notifier.models import WebhookPayloadTrades
@@ -352,7 +348,10 @@ class TestLiveReload(ConsoleTestCase):
 
     def _notify(self, relay: str = "ibkr") -> None:
         """Dispatch the way the engines do — through the relay's live list."""
-        notify(self.relays[relay].notifiers, _payload(), relay_id=self.relays[relay].id)
+        notify(
+            self.relays[relay].notifiers, _payload(),
+            relay_id=self.relays[relay].id, owner_id=self.relays[relay].owner_id,
+        )
 
     @patch("relay_core.notifier.log_payload")
     @patch("relay_core.notifier.webhook.httpx.post")
@@ -737,9 +736,9 @@ class TestDeliverySummaries(ConsoleTestCase):
         now = int(time.time()) - age_s
         retrying = state == "retrying"
         with connect_deliveries_db(self.deliveries_db_path) as conn:
-            record_send_outcome(
-                conn, DeliveryKey(delivery_id=delivery_id, notifier_id=notifier_id),
-                notifier_name="Prod hook", relay_id=_IBKR, state=state, attempts=1,
+            OwnedDeliveries(conn, self.admin_owner_id).record_send_outcome(
+                DeliveryKey(relay_id=_IBKR, delivery_id=delivery_id, notifier_id=notifier_id),
+                notifier_name="Prod hook", state=state, attempts=1,
                 error=None if state == "delivered" else "HTTP 503", now=now,
                 payload_json="{}" if retrying else None,
                 next_attempt_at=now + 60 if retrying else None,
