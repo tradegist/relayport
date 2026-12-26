@@ -307,7 +307,10 @@ describe("adding a notifier", () => {
     await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
 
     expect(await screen.findByRole("link", { name: "New hook" })).toBeInTheDocument();
-    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    // The list shows the new notifier just before the drawer closes.
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
     expect(api.callsTo("POST /notifiers")[0]?.body).toEqual({
       type: "webhook",
       name: "New hook",
