@@ -24,6 +24,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from relay_core.env import get_env
+from relay_core.relay_id import RelayId
 from shared import Fill
 
 _module_log = logging.getLogger(__name__)
@@ -88,7 +89,7 @@ def _write(entry: dict[str, Any]) -> None:
         _module_log.exception("Failed to write fill audit log entry")
 
 
-def log_fills(relay_name: str, fills: list[Fill]) -> None:
+def log_fills(relay_id: RelayId, fills: list[Fill]) -> None:
     """Log individual fills before dedup and aggregation.
 
     Called from both listener (_send_and_mark / _send_no_mark) and
@@ -98,7 +99,7 @@ def log_fills(relay_name: str, fills: list[Fill]) -> None:
     """
     _write({
         "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "relay": relay_name,
+        "relay": relay_id,
         "event": "fills_received",
         "count": len(fills),
         "fills": [
@@ -119,7 +120,7 @@ def log_fills(relay_name: str, fills: list[Fill]) -> None:
     })
 
 
-def log_payload(relay_name: str | None, payload: BaseModel) -> None:
+def log_payload(relay_id: RelayId | None, payload: BaseModel) -> None:
     """Log the outbound webhook payload (aggregated trades) before dispatch.
 
     The ``raw`` field is stripped from nested Trade objects — it can be
@@ -134,7 +135,7 @@ def log_payload(relay_name: str | None, payload: BaseModel) -> None:
         data = {"error": repr(payload)}
     _write({
         "ts": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "relay": relay_name or "unknown",
+        "relay": relay_id or "unknown",
         "event": "webhook_sent",
         "payload": data,
     })

@@ -78,7 +78,7 @@ def _decode_relays(raw: str | None, notifier_id: str) -> list[str] | None:
         ) from exc
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise StoreCorruptError(
-            f"Notifier {notifier_id}: stored relay scope is not a list of names"
+            f"Notifier {notifier_id}: stored relay scope is not a list of relay ids"
         )
     return value
 

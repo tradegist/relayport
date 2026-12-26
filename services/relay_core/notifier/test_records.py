@@ -77,15 +77,15 @@ class TestRowConversion(unittest.TestCase):
         self.assertIsNone(ctx.exception.__cause__)
         self.assertTrue(ctx.exception.__suppress_context__)
 
-    def test_unknown_relay_in_scope_is_corrupt(self) -> None:
+    def test_scope_naming_a_relay_that_does_not_run_is_kept(self) -> None:
+        """A relay taken out of RELAYS for a while must not make its notifiers unreadable."""
         row = NotifierRow(
-            id="n1", type="webhook", name="x", enabled=True, relays=["atlantis"],
+            id="n1", type="webhook", name="x", enabled=True, relays=["ibkr", "not-running"],
             settings_json=WebhookSettings(url=_URL).model_dump_json(),
             secrets_json=WebhookSecrets(secret="s").model_dump_json(),
             created_at=_NOW, updated_at=_NOW,
         )
-        with self.assertRaises(StoreCorruptError):
-            record_from_row(row)
+        self.assertEqual(record_from_row(row).relays, ["ibkr", "not-running"])
 
 
 class TestBuildNotifier(unittest.TestCase):

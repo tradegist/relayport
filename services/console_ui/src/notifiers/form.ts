@@ -1,11 +1,11 @@
-import type { Notifier, NotifierCreate, NotifierPatch, RelayName } from "../api/types";
+import type { Notifier, NotifierCreate, NotifierPatch, RelayId } from "../api/types";
 import type { SecretMode } from "../components/form/SecretField";
 
 export interface NotifierFormValues {
   name: string;
   enabled: boolean;
   scope: "all" | "selected";
-  relays: RelayName[];
+  relays: RelayId[];
   url: string;
   secretMode: SecretMode;
   secret: string;
@@ -50,11 +50,11 @@ export function formValuesFromNotifier(notifier: Notifier): NotifierFormValues {
 }
 
 /** The relays these values scope the notifier to, as the API holds them: `null` for all relays. */
-export function relaysOf(values: NotifierFormValues): RelayName[] | null {
+export function relaysOf(values: NotifierFormValues): RelayId[] | null {
   return values.scope === "all" ? null : values.relays;
 }
 
-function sameRelays(a: readonly RelayName[] | null, b: readonly RelayName[] | null): boolean {
+function sameRelays(a: readonly RelayId[] | null, b: readonly RelayId[] | null): boolean {
   if (a === null || b === null) return a === b;
   return a.length === b.length && a.every((relay) => b.includes(relay));
 }

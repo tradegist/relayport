@@ -11,6 +11,9 @@ from relay_core.deliveries.recorder import RetryNotQueuedError
 from relay_core.health import OutageAlert
 from relay_core.main import NEEDS_ACTION_PAUSE_S, _poll_loop, amain
 from relay_core.notifier import NotificationError
+from relay_core.relay_id import RelayId
+
+_IBKR = RelayId("ibkr")
 
 
 def _relay(pollers: int = 1, interval: int = 600) -> BrokerRelay:
@@ -19,7 +22,8 @@ def _relay(pollers: int = 1, interval: int = 600) -> BrokerRelay:
         for _ in range(pollers)
     ]
     relay = BrokerRelay(
-        name="ibkr", notifiers=[], poller_configs=configs, outage_alert_after_s=900,
+        id=_IBKR, broker="ibkr", name="ibkr",
+        notifiers=[], poller_configs=configs, outage_alert_after_s=900,
     )
     relay.poll_locks = [asyncio.Lock() for _ in configs]
     return relay

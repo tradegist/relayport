@@ -32,6 +32,8 @@ from relay_core.notifier.audit import log_fills
 from relay_core.notifier.models import WebhookPayloadTrades
 from shared import Fill, RelayName, Trade, aggregate_fills, to_epoch
 
+from .relay_id import RelayId
+
 log = logging.getLogger(__name__)
 
 WATERMARK_KEY_SUFFIX = "last_poll_ts"
@@ -133,15 +135,15 @@ def init_meta_db(db_path: str | None = None) -> sqlite3.Connection:
     return conn
 
 
-def _meta_key(relay_name: str, poller_index: int) -> str:
+def _meta_key(relay_id: RelayId, poller_index: int) -> str:
     """Build a namespaced metadata key for timestamp watermark."""
     if poller_index == 0:
-        return f"{relay_name}:{WATERMARK_KEY_SUFFIX}"
-    return f"{relay_name}:{poller_index}:{WATERMARK_KEY_SUFFIX}"
+        return f"{relay_id}:{WATERMARK_KEY_SUFFIX}"
+    return f"{relay_id}:{poller_index}:{WATERMARK_KEY_SUFFIX}"
 
 
 def get_last_poll_ts(
-    meta_conn: sqlite3.Connection, relay_name: str, poller_index: int = 0,
+    meta_conn: sqlite3.Connection, relay_id: RelayId, poller_index: int = 0,
 ) -> int:
     """Return the last processed trade timestamp as Unix epoch seconds.
 
@@ -151,7 +153,7 @@ def get_last_poll_ts(
     discarded and rewritten by the next successful poll; the dedup layer
     still prevents double-dispatch for already-processed fills.
     """
-    key = _meta_key(relay_name, poller_index)
+    key = _meta_key(relay_id, poller_index)
     row = meta_conn.execute(
         "SELECT value FROM metadata WHERE key = ?", (key,),
     ).fetchone()
@@ -164,10 +166,10 @@ def get_last_poll_ts(
 
 
 def set_last_poll_ts(
-    meta_conn: sqlite3.Connection, ts: int, relay_name: str, poller_index: int = 0,
+    meta_conn: sqlite3.Connection, ts: int, relay_id: RelayId, poller_index: int = 0,
 ) -> None:
     """Update the last processed trade timestamp (Unix epoch seconds)."""
-    key = _meta_key(relay_name, poller_index)
+    key = _meta_key(relay_id, poller_index)
     meta_conn.execute(
         "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)",
         (key, str(ts)),
@@ -175,9 +177,9 @@ def set_last_poll_ts(
     meta_conn.commit()
 
 
-def get_last_bridge_seq(meta_conn: sqlite3.Connection, relay_name: str) -> int:
+def get_last_bridge_seq(meta_conn: sqlite3.Connection, relay_id: RelayId) -> int:
     """Return the last delivered bridge WS sequence number, or 0 if unknown."""
-    key = f"{relay_name}:{BRIDGE_SEQ_KEY_SUFFIX}"
+    key = f"{relay_id}:{BRIDGE_SEQ_KEY_SUFFIX}"
     row = meta_conn.execute(
         "SELECT value FROM metadata WHERE key = ?", (key,),
     ).fetchone()
@@ -189,9 +191,9 @@ def get_last_bridge_seq(meta_conn: sqlite3.Connection, relay_name: str) -> int:
         return 0
 
 
-def get_last_bridge_id(meta_conn: sqlite3.Connection, relay_name: str) -> str | None:
+def get_last_bridge_id(meta_conn: sqlite3.Connection, relay_id: RelayId) -> str | None:
     """Return the bridgeId that issued the persisted bridge seq, or None if unknown."""
-    key = f"{relay_name}:{BRIDGE_ID_KEY_SUFFIX}"
+    key = f"{relay_id}:{BRIDGE_ID_KEY_SUFFIX}"
     row = meta_conn.execute(
         "SELECT value FROM metadata WHERE key = ?", (key,),
     ).fetchone()
@@ -200,7 +202,7 @@ def get_last_bridge_id(meta_conn: sqlite3.Connection, relay_name: str) -> str | 
 
 def set_bridge_cursor(
     meta_conn: sqlite3.Connection,
-    relay_name: str,
+    relay_id: RelayId,
     seq: int,
     bridge_id: str | None,
 ) -> None:
@@ -211,8 +213,8 @@ def set_bridge_cursor(
     transaction. ``bridge_id=None`` — a bridge that predates bridgeId —
     clears the stored id.
     """
-    seq_key = f"{relay_name}:{BRIDGE_SEQ_KEY_SUFFIX}"
-    id_key = f"{relay_name}:{BRIDGE_ID_KEY_SUFFIX}"
+    seq_key = f"{relay_id}:{BRIDGE_SEQ_KEY_SUFFIX}"
+    id_key = f"{relay_id}:{BRIDGE_ID_KEY_SUFFIX}"
     meta_conn.execute(
         "INSERT OR REPLACE INTO metadata (key, value) VALUES (?, ?)",
         (seq_key, str(seq)),
@@ -227,19 +229,19 @@ def set_bridge_cursor(
     meta_conn.commit()
 
 
-def _prefix_ids(relay_name: str, exec_ids: list[str]) -> list[str]:
+def _prefix_ids(relay_id: RelayId, exec_ids: list[str]) -> list[str]:
     """Add relay prefix to exec IDs for dedup namespace isolation."""
-    return [f"{relay_name}:{eid}" for eid in exec_ids]
+    return [f"{relay_id}:{eid}" for eid in exec_ids]
 
 
-def _prefix_id_set(relay_name: str, exec_ids: set[str]) -> set[str]:
+def _prefix_id_set(relay_id: RelayId, exec_ids: set[str]) -> set[str]:
     """Add relay prefix to a set of exec IDs."""
-    return {f"{relay_name}:{eid}" for eid in exec_ids}
+    return {f"{relay_id}:{eid}" for eid in exec_ids}
 
 
-def _strip_prefix(relay_name: str, prefixed_ids: set[str]) -> set[str]:
+def _strip_prefix(relay_id: RelayId, prefixed_ids: set[str]) -> set[str]:
     """Remove relay prefix from dedup IDs to get original exec IDs."""
-    prefix = f"{relay_name}:"
+    prefix = f"{relay_id}:"
     return {pid[len(prefix):] for pid in prefixed_ids}
 
 
@@ -251,7 +253,8 @@ def prune_old(dedup_conn: sqlite3.Connection, days: int = DEFAULT_RETENTION_DAYS
 
 def _check_listener_timestamps(
     relay_log: logging.Logger,
-    relay_name: RelayName,
+    relay_id: RelayId,
+    broker: RelayName,
     dedup_conn: sqlite3.Connection,
     fills: list[Fill],
 ) -> None:
@@ -262,16 +265,17 @@ def _check_listener_timestamps(
     ``TIMESTAMP_MISMATCH_TOLERANCE_S`` means the poller path reads the
     broker's timestamps in the wrong zone — e.g. a wrong
     ``IBKR_ACCOUNT_TIMEZONE``, since IBKR Flex times carry none.
+    *broker* gives the prefix of the env variable the warning names.
     Diagnostic only: logs, never raises, never blocks the poll.
     """
     try:
         listener_times = get_fill_times(
-            dedup_conn, _prefix_id_set(relay_name, {f.execId for f in fills}),
+            dedup_conn, _prefix_id_set(relay_id, {f.execId for f in fills}),
         )
         offsets = [
             to_epoch(f.timestamp) - listener_times[key]
             for f in fills
-            if (key := f"{relay_name}:{f.execId}") in listener_times
+            if (key := f"{relay_id}:{f.execId}") in listener_times
         ]
     except (sqlite3.Error, ValueError):
         relay_log.exception("Timestamp cross-check against the listener failed — skipped")
@@ -284,12 +288,12 @@ def _check_listener_timestamps(
         " %+.2f h off on this poller (median) — its broker timestamps are"
         " probably read in the wrong timezone; check %s_ACCOUNT_TIMEZONE",
         len(mismatched), len(offsets), statistics.median(mismatched) / 3600,
-        relay_name.upper(),
+        broker.upper(),
     )
 
 
 def poll_once(
-    relay_name: RelayName,
+    relay_id: RelayId,
     poller_index: int = 0,
     dedup_conn: sqlite3.Connection | None = None,
     meta_conn: sqlite3.Connection | None = None,
@@ -299,7 +303,7 @@ def poll_once(
     """Run a single poll cycle. Returns list of new aggregated trades.
 
     Resolves ``PollerConfig``, notifiers, and retry config from the relay
-    context via ``relay_name``.
+    context via ``relay_id``.
 
     Raises:
         FetchError: The broker fetch failed — nothing was parsed or sent.
@@ -315,16 +319,16 @@ def poll_once(
     if meta_conn is None:
         meta_conn = init_meta_db()
 
-    relay = get_relay(relay_name)
+    relay = get_relay(relay_id)
     config = relay.poller_configs[poller_index]
     notifiers = relay.notifiers
     paused_notifiers = relay.paused_notifiers
     notify_retries = relay.notify_retries
     notify_retry_delay_ms = relay.notify_retry_delay_ms
 
-    relay_log = logging.getLogger(f"poller.{relay_name}")
+    relay_log = logging.getLogger(f"poller.{relay_id}")
     if poller_index > 0:
-        relay_log = logging.getLogger(f"poller.{relay_name}.{poller_index}")
+        relay_log = logging.getLogger(f"poller.{relay_id}.{poller_index}")
 
     try:
         relay_log.info("Polling...")
@@ -332,16 +336,16 @@ def poll_once(
 
         all_fills, parse_errors = config.parse(raw_data)
         relay_log.info("Parsed %d individual fill(s)", len(all_fills))
-        _check_listener_timestamps(relay_log, relay_name, dedup_conn, all_fills)
+        _check_listener_timestamps(relay_log, relay_id, relay.broker, dedup_conn, all_fills)
 
         if parse_errors:
             for err in parse_errors:
                 relay_log.warning("Parse: %s", err)
 
         if debug:
-            print(f"--- Raw data ({relay_name}) ---")
+            print(f"--- Raw data ({relay_id}) ---")
             print(raw_data)
-            print(f"--- End raw data ({relay_name}) ---")
+            print(f"--- End raw data ({relay_id}) ---")
 
         if all_fills:
             fill_times = [f.timestamp for f in all_fills]
@@ -364,7 +368,7 @@ def poll_once(
         # watermark is stored as Unix epoch seconds (format-stable across
         # wire-format changes); fill timestamps are canonical ISO strings
         # converted to epoch on the fly for comparison.
-        last_ts = get_last_poll_ts(meta_conn, relay_name, poller_index)
+        last_ts = get_last_poll_ts(meta_conn, relay_id, poller_index)
         if last_ts:
             candidates = [f for f in all_fills if to_epoch(f.timestamp) >= last_ts]
             relay_log.info(
@@ -383,13 +387,13 @@ def poll_once(
             relay_log.info("No timestamp watermark — processing all %d fill(s)", len(candidates))
 
         # Audit log before dedup so duplicates are visible in the log.
-        log_fills(relay_name, candidates)
+        log_fills(relay_id, candidates)
 
-        # Dedup remaining candidates against stored exec IDs (prefixed by relay name)
+        # Dedup remaining candidates against stored exec IDs (prefixed by relay id)
         candidate_ids = {f.execId for f in candidates}
-        prefixed_candidates = _prefix_id_set(relay_name, candidate_ids)
+        prefixed_candidates = _prefix_id_set(relay_id, candidate_ids)
         already_seen_prefixed = get_processed_ids(dedup_conn, prefixed_candidates)
-        already_seen = _strip_prefix(relay_name, already_seen_prefixed)
+        already_seen = _strip_prefix(relay_id, already_seen_prefixed)
         new_fills = [f for f in candidates if f.execId not in already_seen]
 
         # Order-level dedup. Catches the case where the broker emits a
@@ -403,7 +407,7 @@ def poll_once(
             order_ids = {f.orderId for f in new_fills}
             window = 2 * config.interval
             recently_done = get_recently_processed_order_ids(
-                dedup_conn, relay_name, order_ids, within_seconds=window,
+                dedup_conn, relay_id, order_ids, within_seconds=window,
             )
             if recently_done:
                 skipped = [f for f in new_fills if f.orderId in recently_done]
@@ -428,7 +432,7 @@ def poll_once(
         deferred_fills: list[Fill] = []
         if new_fills:
             in_flight = INFLIGHT_ORDERS.intersect(
-                relay_name, {f.orderId for f in new_fills},
+                relay_id, {f.orderId for f in new_fills},
             )
             if in_flight:
                 deferred_fills = [f for f in new_fills if f.orderId in in_flight]
@@ -455,7 +459,7 @@ def poll_once(
             }
         if bt_keys:
             consumed_ids = consume_book_trade_keys(
-                dedup_conn, relay_name, "poll", list(bt_keys.items()),
+                dedup_conn, relay_id, "poll", list(bt_keys.items()),
             )
             if consumed_ids:
                 # Keys embed the account id — log symbol/side/volume only.
@@ -488,10 +492,10 @@ def poll_once(
                 # already has this delivery.
                 notify(
                     notifiers,
-                    WebhookPayloadTrades(relay=relay_name, data=trades, errors=parse_errors),
+                    WebhookPayloadTrades(relay=relay.broker, data=trades, errors=parse_errors),
                     retries=notify_retries,
                     retry_delay_ms=notify_retry_delay_ms,
-                    relay_name=relay_name,
+                    relay_id=relay_id,
                 )
                 return trades
             relay_log.info("No new fills")
@@ -518,20 +522,20 @@ def poll_once(
         # payload or has a committed deliveries db row that owes it a retry.
         notify(
             notifiers,
-            WebhookPayloadTrades(relay=relay_name, data=trades, errors=parse_errors),
+            WebhookPayloadTrades(relay=relay.broker, data=trades, errors=parse_errors),
             retries=notify_retries,
             retry_delay_ms=notify_retry_delay_ms,
-            relay_name=relay_name,
+            relay_id=relay_id,
             record_deliveries=relay.records_deliveries,
             paused_notifiers=paused_notifiers,
         )
 
         # Mark all fills as processed after successful webhook (prefixed)
         all_new_ids = [did for t in trades for did in t.execIds]
-        mark_processed_batch(dedup_conn, _prefix_ids(relay_name, all_new_ids))
+        mark_processed_batch(dedup_conn, _prefix_ids(relay_id, all_new_ids))
         if bt_keys:
             mark_book_trade_keys(
-                dedup_conn, relay_name, "poll",
+                dedup_conn, relay_id, "poll",
                 [bt_keys[f.execId] for f in new_fills if f.execId in bt_keys],
             )
 
@@ -547,7 +551,7 @@ def poll_once(
             max_ts = min(
                 max_ts, min(to_epoch(f.timestamp) for f in deferred_fills),
             )
-        set_last_poll_ts(meta_conn, max_ts, relay_name, poller_index)
+        set_last_poll_ts(meta_conn, max_ts, relay_id, poller_index)
         relay_log.info(
             "Updated timestamp watermark to %d (%s)", max_ts, latest_fill.timestamp,
         )

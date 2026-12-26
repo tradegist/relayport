@@ -4,7 +4,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { Link } from "react-router";
 
 import { errorMessage } from "../api/client";
-import type { Notifier, NotifierListResponse, RelayName } from "../api/types";
+import type { Notifier, NotifierListResponse, RelaySummary } from "../api/types";
 import {
   describeRelaysWithoutNotifier,
   findRelaysWithoutNotifier,
@@ -30,7 +30,7 @@ function AddButton() {
 interface NotifiersSectionProps {
   notifiers: UseQueryResult<NotifierListResponse>;
   /** Relays the instance runs; null while that is not known. */
-  relays: readonly RelayName[] | null;
+  relays: readonly RelaySummary[] | null;
   /** The list on screen may be out of date (see DashboardPage). */
   isStale: boolean;
 }
@@ -122,6 +122,7 @@ export function NotifiersSection({ notifiers, relays, isStale }: NotifiersSectio
             <div style={{ opacity: isStale ? 0.55 : 1 }}>
               <NotifierList
                 notifiers={list}
+                relays={relays ?? []}
                 deliverySummaries={notifiers.data.deliverySummaries}
                 busyId={actions.busyId}
                 onToggle={actions.toggle}

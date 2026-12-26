@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from relay_core.deliveries.recorder import PausedNotifier
-from shared import RelayName
+from relay_core.relay_id import RelayId
 
 from .base import BaseNotifier
 from .records import NotifierRecord, build_notifier
@@ -18,24 +18,24 @@ if TYPE_CHECKING:
     from relay_core import BrokerRelay
 
 
-def applies_to_relay(record: NotifierRecord, relay_name: str) -> bool:
-    """True when *relay_name* is in the notifier's scope (enabled or not)."""
-    return record.relays is None or relay_name in record.relays
+def applies_to_relay(record: NotifierRecord, relay_id: RelayId) -> bool:
+    """True when *relay_id* is in the notifier's scope (enabled or not)."""
+    return record.relays is None or relay_id in record.relays
 
 
 def notifiers_for_relay(
-    records: Iterable[NotifierRecord], relay_name: RelayName,
+    records: Iterable[NotifierRecord], relay_id: RelayId,
 ) -> list[BaseNotifier]:
     """Build the notifiers one relay dispatches to: enabled and in scope."""
     return [
         build_notifier(record)
         for record in records
-        if record.enabled and applies_to_relay(record, relay_name)
+        if record.enabled and applies_to_relay(record, relay_id)
     ]
 
 
 def paused_notifiers_for_relay(
-    records: Iterable[NotifierRecord], relay_name: RelayName,
+    records: Iterable[NotifierRecord], relay_id: RelayId,
 ) -> list[PausedNotifier]:
     """List the notifiers in a relay's scope that are turned off.
 
@@ -44,7 +44,7 @@ def paused_notifiers_for_relay(
     return [
         PausedNotifier(id=record.id, name=record.name)
         for record in records
-        if not record.enabled and applies_to_relay(record, relay_name)
+        if not record.enabled and applies_to_relay(record, relay_id)
     ]
 
 
@@ -65,8 +65,8 @@ def apply_notifiers(
     targets = list(relays)
     built = [
         (
-            notifiers_for_relay(records, relay.name),
-            paused_notifiers_for_relay(records, relay.name),
+            notifiers_for_relay(records, relay.id),
+            paused_notifiers_for_relay(records, relay.id),
         )
         for relay in targets
     ]

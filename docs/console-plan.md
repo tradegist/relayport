@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). The Google Sheet notifier and phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. Of the "Tenancy foundation", **part 1 (users and sessions) is implemented** (not merged, not deployed); the next step is its part 2, the relay id. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). The Google Sheet notifier and phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. Of the "Tenancy foundation", **part 1 (users and sessions) is merged** (#76, not deployed) and **part 2 (the relay id) is implemented** (not merged); the next step is its part 3, ownership and the store. Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -326,6 +326,27 @@ Implementation choices made while building it, on 2026-12-25. They are in the co
 | Session response         | Unchanged. It does not say who is signed in or whether they are the admin                                                                                                           | Nothing in the UI needs it before the users section                                                                                                                 |
 | Login throttle           | Unchanged: 5 attempts per client in 15 minutes                                                                                                                                      | The two limits per user name come before registration opens                                                                                                         |
 
+### Chosen during the tenancy foundation, part 2 (relay id)
+
+Implementation choices made while building it, on 2026-12-25. They are in the code; change them deliberately. Rules for working with relay ids are in [services/relay_core/CLAUDE.md](../services/relay_core/CLAUDE.md) ("Relay ids").
+
+| Topic                     | Choice                                                                                                                                                                                  | Reason                                                                                                                                                         |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The type                  | `RelayId`, a `NewType` over `str`, in `relay_core/relay_id.py`                                                                                                                          | mypy refuses a broker name, a label or another id where a relay id is expected. It is a core type: relays defined in env have one with the console off         |
+| A relay's three fields    | `BrokerRelay.id`, `.broker` (the existing `RelayName`: `ibkr`, `kraken`) and `.name` (a label)                                                                                          | They were one string. Keys need the id, the payload and the adapter need the broker, people need the label                                                     |
+| Env relays                | `env_relay_id(name)` returns the env name; the registry also uses it as broker and as name                                                                                              | Every key of an existing deployment is built from that name. Tests pin the literal keys                                                                        |
+| Who assigns the id        | The registry: `build_relay(relay_id, notifiers)`. The adapter returns a relay with that id and its own broker                                                                           | An adapter needs the id while it builds its callbacks: the IBKR bridge cursor is read and written under it                                                     |
+| Env getters               | `get_poll_interval`, `is_listener_enabled` and the others keep taking a `RelayName`                                                                                                     | They build an env prefix (`IBKR_`), which exists per env relay, not per id                                                                                     |
+| Payload                   | `relay` is `relay.broker`, as before                                                                                                                                                    | The public webhook contract does not change                                                                                                                    |
+| Delivery rows             | The `relay` column now receives the relay id, not the payload's `relay`. `notify()` refuses to record a delivery when it is not given the id                                            | The retry worker checks a notifier's scope against that column. The values are the same strings today; the key and the table rebuild are still part 3          |
+| Notifier scope            | A list of relay ids. The API refuses an id that is not a running relay, except one the stored notifier is already scoped to                                                             | Before, the closed set of broker names was the check. A relay taken out of `RELAYS` for a while must not block saving the notifiers scoped to it               |
+| Stored scopes             | Not checked against the running relays when read                                                                                                                                        | Before, a stored name outside the broker list made the row unreadable, which stops the relay at start                                                          |
+| `GET /relays`             | Returns `id`, `broker` and `name` for each relay                                                                                                                                        | As planned: the scope contract changes once                                                                                                                    |
+| Label in the UI           | A relay's name, or its broker's label ("IBKR") when the name equals the id. An id that no longer runs shows its broker's label when it is a broker name, the id otherwise               | An env relay has no label of its own. The list looks as it did                                                                                                 |
+| Relay API paths           | `/relays/{relay_id}/poll/{n}` and `/relays/{relay_id}/fake-fill`                                                                                                                        | The path named a relay by the string that is now its id. `make poll RELAY=ibkr` is unchanged                                                                   |
+| Logs and alert text       | Name a relay by its id                                                                                                                                                                  | Same text as before for env relays. Alert wording for users comes before registration                                                                          |
+| Left for phase 5          | Generated ids and their format check (no `_`, `%` or `:`), poller ids                                                                                                                   | No relay has a generated id yet                                                                                                                                |
+
 ## Architecture
 
 ```
@@ -552,7 +573,7 @@ Agreed on 2026-12-24, after the multi-tenancy decision. The phases below keep th
 
 ### Tenancy foundation
 
-**Part 1 of 3 implemented** (users and sessions, on 2026-12-25; not merged, not deployed). It is built in the three parts named at the end of this section; parts 2 (the relay id) and 3 (ownership and the store) are not started. Together they make everything stored by the console belong to a user, while the admin is the only user.
+**Parts 1 and 2 of 3 implemented.** Part 1 (users and sessions) was merged in #76 on 2026-12-25; part 2 (the relay id) was built on 2026-12-25 and is not merged. Neither is deployed. It is built in the three parts named at the end of this section; part 3 (ownership and the store) is not started. Together they make everything stored by the console belong to a user, while the admin is the only user.
 
 What it contains:
 
@@ -610,6 +631,25 @@ What was not checked:
 - **Not deployed.** The upgrade of a real droplet's store was not run on a droplet.
 - **The sign-in page in a browser.** It is covered by the UI's flow tests only; a password manager filling the new user name field was not tried.
 - **Two relay processes starting at the same time** on one store. The admin is saved in one `BEGIN IMMEDIATE` transaction for that case; no test runs two processes.
+
+**Part 2, the relay id: implemented.** Code: `services/relay_core/relay_id.py`, the `id` and `broker` fields of `BrokerRelay`, the key functions of both engines, `dedup/`, `inflight.py`, `health.py` and `notifier/`, the registry and both adapters, the notifier scope (`notifier/records.py`, `console/models.py`, `console/notifiers/routes.py`), `console/relays.py`, and the UI (`services/console_ui/src/notifiers/`). Decisions are in "Chosen during the tenancy foundation, part 2".
+
+It covers the fifth item of the list above. Of the sixth, it does the half that needs no table rebuild: the delivery row receives the relay id. Every relay still comes from env, so every id equals its env name and no stored key changes.
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass (1551 Python tests, 115 UI tests). The 1522 tests from before pass with no change in what they assert, except three whose contract changed (`GET /relays`, an unknown name in a stored scope, the field error text for an unknown relay).
+- The E2E suite passes (16 passed; the 2 listener tests are skipped as usual). One test was added: a scope naming an unknown relay is refused.
+- **The literal keys of an env relay are pinned by tests** (`test_relay_id.py`): `ibkr:<execId>`, `ibkr:bt:poll:<key>`, `ibkr:last_poll_ts`, `ibkr:1:last_poll_ts`, `ibkr:bridge_last_seq`, `ibkr:bridge_id`, `outage:ibkr:poller`.
+- **Two relays on one broker**, with ids that differ from the broker, go through both engines in tests: each marks under its own id, each sends the same fill once, and both payloads say `ibkr`. The same is checked for in-flight orders, the IBKR bridge cursor, delivery rows, the retry worker's scope check, the live reload and the poll route.
+- Eight guarantees were removed one at a time (a key or a scope built from the broker, a payload carrying the id, unknown relays accepted, an env id that is not the env name). A test failed for each.
+- The generated TypeScript for the public webhook contract is unchanged; only the console API's types changed.
+- **By hand in a browser, on the local stack** (2026-12-25): the project owner went through the notifiers UI and reported that it passed.
+
+What was not checked:
+
+- **No fill from a real broker, and not deployed.** That an existing deployment sends nothing again rests on the pinned keys, not on a run against its databases.
+- **A relay whose id differs from its broker in a running relay.** None can be created before phase 5; the tests build them directly.
 
 ### Before registration opens
 

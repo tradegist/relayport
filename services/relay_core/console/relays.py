@@ -1,6 +1,6 @@
 """Console API — the relays this instance runs.
 
-    GET /relays — configured relay names (for the notifier scope selector)
+    GET /relays — id, broker and name of each relay (for the notifier scope selector)
 """
 
 from aiohttp import web
@@ -15,7 +15,10 @@ async def handle_list_relays(request: web.Request) -> web.StreamResponse:
     """GET /relays — the relays this instance runs (for the scope selector)."""
     state = request.app[CONSOLE_STATE_KEY]
     return json_response(RelayListResponse(
-        relays=[RelaySummary(name=relay.name) for relay in state.relays.values()],
+        relays=[
+            RelaySummary(id=relay.id, broker=relay.broker, name=relay.name)
+            for relay in state.relays.values()
+        ],
     ))
 
 

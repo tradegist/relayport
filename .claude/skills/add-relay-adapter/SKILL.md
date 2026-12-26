@@ -14,14 +14,16 @@ Use the existing `ibkr` and `kraken` relays as reference implementations. IBKR d
 
 ## 2. Create the relay adapter package (`services/relays/<name>/`)
 
-- `__init__.py` — must export `build_relay(notifiers: list[BaseNotifier]) -> BrokerRelay`. This is the only contract the registry requires.
+- `__init__.py` — must export `build_relay(relay_id: RelayId, notifiers: list[BaseNotifier]) -> BrokerRelay`. This is the only contract the registry requires.
 - Add broker-specific TypedDicts for raw API shapes (e.g. `<name>_types.py`).
 - Add a REST client if the broker has a REST API (e.g. `rest_client.py`).
 - Add a WS parser if the broker has a WebSocket API (e.g. `ws_parser.py`).
 
 ## 3. Implement `build_relay()` — must return a `BrokerRelay` with:
 
-- `name`: the relay name (must match `RelayName`).
+- `id`: the `relay_id` argument, unchanged. Every key of the relay is built from it, so anything the adapter persists or keeps in memory (a resume cursor, a cache) must be keyed on it too, never on the broker name.
+- `broker`: the adapter's own name (must match `RelayName`). It is the `relay` field of the webhook payloads.
+- `name`: pass `relay_id` (a relay defined in env has no label of its own).
 - `notifiers`: pass through from the argument.
 - `poller_configs`: list of `PollerConfig` (can be empty if listener-only). Each needs:
   - `fetch: Callable[[], str]` — returns raw data (JSON string, XML, etc.); raises `relay_core.FetchError` on failure. The message reaches logs and the operator's outage alert verbatim, so name the failing step and the broker's error (`"Flex SendRequest failed: [1012] Token has expired"`) and never include credentials — redact any URL that carries them. Wrap only expected failures (HTTP, API errors, bad response shape); let programming errors propagate with their traceback. Raise the subclass `relay_core.FetchConfigError` when the broker rejects the configuration itself (expired/invalid credentials, invalid query, IP restriction) — retrying cannot succeed, so the poller alerts the operator on the first one. Classify from the broker's documented error codes, not message text (see `_NEEDS_ACTION_CODES` in `relays/ibkr/flex_fetch.py`).

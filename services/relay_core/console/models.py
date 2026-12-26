@@ -26,6 +26,7 @@ from relay_core.notifier.webhook_settings import (
     WebhookSettings,
     check_header_value,
 )
+from relay_core.relay_id import RelayId
 from shared import RelayName
 
 from .auth.settings import MAX_PASSWORD_LENGTH
@@ -42,8 +43,12 @@ _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 MAX_SIGN_IN_NAME_LENGTH = 254
 
 
-def _validate_relays(relays: list[RelayName] | None) -> list[RelayName] | None:
-    """``None`` means every relay; a list must name at least one, once each."""
+def _validate_relays(relays: list[RelayId] | None) -> list[RelayId] | None:
+    """``None`` means every relay; a list must name at least one, once each.
+
+    The entries are relay ids. Whether each one is a relay of this instance
+    is checked by the handlers, which know the running relays.
+    """
     if relays is None:
         return None
     if not relays:
@@ -130,7 +135,7 @@ class WebhookNotifierCreate(BaseModel):
     name: _Name
     enabled: bool
     # None = every relay, including relays added later.
-    relays: list[RelayName] | None
+    relays: list[RelayId] | None
     settings: WebhookSettings
     secrets: WebhookSecrets
 
@@ -150,7 +155,7 @@ class WebhookNotifierPatch(BaseModel):
     # _no_null_for_required), so their exported types must not offer it.
     name: _Name | None = Field(default=None, json_schema_extra=_non_null_json_schema)
     enabled: bool | None = Field(default=None, json_schema_extra=_non_null_json_schema)
-    relays: list[RelayName] | None = None
+    relays: list[RelayId] | None = None
     settings: WebhookSettings | None = Field(
         default=None, json_schema_extra=_non_null_json_schema,
     )
@@ -175,7 +180,7 @@ class WebhookNotifierView(BaseModel):
     type: Literal["webhook"]
     name: str
     enabled: bool
-    relays: list[RelayName] | None
+    relays: list[RelayId] | None
     settings: WebhookSettings
     secrets: WebhookSecretsView
     createdAt: str
@@ -272,7 +277,14 @@ class SessionResponse(BaseModel):
 class RelaySummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    name: RelayName
+    # What a notifier's ``relays`` lists. A relay defined in env has its env
+    # name as id (``ibkr``).
+    id: RelayId
+    # The broker it connects to, and the ``relay`` field of its payloads.
+    # Several relays may share one.
+    broker: RelayName
+    # Its label. A relay defined in env has none of its own: it is its id.
+    name: str
 
 
 class RelayListResponse(BaseModel):

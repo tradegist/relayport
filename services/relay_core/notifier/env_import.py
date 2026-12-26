@@ -17,6 +17,7 @@ from relay_core.console_db.notifiers import (
 )
 from relay_core.env import get_env
 from relay_core.notifier import REGISTRY, configured_notifier_names
+from relay_core.relay_id import env_relay_id
 from shared import RelayName
 
 from .records import (
@@ -72,9 +73,9 @@ def _env_webhook_configs(prefix: str) -> list[WebhookConfig]:
 
 
 def _record_from_env_config(
-    config: WebhookConfig, relays: list[RelayName] | None, *, now: str,
+    config: WebhookConfig, relay_names: list[RelayName] | None, *, now: str,
 ) -> NotifierRecord:
-    scope = "all relays" if relays is None else ", ".join(relays)
+    scope = "all relays" if relay_names is None else ", ".join(relay_names)
     try:
         # An env config may omit the target while DEBUG_WEBHOOK_PATH is set.
         # The store needs a destination, so record where it actually sends.
@@ -97,9 +98,10 @@ def _record_from_env_config(
         ) from None
     return WebhookRecord(
         id=new_notifier_id(),
-        name="Webhook" if relays is None else f"Webhook ({scope})",
+        name="Webhook" if relay_names is None else f"Webhook ({scope})",
         enabled=True,
-        relays=relays,
+        # A relay defined in env has its env name as id.
+        relays=None if relay_names is None else [env_relay_id(n) for n in relay_names],
         settings=settings,
         secrets=without_orphan_header_value(settings, secrets),
         created_at=now,

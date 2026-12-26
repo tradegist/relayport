@@ -40,6 +40,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, get_args
 
+from relay_core.relay_id import RelayId
+
 from .settings import get_deliveries_db_path
 
 DeliveryState = Literal["delivered", "retrying", "failed", "skipped"]
@@ -74,7 +76,8 @@ class DueRetry:
 
     key: DeliveryKey
     notifier_name: str
-    relay: str
+    # The relay that sent it (the ``relay`` column).
+    relay_id: RelayId
     # Retries the delivery retry worker already made (the first send is not one).
     retry_count: int
     payload_json: str
@@ -195,7 +198,7 @@ def record_skipped(
     key: DeliveryKey,
     *,
     notifier_name: str,
-    relay: str,
+    relay_id: RelayId,
     now: int,
 ) -> None:
     """Record that a paused notifier was not sent this delivery.
@@ -208,7 +211,7 @@ def record_skipped(
         " relay, state, attempts, retry_count, is_resent_by_engine, has_debug_override,"
         " created_at, updated_at)"
         " VALUES (?, ?, ?, ?, 'skipped', 0, 0, 0, 0, ?, ?)",
-        (key.delivery_id, key.notifier_id, notifier_name, relay, now, now),
+        (key.delivery_id, key.notifier_id, notifier_name, relay_id, now, now),
     )
     conn.commit()
 
@@ -218,7 +221,7 @@ def record_send_outcome(
     key: DeliveryKey,
     *,
     notifier_name: str,
-    relay: str,
+    relay_id: RelayId,
     state: SentDeliveryState,
     attempts: int,
     error: str | None,
@@ -265,7 +268,7 @@ def record_send_outcome(
         "  updated_at = excluded.updated_at,"
         "  next_attempt_at = excluded.next_attempt_at",
         (
-            key.delivery_id, key.notifier_id, notifier_name, relay, state,
+            key.delivery_id, key.notifier_id, notifier_name, relay_id, state,
             attempts, int(is_resent_by_engine), int(has_debug_override), error,
             payload_json, now, now, next_attempt_at,
         ),
@@ -290,7 +293,7 @@ def list_due_retries(conn: sqlite3.Connection, now: int) -> list[DueRetry]:
         DueRetry(
             key=DeliveryKey(delivery_id=delivery_id, notifier_id=notifier_id),
             notifier_name=notifier_name,
-            relay=relay,
+            relay_id=RelayId(relay),
             retry_count=retry_count,
             payload_json=payload,
             has_debug_override=bool(has_debug_override),

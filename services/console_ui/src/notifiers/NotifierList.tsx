@@ -15,7 +15,7 @@ import { useElementSize } from "@mantine/hooks";
 import { IconDots, IconPencil, IconTrash } from "@tabler/icons-react";
 import { Link, useNavigate } from "react-router";
 
-import type { Notifier, NotifierListResponse } from "../api/types";
+import type { Notifier, NotifierListResponse, RelaySummary } from "../api/types";
 import { useNow } from "../components/status/Freshness";
 import { DeliveryStatusCell } from "./DeliveryStatusCell";
 import { findDeliveryStatus } from "./deliveryStatus";
@@ -26,6 +26,8 @@ const COMPACT_BELOW_PX = 760;
 
 interface NotifierListProps {
   notifiers: readonly Notifier[];
+  /** The relays the instance runs: a notifier's scope lists their ids. */
+  relays: readonly RelaySummary[];
   /** Per-notifier delivery records; null when they could not be read. */
   deliverySummaries: NotifierListResponse["deliverySummaries"];
   /** The notifier whose on/off change is in flight, if any. */
@@ -157,7 +159,7 @@ function NotifierTable({ notifiers, now, ...rowProps }: ListLayoutProps) {
                 {destinationHost(notifier.settings.url)}
               </Text>
             </Table.Td>
-            <Table.Td>{scopeLabel(notifier.relays)}</Table.Td>
+            <Table.Td>{scopeLabel(notifier.relays, rowProps.relays)}</Table.Td>
             <Table.Td>
               <RowDeliveryStatus notifier={notifier} now={now} {...rowProps} />
             </Table.Td>
@@ -198,7 +200,7 @@ function NotifierCards({ notifiers, now, ...rowProps }: ListLayoutProps) {
             <Group justify="space-between">
               <Group gap="xs">
                 <Badge variant="default">{typeLabel(notifier.type)}</Badge>
-                <Text size="sm">{scopeLabel(notifier.relays)}</Text>
+                <Text size="sm">{scopeLabel(notifier.relays, rowProps.relays)}</Text>
               </Group>
               <EnabledSwitch notifier={notifier} {...rowProps} />
             </Group>

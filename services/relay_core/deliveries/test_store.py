@@ -20,6 +20,9 @@ from relay_core.deliveries.store import (
     record_send_outcome,
     record_skipped,
 )
+from relay_core.relay_id import RelayId
+
+_IBKR = RelayId("ibkr")
 
 _NOW = 1_800_000_000
 _KEY = DeliveryKey(delivery_id="d1", notifier_id="n1")
@@ -59,7 +62,7 @@ class _StoreTestCase(unittest.TestCase):
     ) -> None:
         retrying = state == "retrying"
         record_send_outcome(
-            self.conn, key, notifier_name="Prod hook", relay="ibkr",
+            self.conn, key, notifier_name="Prod hook", relay_id=_IBKR,
             state=cast(SentDeliveryState, state),
             attempts=attempts, error=error, now=now,
             payload_json='{"p":1}' if retrying else None,
@@ -93,7 +96,7 @@ class TestInitDb(_StoreTestCase):
 
         with connect(path) as conn:
             record_send_outcome(
-                conn, DeliveryKey("d1", "n1"), notifier_name="n", relay="ibkr",
+                conn, DeliveryKey("d1", "n1"), notifier_name="n", relay_id=_IBKR,
                 state="failed", attempts=1, error="HTTP 503", now=_NOW, is_resent_by_engine=True,
             )
             counts = count_deliveries_by_notifier(conn, _NOW)["n1"]
@@ -145,14 +148,14 @@ class TestRecordSendOutcome(_StoreTestCase):
     def test_retrying_without_payload_is_refused(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "retrying delivery needs"):
             record_send_outcome(
-                self.conn, _KEY, notifier_name="n", relay="ibkr",
+                self.conn, _KEY, notifier_name="n", relay_id=_IBKR,
                 state="retrying", attempts=1, error="HTTP 503", now=_NOW,
             )
 
     def test_payload_on_a_final_state_is_refused(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "no other state"):
             record_send_outcome(
-                self.conn, _KEY, notifier_name="n", relay="ibkr",
+                self.conn, _KEY, notifier_name="n", relay_id=_IBKR,
                 state="delivered", attempts=1, error=None, now=_NOW,
                 payload_json="{}", next_attempt_at=_NOW,
             )
@@ -181,7 +184,7 @@ class TestRecordSendOutcome(_StoreTestCase):
 
 class TestRecordSkipped(_StoreTestCase):
     def test_skipped_row_has_no_attempt(self) -> None:
-        record_skipped(self.conn, _KEY, notifier_name="Sheet", relay="ibkr", now=_NOW)
+        record_skipped(self.conn, _KEY, notifier_name="Sheet", relay_id=_IBKR, now=_NOW)
         row = self._row()
         self.assertEqual(row["state"], "skipped")
         self.assertEqual(row["attempts"], 0)
@@ -189,7 +192,7 @@ class TestRecordSkipped(_StoreTestCase):
 
     def test_does_not_overwrite_an_existing_outcome(self) -> None:
         self._record(state="delivered")
-        record_skipped(self.conn, _KEY, notifier_name="Sheet", relay="ibkr", now=_NOW + 5)
+        record_skipped(self.conn, _KEY, notifier_name="Sheet", relay_id=_IBKR, now=_NOW + 5)
         self.assertEqual(self._row()["state"], "delivered")
 
 
@@ -208,7 +211,7 @@ class TestRetries(_StoreTestCase):
         self.assertEqual([d.key.delivery_id for d in due], ["early", "late"])
         self.assertEqual(due[0].payload_json, '{"p":1}')
         self.assertEqual(due[0].retry_count, 0)
-        self.assertEqual(due[0].relay, "ibkr")
+        self.assertEqual(due[0].relay_id, _IBKR)
         self.assertEqual(due[0].notifier_name, "Prod hook")
         self.assertFalse(due[0].has_debug_override)
 
@@ -333,10 +336,10 @@ class TestCountByNotifier(_StoreTestCase):
     def test_skipped_rows_do_not_count_as_the_last_delivery(self) -> None:
         self._record(DeliveryKey("d1", "n1"), state="delivered", now=_NOW - 100)
         record_skipped(
-            self.conn, DeliveryKey("d2", "n1"), notifier_name="n", relay="ibkr", now=_NOW - 1,
+            self.conn, DeliveryKey("d2", "n1"), notifier_name="n", relay_id=_IBKR, now=_NOW - 1,
         )
         record_skipped(
-            self.conn, DeliveryKey("d2", "n2"), notifier_name="n", relay="ibkr", now=_NOW - 1,
+            self.conn, DeliveryKey("d2", "n2"), notifier_name="n", relay_id=_IBKR, now=_NOW - 1,
         )
         counts = count_deliveries_by_notifier(self.conn, _NOW)
         self.assertEqual((counts["n1"].last_state, counts["n1"].last_at), ("delivered", _NOW - 100))

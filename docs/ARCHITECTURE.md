@@ -20,7 +20,7 @@ The `relays` container uses a registry to support multiple broker adapters:
 
 1. `RELAYS` env var lists active relays (e.g. `RELAYS=ibkr`, `RELAYS=ibkr,kraken`).
 2. `registry.py` validates each name against `RelayName` (a `Literal` type in `shared/models.py`).
-3. For each relay, the registry dynamically imports `relays.<name>` and calls `build_relay()`.
+3. For each relay, the registry dynamically imports `relays.<name>` and calls `build_relay(relay_id, notifiers)`. A relay defined in env has its env name as id.
 4. The adapter returns a `BrokerRelay` dataclass with `PollerConfig`s, `ListenerConfig`, and notifiers.
 5. `main.py` starts a poll loop per `PollerConfig` and a WS listener per relay (if configured).
 
@@ -121,9 +121,10 @@ terraform/                 # Infrastructure as code (DigitalOcean)
 ## `services/relay_core/` package details
 
 - **`main.py`** — reads `RELAYS`, loads adapters via the registry, initialises the relay context (`init_relays()`), starts the HTTP API, then spawns a poll loop per `PollerConfig` and a WS listener per relay (if configured). When `RELAYS` is empty, the API server starts alone (for health checks).
-- **`context.py`** — relay context singleton. `init_relays(relays)` is called once at startup. `get_relay(name)` / `get_relays()` are available anywhere to access relay config (notifiers, retry config, poller/listener configs) without parameter threading.
-- **`poller_engine.poll_once(relay_name, poller_index)`** — resolves `PollerConfig`, notifiers, and retry config from the relay context. Handles three-layer dedup (exec_id + order-level within `2 × interval` + in-flight deferral), aggregation, notify, and mark.
-- **`listener_engine.start_listener(relay_name)`** — generic WS listener with per-orderId debounce buffer and auto-reconnect with exponential backoff. The buffer enforces the delivery policy:
+- **`relay_id.py`** — the `RelayId` type. A relay has an `id` (what every stored and in-memory key is built from), a `broker` (the adapter it runs, and the `relay` field of its webhook payloads) and a `name` (a label). A relay defined in env has its env name as id, so existing keys stay valid; several relays can share a broker without sharing a key.
+- **`context.py`** — relay context singleton. `init_relays(relays)` is called once at startup. `get_relay(relay_id)` / `get_relays()` are available anywhere to access relay config (notifiers, retry config, poller/listener configs) without parameter threading.
+- **`poller_engine.poll_once(relay_id, poller_index)`** — resolves `PollerConfig`, notifiers, and retry config from the relay context. Handles three-layer dedup (exec_id + order-level within `2 × interval` + in-flight deferral), aggregation, notify, and mark.
+- **`listener_engine.start_listener(relay_id)`** — generic WS listener with per-orderId debounce buffer and auto-reconnect with exponential backoff. The buffer enforces the delivery policy:
   - fills older than `max_fill_age_s` are dropped and alerted;
   - transient send failures are retried on `retry_delays_s`;
   - a 4xx or an exhausted retry budget drops the fills and alerts.
@@ -132,12 +133,12 @@ terraform/                 # Infrastructure as code (DigitalOcean)
 - **`health.py`** — `OutageTracker`, one per poller and per listener. A failure streak longer than `OUTAGE_ALERT_MINUTES` emails the operator (reminders per `ALERT_COOLDOWN_MINUTES`, recovery email when it clears). Pollers report each cycle — `FetchError` is a failure, `FetchConfigError` (broker rejected the configuration: expired token, invalid query) alerts on the first failure and pauses that poller for 2 h, a notify failure is not counted. Listeners report every minute from a watchdog — WS state plus the adapter's optional `ListenerConfig.health_check` (IBKR probes ibkr_bridge's `GET /health`, because a logged-out IB Gateway leaves the relay's WS open).
 - **`dedup/__init__.py`** — owns the SQLite schema. Four columns on `processed_fills`: `exec_id` (PK), `order_id`, `processed_at`, `fill_ts` (listener-written execution time, read by the poller's timestamp cross-check). Idempotent `ALTER TABLE` migrations on `init_db`.
 - **`relay_models.py`** — re-export shim for notifier payload contracts + relay-specific API types (`RunPollResponse`, `HealthResponse`). Listed in `schema_gen.py:SCHEMA_MODELS` under `"relay_core.relay_models"`.
-- **`routes/__init__.py`** — `GET /health` (unauthenticated) and `POST /relays/{relay_name}/poll/{poll_idx}` (authenticated, 1-based index). While `DEBUG_WEBHOOK_PATH` is set it also registers the development-only `POST /relays/{relay_name}/fake-fill` (`routes/fake_fill.py`), which sends a made-up fill through the listener's dispatch path; `FAKE_FILL_RELAYS` loads a relay without its adapter for it.
+- **`routes/__init__.py`** — `GET /health` (unauthenticated) and `POST /relays/{relay_id}/poll/{poll_idx}` (authenticated, 1-based index). While `DEBUG_WEBHOOK_PATH` is set it also registers the development-only `POST /relays/{relay_id}/fake-fill` (`routes/fake_fill.py`), which sends a made-up fill through the listener's dispatch path; `FAKE_FILL_RELAYS` loads a relay without its adapter for it.
 - **`env.py`** — `get_env(var, prefix, suffix, default)` and `get_env_int(...)`. Resolution order: `{prefix}{var}{suffix}` → `{var}{suffix}` → `default`.
 
 ## `services/relays/` adapter details
 
-Each adapter is a small package that wires broker-specific logic into the generic engines. The only required contract is `build_relay(notifiers) -> BrokerRelay`. See per-adapter `CLAUDE.md` files for specifics (IBKR uses Flex XML + bridge WS; Kraken uses REST + native WS v2). Cross-cutting conventions (fee normalisation, timestamp normalisation, option contracts) live in [services/relays/CLAUDE.md](../services/relays/CLAUDE.md).
+Each adapter is a small package that wires broker-specific logic into the generic engines. The only required contract is `build_relay(relay_id, notifiers) -> BrokerRelay`. See per-adapter `CLAUDE.md` files for specifics (IBKR uses Flex XML + bridge WS; Kraken uses REST + native WS v2). Cross-cutting conventions (fee normalisation, timestamp normalisation, option contracts) live in [services/relays/CLAUDE.md](../services/relays/CLAUDE.md).
 
 ## Notifier package
 

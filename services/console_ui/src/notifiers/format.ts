@@ -1,29 +1,47 @@
-import type { Notifier, RelayName } from "../api/types";
+import type { Notifier, RelayId, RelayName, RelaySummary } from "../api/types";
 
-// A Record over the generated union: adding a relay to the backend's
+// A Record over the generated union: adding a broker to the backend's
 // RelayName fails the typecheck here until it is given a label.
-const RELAY_LABELS: Record<RelayName, string> = {
+const BROKER_LABELS: Record<RelayName, string> = {
   ibkr: "IBKR",
   kraken: "Kraken",
 };
 
-export function relayLabel(name: RelayName): string {
-  return RELAY_LABELS[name];
+function isBroker(value: string): value is RelayName {
+  return Object.hasOwn(BROKER_LABELS, value);
 }
 
-export function relayListLabel(names: readonly RelayName[]): string {
-  return names.map(relayLabel).join(", ");
+/**
+ * What to call a relay: its name, unless it has none of its own. A relay
+ * defined in env is named after its id, and is shown as its broker ("IBKR").
+ */
+export function relayLabel(relay: RelaySummary): string {
+  return relay.name === relay.id ? BROKER_LABELS[relay.broker] : relay.name;
 }
 
-/** The relays as they read inside a sentence: "IBKR", "IBKR and Kraken", "A, B and C". */
-export function relayListInSentence(names: readonly RelayName[]): string {
-  const labels = names.map(relayLabel);
+/**
+ * What to call the relay with this id, among the relays the instance runs.
+ *
+ * A notifier can still be scoped to a relay that no longer runs (one taken
+ * out of RELAYS). Such an id is shown as its broker when it is a broker's
+ * name, which is the id of a relay defined in env, and as the id otherwise.
+ */
+export function relayLabelOfId(id: RelayId, relays: readonly RelaySummary[]): string {
+  const relay = relays.find((candidate) => candidate.id === id);
+  if (relay !== undefined) return relayLabel(relay);
+  return isBroker(id) ? BROKER_LABELS[id] : id;
+}
+
+/** Labels as they read inside a sentence: "IBKR", "IBKR and Kraken", "A, B and C". */
+export function listInSentence(labels: readonly string[]): string {
   if (labels.length <= 1) return labels.join("");
   return `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1]}`;
 }
 
-export function scopeLabel(relays: Notifier["relays"]): string {
-  return relays === null ? "All relays" : relayListLabel(relays);
+/** The relays a notifier applies to, for the list: "All relays" or their labels. */
+export function scopeLabel(scope: Notifier["relays"], relays: readonly RelaySummary[]): string {
+  if (scope === null) return "All relays";
+  return scope.map((id) => relayLabelOfId(id, relays)).join(", ");
 }
 
 /** Shown in place of a host that cannot be read out of a stored URL. */

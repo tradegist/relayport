@@ -6,6 +6,7 @@ import pytest
 
 from relay_core import BrokerRelay
 from relay_core.context import _reset, init_relays
+from relay_core.relay_id import RelayId
 
 
 @pytest.fixture(autouse=True)
@@ -19,6 +20,6 @@ def _init_relay_context() -> Generator[None]:
     should call ``_reset()`` + ``init_relays(...)`` within the test body.
     """
     _reset()
-    init_relays([BrokerRelay(name="ibkr", notifiers=[])])
+    init_relays([BrokerRelay(id=RelayId("ibkr"), broker="ibkr", name="ibkr", notifiers=[])])
     yield
     _reset()

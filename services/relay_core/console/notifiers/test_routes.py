@@ -15,13 +15,16 @@ from unittest.mock import MagicMock, patch
 import httpx
 from aiohttp import ClientResponse
 
+from relay_core import BrokerRelay
 from relay_core.console.test_support import (
     NOTIFIERS_PATH,
     SIGNING_SECRET,
     WEBHOOK_URL,
     ConsoleTestCase,
     create_body,
+    make_relay,
 )
+from relay_core.console_db.connection import connect
 from relay_core.deliveries.recorder import PausedNotifier
 from relay_core.deliveries.store import (
     DeliveryKey,
@@ -32,6 +35,9 @@ from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier import notify
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.webhook import WebhookNotifier
+from relay_core.relay_id import RelayId
+
+_IBKR = RelayId("ibkr")
 
 
 class TestNotifierCrud(ConsoleTestCase):
@@ -346,7 +352,7 @@ class TestLiveReload(ConsoleTestCase):
 
     def _notify(self, relay: str = "ibkr") -> None:
         """Dispatch the way the engines do — through the relay's live list."""
-        notify(self.relays[relay].notifiers, _payload(), relay_name=relay)
+        notify(self.relays[relay].notifiers, _payload(), relay_id=self.relays[relay].id)
 
     @patch("relay_core.notifier.log_payload")
     @patch("relay_core.notifier.webhook.httpx.post")
@@ -485,6 +491,136 @@ class TestLiveReload(ConsoleTestCase):
         self.assertEqual(live, sorted(names))
 
 
+class TestScopeByRelayId(ConsoleTestCase):
+    """A notifier's scope lists relay ids. Two relays on one broker share nothing."""
+
+    _SECOND = "3f9c2a7d"
+
+    def make_relays(self) -> dict[str, BrokerRelay]:
+        return {
+            "ibkr": make_relay("ibkr"),
+            self._SECOND: make_relay(self._SECOND, broker="ibkr", name="Second account"),
+        }
+
+    async def test_notifier_scoped_to_one_relay_does_not_reach_the_other_on_its_broker(
+        self,
+    ) -> None:
+        auth = await self._login()
+        created = await self._create(auth, relays=[self._SECOND])
+        self.assertEqual(created["relays"], [self._SECOND])
+        self.assertEqual(len(self.relays[self._SECOND].notifiers), 1)
+        self.assertEqual(self.relays["ibkr"].notifiers, [])
+
+        await self.client.patch(
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"relays": ["ibkr"]}, headers=auth,
+        )
+        self.assertEqual(self.relays[self._SECOND].notifiers, [])
+        self.assertEqual(len(self.relays["ibkr"].notifiers), 1)
+
+    async def test_scope_naming_no_relay_of_this_instance_is_refused(self) -> None:
+        auth = await self._login()
+        # "kraken" is a broker, but no relay here has that id.
+        for unknown in ("kraken", "Second account", "no-such-relay"):
+            with self.subTest(unknown=unknown):
+                resp = await self.client.post(
+                    NOTIFIERS_PATH, json=create_body(relays=["ibkr", unknown]), headers=auth,
+                )
+                self.assertEqual(resp.status, 400)
+                self.assertEqual(
+                    await resp.json(),
+                    {"error": "Invalid request", "fields": {"relays.1": "Unknown relay"}},
+                )
+        self.assertEqual(self._stored_count(), 0)
+
+    async def test_update_cannot_add_an_unknown_relay(self) -> None:
+        auth = await self._login()
+        created = await self._create(auth, relays=["ibkr"])
+        resp = await self.client.patch(
+            f"{NOTIFIERS_PATH}/{created['id']}", json={"relays": ["no-such-relay"]}, headers=auth,
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertEqual((await resp.json())["fields"], {"relays.0": "Unknown relay"})
+        # Nothing changed, in the console db or on the running relays.
+        resp = await self.client.get(f"{NOTIFIERS_PATH}/{created['id']}", headers=auth)
+        self.assertEqual((await resp.json())["relays"], ["ibkr"])
+        self.assertEqual(len(self.relays["ibkr"].notifiers), 1)
+
+    async def test_relay_that_no_longer_runs_can_stay_in_a_scope(self) -> None:
+        """A relay taken out of RELAYS for a while must not block editing its notifiers."""
+        auth = await self._login()
+        created = await self._create(auth, relays=["ibkr"])
+        with connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE notifiers SET relays = ? WHERE id = ?",
+                (json.dumps(["ibkr", "not-running"]), created["id"]),
+            )
+            conn.commit()
+        path = f"{NOTIFIERS_PATH}/{created['id']}"
+
+        # Saving the form sends the whole scope back, the absent relay included.
+        resp = await self.client.patch(
+            path, json={"name": "Renamed", "relays": ["not-running", self._SECOND]}, headers=auth,
+        )
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertEqual((await resp.json())["relays"], ["not-running", self._SECOND])
+        # It cannot be put back once it has been taken out of the scope.
+        await self.client.patch(path, json={"relays": [self._SECOND]}, headers=auth)
+        resp = await self.client.patch(path, json={"relays": ["not-running"]}, headers=auth)
+        self.assertEqual(resp.status, 400)
+
+    @patch("relay_core.notifier.webhook.httpx.post")
+    async def test_test_delivery_is_sent_as_the_relays_broker(self, mock_post: MagicMock) -> None:
+        """The payload's ``relay`` is the public contract: a broker, never a relay id."""
+        mock_post.return_value = MagicMock(status_code=200)
+        auth = await self._login()
+        resp = await self.client.post(
+            f"{NOTIFIERS_PATH}/test", json=create_body(relays=[self._SECOND]), headers=auth,
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(json.loads(mock_post.call_args.kwargs["content"])["relay"], "ibkr")
+
+    @patch("relay_core.notifier.webhook.httpx.post")
+    async def test_saved_notifier_scoped_to_a_relay_that_no_longer_runs_can_be_tested(
+        self, mock_post: MagicMock,
+    ) -> None:
+        mock_post.return_value = MagicMock(status_code=200)
+        auth = await self._login()
+        created = await self._create(auth, relays=["ibkr"])
+        with connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE notifiers SET relays = ? WHERE id = ?",
+                (json.dumps(["not-running"]), created["id"]),
+            )
+            conn.commit()
+
+        # A body may repeat an absent relay that is already in the stored scope.
+        resp = await self.client.post(
+            f"{NOTIFIERS_PATH}/{created['id']}/test",
+            json={"relays": ["not-running"]}, headers=auth,
+        )
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertTrue((await resp.json())["ok"])
+        # No scoped relay runs, so the payload carries a running relay's broker.
+        self.assertEqual(json.loads(mock_post.call_args.kwargs["content"])["relay"], "ibkr")
+
+    @patch("relay_core.notifier.webhook.httpx.post")
+    async def test_test_delivery_to_an_unknown_relay_is_refused_before_sending(
+        self, mock_post: MagicMock,
+    ) -> None:
+        auth = await self._login()
+        resp = await self.client.post(
+            f"{NOTIFIERS_PATH}/test", json=create_body(relays=["no-such-relay"]), headers=auth,
+        )
+        self.assertEqual(resp.status, 400)
+        created = await self._create(auth, relays=["ibkr"])
+        resp = await self.client.post(
+            f"{NOTIFIERS_PATH}/{created['id']}/test",
+            json={"relays": ["no-such-relay"]}, headers=auth,
+        )
+        self.assertEqual(resp.status, 400)
+        mock_post.assert_not_called()
+
+
 class TestSendTestRoutes(ConsoleTestCase):
     @patch("relay_core.notifier.webhook.httpx.post")
     async def test_unsaved_values_are_tested_without_being_stored(
@@ -586,7 +722,7 @@ class TestDeliverySummaries(ConsoleTestCase):
         with connect_deliveries_db(self.deliveries_db_path) as conn:
             record_send_outcome(
                 conn, DeliveryKey(delivery_id=delivery_id, notifier_id=notifier_id),
-                notifier_name="Prod hook", relay="ibkr", state=state, attempts=1,
+                notifier_name="Prod hook", relay_id=_IBKR, state=state, attempts=1,
                 error=None if state == "delivered" else "HTTP 503", now=now,
                 payload_json="{}" if retrying else None,
                 next_attempt_at=now + 60 if retrying else None,

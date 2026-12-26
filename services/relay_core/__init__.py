@@ -54,6 +54,8 @@ from .poller_engine import (
 from .poller_engine import (
     is_poller_enabled as is_poller_enabled,
 )
+from .relay_id import RelayId as RelayId
+from .relay_id import env_relay_id as env_relay_id
 
 # ── Broker relay ─────────────────────────────────────────────────────
 
@@ -61,11 +63,19 @@ from .poller_engine import (
 class BrokerRelay:
     """A fully configured relay instance for one broker.
 
-    A relay has a name, notifiers, and optionally a poller and/or listener.
-    The registry instantiates one of these per entry in RELAYS.
+    A relay has an id, a broker, notifiers, and optionally a poller and/or
+    listener. The registry instantiates one of these per entry in RELAYS.
     """
 
-    name: RelayName
+    # What every key of this relay is built from (dedup rows, watermarks,
+    # the bridge cursor, in-flight orders, alert cooldowns, notifier scope).
+    # See ``relay_core.relay_id``.
+    id: RelayId
+    # The adapter it runs, and the ``relay`` field of its webhook payloads.
+    broker: RelayName
+    # A label for people. A relay defined in env has none of its own: it is
+    # its id.
+    name: str
     notifiers: list[BaseNotifier]
     # Web console only (both set by the registry, never by an adapter).
     # True makes the engines record every marked delivery in the

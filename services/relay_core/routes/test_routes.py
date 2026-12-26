@@ -11,6 +11,7 @@ from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
 from relay_core import BrokerRelay, FetchError, PollerConfig
+from relay_core.relay_id import RelayId
 from relay_core.routes import _RELAYS_KEY, create_app
 from shared import RelayName
 
@@ -21,8 +22,10 @@ def _make_relay(
     name: str = "ibkr",
     *,
     with_poller: bool = True,
+    broker: RelayName | None = None,
 ) -> BrokerRelay:
-    """Build a minimal BrokerRelay for testing."""
+    """Build a minimal BrokerRelay for testing: *name* is its id and, unless
+    *broker* is given, its broker too (as for a relay defined in env)."""
     configs: list[PollerConfig] = []
     if with_poller:
         configs.append(
@@ -33,7 +36,9 @@ def _make_relay(
             )
         )
     relay = BrokerRelay(
-        name=cast(RelayName, name),
+        id=RelayId(name),
+        broker=broker if broker is not None else cast(RelayName, name),
+        name=name,
         notifiers=[],
         poller_configs=configs,
     )
@@ -106,6 +111,31 @@ class TestHealthHandler(AioHTTPTestCase):
 
 
 # ── Poll handler tests ───────────────────────────────────────────────
+
+
+class TestPollHandlerFindsTheRelayById(AioHTTPTestCase):
+    """The path names a relay id. A broker name is not one, unless it is the id."""
+
+    async def get_application(self) -> web.Application:
+        return create_app([_make_relay("3f9c2a7d", broker="ibkr")])
+
+    @patch.dict(os.environ, {"API_TOKEN": _TEST_TOKEN})
+    @patch("relay_core.routes.poll_once", return_value=[])
+    async def test_poll_runs_for_the_relay_with_that_id(self, mock_poll: MagicMock) -> None:
+        resp = await self.client.post(
+            "/relays/3f9c2a7d/poll/1", headers={"Authorization": f"Bearer {_TEST_TOKEN}"},
+        )
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(mock_poll.call_args.kwargs["relay_id"], "3f9c2a7d")
+
+    @patch.dict(os.environ, {"API_TOKEN": _TEST_TOKEN})
+    @patch("relay_core.routes.poll_once", return_value=[])
+    async def test_the_broker_name_does_not_find_it(self, mock_poll: MagicMock) -> None:
+        resp = await self.client.post(
+            "/relays/ibkr/poll/1", headers={"Authorization": f"Bearer {_TEST_TOKEN}"},
+        )
+        self.assertEqual(resp.status, 404)
+        mock_poll.assert_not_called()
 
 
 class TestPollHandler(AioHTTPTestCase):
@@ -302,8 +332,8 @@ class TestPollLockConflict(AioHTTPTestCase):
     @patch("relay_core.routes.poll_once")
     async def test_concurrent_poll_returns_409(self, _mock_poll: MagicMock) -> None:
         # Lock the poll_lock manually to simulate a poll already in progress.
-        relays: dict[str, BrokerRelay] = self.app[_RELAYS_KEY]
-        relay = relays["ibkr"]
+        relays: dict[RelayId, BrokerRelay] = self.app[_RELAYS_KEY]
+        relay = relays[RelayId("ibkr")]
         await relay.poll_locks[0].acquire()
 
         try:

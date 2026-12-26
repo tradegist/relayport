@@ -106,10 +106,10 @@ All endpoints require `Authorization: Bearer <API_TOKEN>` header (except health)
 ### Trigger a poll
 
 ```
-POST /relays/{relay_name}/poll/{poll_idx}
+POST /relays/{relay_id}/poll/{poll_idx}
 ```
 
-No body required. Immediately polls the broker for new fills and sends them to the configured webhook. `poll_idx` is 1-based (e.g. `/relays/ibkr/poll/1` for the primary poller, `/relays/ibkr/poll/2` for the second account).
+No body required. Immediately polls the broker for new fills and sends them to the configured webhook. `relay_id` is the relay's id: for a relay listed in `RELAYS` that is its name (`ibkr`, `kraken`). `poll_idx` is 1-based (e.g. `/relays/ibkr/poll/1` for the primary poller, `/relays/ibkr/poll/2` for the second account).
 
 ### Health check
 
@@ -950,7 +950,7 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | `DELETE` | `/notifiers/{id}`       | Delete a notifier                                                       |
 | `POST`   | `/notifiers/test`       | Test delivery with the submitted, unsaved values                        |
 | `POST`   | `/notifiers/{id}/test`  | Test delivery with the saved values; an optional body is applied as a patch for the test only |
-| `GET`    | `/relays`               | Relays this instance runs                                               |
+| `GET`    | `/relays`               | Relays this instance runs, each with its `id`, `broker` and `name`      |
 
 **Secrets are write-only.** Responses never contain a secret — only `{"isSet": true, "hint": "ab12"}` (the last four characters, and only for secrets of 16+ characters). On `PATCH`, an omitted secret is kept, a string replaces it, and an explicit `null` clears it (the signing secret is required and cannot be cleared).
 
@@ -983,7 +983,7 @@ curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
   }'
 ```
 
-`relays` is `null` for all relays or a list such as `["ibkr"]`. Webhook `settings` also accept an optional `headerName`, whose value goes in `secrets.headerValue`.
+`relays` is `null` for all relays, or a list of relay ids such as `["ibkr"]`: the `id` values that `GET /relays` returns. For a relay listed in `RELAYS` the id is its name. An id that is not a relay of this instance is refused with a `relays.0` field error. Webhook `settings` also accept an optional `headerName`, whose value goes in `secrets.headerValue`.
 
 ### Deployment
 

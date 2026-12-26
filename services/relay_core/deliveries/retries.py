@@ -53,12 +53,12 @@ def _alert_abandoned_delivery(
     """
     send_alert(
         subject=(
-            f"[relayport] {retry.notifier_name} ({retry.relay}): "
+            f"[relayport] {retry.notifier_name} ({retry.relay_id}): "
             f"delivery failed, no more retries — {reason}"
         ),
         body=(
             f"Notifier:    {retry.notifier_name}\n"
-            f"Relay:       {retry.relay}\n"
+            f"Relay:       {retry.relay_id}\n"
             f"Destination: {notifier.destination}\n"
             f"Delivery id: {retry.key.delivery_id}\n"
             f"Retries:     {retries_made}\n"
@@ -118,14 +118,14 @@ def _retry_delivery(
         )
         return
 
-    if not record.enabled or not applies_to_relay(record, retry.relay):
+    if not record.enabled or not applies_to_relay(record, retry.relay_id):
         # Skipped, not queued: a retry that comes due while its notifier
         # is paused (or out of the relay's scope) is dropped. Turning the
         # notifier back on before then lets the retry go ahead.
         log.warning(
             "Delivery %s: notifier %s is paused or no longer applies to "
             "relay %s — its retry is dropped",
-            delivery_id, record.id, retry.relay,
+            delivery_id, record.id, retry.relay_id,
         )
         record_retry_outcome(
             conn, retry.key, state="skipped", was_sent=False,

@@ -16,6 +16,7 @@ from relay_core.notifier.env_import import load_records_at_startup
 from relay_core.notifier.records import NotifierRecord
 from relay_core.notifier.relay_scope import notifiers_for_relay, paused_notifiers_for_relay
 from relay_core.notifier.webhook import debug_webhook_url
+from relay_core.relay_id import env_relay_id
 from shared import RelayName
 
 from . import BrokerRelay
@@ -108,7 +109,8 @@ def _load_adapter(
     """Import a relay adapter and call its build_relay().
 
     Each adapter lives at ``relays.<name>`` and exports a
-    ``build_relay(notifiers) -> BrokerRelay`` function.
+    ``build_relay(relay_id, notifiers) -> BrokerRelay`` function. A relay
+    defined in env has its env name as id (see ``relay_core.relay_id``).
     """
     module_path = f"relays.{relay_name}"
     try:
@@ -124,7 +126,7 @@ def _load_adapter(
             f"Relay adapter {module_path!r} does not export build_relay()"
         )
 
-    relay: BrokerRelay = build_fn(notifiers)
+    relay: BrokerRelay = build_fn(env_relay_id(relay_name), notifiers)
     return relay
 
 
@@ -157,7 +159,7 @@ def load_relays() -> list[BrokerRelay]:
         if console_records is None:
             notifiers = load_notifiers(prefix=prefix)
         else:
-            notifiers = notifiers_for_relay(console_records, name)
+            notifiers = notifiers_for_relay(console_records, env_relay_id(name))
             log.info(
                 "Relay %s: %d notifier(s) from the console db",
                 name, len(notifiers),
@@ -165,7 +167,9 @@ def load_relays() -> list[BrokerRelay]:
         retries, retry_delay_ms = load_retry_config(prefix=prefix)
         if name in fake_fill_names:
             # No adapter: nothing is fetched from or connected to the broker.
-            relay = BrokerRelay(name=name, notifiers=notifiers)
+            relay = BrokerRelay(
+                id=env_relay_id(name), broker=name, name=name, notifiers=notifiers,
+            )
             log.warning(
                 "Relay %s is loaded for fake fills only (FAKE_FILL_RELAYS) — "
                 "it is not connected to its broker",
@@ -177,7 +181,9 @@ def load_relays() -> list[BrokerRelay]:
             # Store-defined notifiers have a stable id, which is what the
             # deliveries db keys its rows on.
             relay.records_deliveries = True
-            relay.paused_notifiers = paused_notifiers_for_relay(console_records, name)
+            relay.paused_notifiers = paused_notifiers_for_relay(
+                console_records, env_relay_id(name),
+            )
         relay.notify_retries = retries
         relay.notify_retry_delay_ms = retry_delay_ms
         relay.outage_alert_after_s = get_outage_alert_after_s(name)

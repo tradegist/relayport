@@ -17,7 +17,7 @@ import { useEffect, useState } from "react";
 import { errorMessage, isApiError } from "../api/client";
 import type { TestRequest } from "../api/queries/notifiers";
 import { useCreateNotifier, useTestNotifier, useUpdateNotifier } from "../api/queries/notifiers";
-import type { Notifier, RelayName } from "../api/types";
+import type { Notifier, RelayId, RelaySummary } from "../api/types";
 import { SecretField } from "../components/form/SecretField";
 import {
   describeRelaysWithoutNotifier,
@@ -36,7 +36,7 @@ import {
   toPatchPayload,
   validateForm,
 } from "./form";
-import { relayLabel } from "./format";
+import { relayLabelOfId } from "./format";
 
 interface NotifierFormProps {
   /** The notifier being edited; null to add one. */
@@ -44,7 +44,7 @@ interface NotifierFormProps {
   /** Every stored notifier, to tell what a change leaves undelivered. */
   allNotifiers: readonly Notifier[];
   /** Relays the instance runs; null while that is not known. */
-  relays: readonly RelayName[] | null;
+  relays: readonly RelaySummary[] | null;
   debugOverrideActive: boolean;
   onSaved: () => void;
   onCancel: () => void;
@@ -83,14 +83,17 @@ export function NotifierForm({
     onDirtyChange(dirty);
   }, [dirty, onDirtyChange]);
 
-  // Relays to offer: the ones this instance runs, plus any the notifier is
-  // already scoped to (a relay taken out of RELAYS stays visible, so saving
+  // Relays to offer, by id: the ones this instance runs, plus any the notifier
+  // is already scoped to (a relay taken out of RELAYS stays visible, so saving
   // does not silently drop it).
-  const relayOptions = [...new Set([...(relays ?? []), ...(notifier?.relays ?? [])])];
+  const runningRelays = relays ?? [];
+  const relayOptions: RelayId[] = [
+    ...new Set([...runningRelays.map((relay) => relay.id), ...(notifier?.relays ?? [])]),
+  ];
 
   // What saving these values would leave undelivered.
   const others = allNotifiers.filter((item) => item.id !== notifier?.id);
-  const withoutNotifier = relaysLeftWithoutNotifier(relays ?? [], allNotifiers, [
+  const withoutNotifier = relaysLeftWithoutNotifier(runningRelays, allNotifiers, [
     ...others,
     { enabled: values.enabled, relays: relaysOf(values) },
   ]);
@@ -202,8 +205,12 @@ export function NotifierForm({
               </Text>
             ) : (
               <Group mt="xs">
-                {relayOptions.map((relay) => (
-                  <Checkbox key={relay} value={relay} label={relayLabel(relay)} />
+                {relayOptions.map((relayId) => (
+                  <Checkbox
+                    key={relayId}
+                    value={relayId}
+                    label={relayLabelOfId(relayId, runningRelays)}
+                  />
                 ))}
               </Group>
             )}

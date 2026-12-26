@@ -28,11 +28,10 @@ def create_sessions_table(conn: sqlite3.Connection) -> None:
     Called on every connection open (``connection.init_db``), so it must
     stay cheap: in the steady state it only reads.
     """
-    # Before users existed, sessions were keyed on a fingerprint of the one
-    # shared password. Those rows belong to no user, so the table is dropped
-    # and everyone signs in again once. Gated on a read-only PRAGMA so that
-    # the steady state writes nothing; the suppress covers two connections
-    # that both find the old table on the first start after the upgrade.
+    # A sessions table with a ``password_fp`` column has rows that belong to
+    # no user: it is dropped, which ends those sessions. Gated on a read-only
+    # PRAGMA so that the steady state writes nothing; the suppress covers two
+    # connections that both find such a table.
     session_columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
     if "password_fp" in session_columns:
         with contextlib.suppress(sqlite3.OperationalError):

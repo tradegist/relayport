@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { installFakeApi, makeNotifier } from "../test/fakeApi";
+import { envRelay, installFakeApi, makeNotifier } from "../test/fakeApi";
 import { renderConsole } from "../test/render";
 
 const prod = makeNotifier();
@@ -109,10 +109,34 @@ describe("notifier list", () => {
     expect(await screen.findByText("Debug mode is on")).toBeInTheDocument();
   });
 
+  it("lists a relay by its own name and scopes a new notifier to its id", async () => {
+    // Two relays on the same broker: only the id tells them apart.
+    const api = installFakeApi({
+      relays: [envRelay("ibkr"), { id: "3f9c2a7d", broker: "ibkr", name: "Second account" }],
+    });
+    const { user } = renderConsole("/");
+
+    await user.click(await screen.findByRole("link", { name: "Add notifier" }));
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.type(within(drawer).getByLabelText(/^Name/), "Second account hook");
+    await user.type(within(drawer).getByLabelText(/^URL/), "https://new.example.com/hook");
+    await user.type(within(drawer).getByLabelText(/^Signing secret/), "a-signing-secret-1234");
+    await user.click(within(drawer).getByRole("radio", { name: "Only selected relays" }));
+    // The env relay is shown as its broker, the other one by its name.
+    expect(within(drawer).getByRole("checkbox", { name: "IBKR" })).toBeInTheDocument();
+    await user.click(within(drawer).getByRole("checkbox", { name: "Second account" }));
+    await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
+
+    const row = (await screen.findByRole("link", { name: "Second account hook" })).closest("tr");
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).getByText("Second account")).toBeInTheDocument();
+    expect(api.callsTo("POST /notifiers")[0]?.body).toMatchObject({ relays: ["3f9c2a7d"] });
+  });
+
   it("names a relay that no enabled notifier covers", async () => {
     installFakeApi({
       notifiers: [makeNotifier({ relays: ["ibkr"] })],
-      relays: ["ibkr", "kraken"],
+      relays: [envRelay("ibkr"), envRelay("kraken")],
     });
     renderConsole("/");
 

@@ -16,6 +16,7 @@ from relay_core.deliveries.recorder import (
     open_delivery_recorder,
 )
 from relay_core.env import get_env, get_env_int
+from relay_core.relay_id import RelayId
 
 from .audit import log_payload
 from .base import BaseNotifier
@@ -220,9 +221,9 @@ def short_failure_reason(exc: Exception) -> str:
 
 
 def _format_alert_subject(
-    notifier_name: str, exc: Exception, relay_name: str | None,
+    notifier_name: str, exc: Exception, relay_id: RelayId | None,
 ) -> str:
-    relay_part = f" ({relay_name})" if relay_name else ""
+    relay_part = f" ({relay_id})" if relay_id else ""
     return f"[relayport] {notifier_name}{relay_part} failed: {short_failure_reason(exc)}"
 
 
@@ -230,7 +231,7 @@ def _format_alert_body(
     notifier: BaseNotifier,
     exc: Exception,
     *,
-    relay_name: str | None,
+    relay_id: RelayId | None,
     attempts: int,
 ) -> str:
     """Build the plain-text email body.
@@ -248,7 +249,7 @@ def _format_alert_body(
     timestamp = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return (
         f"Notifier:    {type(notifier).__name__}\n"
-        f"Relay:       {relay_name or '(unknown)'}\n"
+        f"Relay:       {relay_id or '(unknown)'}\n"
         f"{instance_line}"
         f"Destination: {notifier.destination}\n"
         f"Attempts:    {attempts}\n"
@@ -303,7 +304,7 @@ def _alert_failure(
     notifier: BaseNotifier,
     exc: Exception,
     *,
-    relay_name: str | None,
+    relay_id: RelayId | None,
     attempts: int,
 ) -> None:
     """Email the operator about a failed notifier. Never raises."""
@@ -311,13 +312,13 @@ def _alert_failure(
     instance = notifier.instance_label or "-"
     try:
         send_alert(
-            subject=_format_alert_subject(notifier_name, exc, relay_name),
+            subject=_format_alert_subject(notifier_name, exc, relay_id),
             body=_format_alert_body(
                 notifier, exc,
-                relay_name=relay_name,
+                relay_id=relay_id,
                 attempts=attempts,
             ),
-            key=f"{notifier_name}:{relay_name or '-'}:{instance}",
+            key=f"{notifier_name}:{relay_id or '-'}:{instance}",
         )
     except Exception:
         log.exception(
@@ -336,7 +337,7 @@ def notify(
     *,
     retries: int = 0,
     retry_delay_ms: int = 1000,
-    relay_name: str | None = None,
+    relay_id: RelayId | None = None,
     record_deliveries: bool = False,
     paused_notifiers: Sequence[PausedNotifier] = (),
 ) -> None:
@@ -372,12 +373,12 @@ def notify(
         RetryNotQueuedError: ``record_deliveries`` only — a retry could not
             be queued. The caller must NOT mark fills.
     """
-    log_payload(relay_name, payload)
+    log_payload(relay_id, payload)
 
     if not record_deliveries:
         _dispatch(
             notifiers, payload,
-            retries=retries, retry_delay_ms=retry_delay_ms, relay_name=relay_name,
+            retries=retries, retry_delay_ms=retry_delay_ms, relay_id=relay_id,
             recorder=None, delivered_or_queued_ids=frozenset(),
         )
         return
@@ -387,8 +388,15 @@ def notify(
             f"Cannot record the delivery of a {type(payload).__name__}: only "
             "payloads with a deliveryId can be recorded"
         )
+    if relay_id is None:
+        raise RuntimeError(
+            f"Cannot record delivery {payload.deliveryId}: notify() was called "
+            "with record_deliveries but without the relay id"
+        )
+    # The relay id, not ``payload.relay``: that field is the broker, which
+    # several relays can share.
     with open_delivery_recorder(
-        delivery_id=payload.deliveryId, relay=payload.relay,
+        delivery_id=payload.deliveryId, relay_id=relay_id,
     ) as recorder:
         for paused in paused_notifiers:
             recorder.record_skipped(paused)
@@ -400,7 +408,7 @@ def notify(
         )
         _dispatch(
             notifiers, payload,
-            retries=retries, retry_delay_ms=retry_delay_ms, relay_name=relay_name,
+            retries=retries, retry_delay_ms=retry_delay_ms, relay_id=relay_id,
             recorder=recorder, delivered_or_queued_ids=delivered_or_queued_ids,
         )
 
@@ -411,7 +419,7 @@ def _dispatch(
     *,
     retries: int,
     retry_delay_ms: int,
-    relay_name: str | None,
+    relay_id: RelayId | None,
     recorder: DeliveryRecorder | None,
     delivered_or_queued_ids: AbstractSet[str],
 ) -> None:
@@ -456,7 +464,7 @@ def _dispatch(
         )
         failed.append((notifier, last_exc, attempts_made))
         _alert_failure(
-            notifier, last_exc, relay_name=relay_name, attempts=attempts_made,
+            notifier, last_exc, relay_id=relay_id, attempts=attempts_made,
         )
 
     failures = [(type(notifier).__name__, exc) for notifier, exc, _ in failed]

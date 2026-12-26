@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Literal
 
 from relay_core.env import get_env_int
+from relay_core.relay_id import RelayId
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ def get_retention_days() -> int:
 # paths here via per-fill *economic* keys.
 #
 # Key rows are stored in ``processed_fills`` as synthetic exec_ids of
-# the form ``{relay}:bt:{src}:{key}`` (``order_id`` NULL). Real broker
+# the form ``{relay_id}:bt:{src}:{key}`` (``order_id`` NULL). Real broker
 # exec ids never start with ``bt:`` — that namespace is reserved by
 # convention for these rows. ``src`` is the engine that notified the
 # fill; a fill only ever consumes a key written by the OPPOSITE engine,
@@ -81,13 +82,13 @@ BookTradeSource = Literal["poll", "ws"]
 BOOK_TRADE_WINDOW_SECONDS = 18 * 3600
 
 
-def _book_trade_row_id(relay_name: str, src: BookTradeSource, key: str) -> str:
-    return f"{relay_name}:bt:{src}:{key}"
+def _book_trade_row_id(relay_id: RelayId, src: BookTradeSource, key: str) -> str:
+    return f"{relay_id}:bt:{src}:{key}"
 
 
 def consume_book_trade_keys(
     conn: sqlite3.Connection,
-    relay_name: str,
+    relay_id: RelayId,
     own_src: BookTradeSource,
     items: list[tuple[str, str]],
 ) -> set[str]:
@@ -111,14 +112,14 @@ def consume_book_trade_keys(
         cur = conn.execute(
             "DELETE FROM processed_fills WHERE exec_id = ? AND processed_at > datetime('now', ?)",
             (
-                _book_trade_row_id(relay_name, other_src, key),
+                _book_trade_row_id(relay_id, other_src, key),
                 f"-{BOOK_TRADE_WINDOW_SECONDS} seconds",
             ),
         )
         if cur.rowcount == 1:
             conn.execute(
                 "INSERT OR IGNORE INTO processed_fills (exec_id) VALUES (?)",
-                (f"{relay_name}:{exec_id}",),
+                (f"{relay_id}:{exec_id}",),
             )
             consumed.add(exec_id)
         conn.commit()
@@ -127,7 +128,7 @@ def consume_book_trade_keys(
 
 def mark_book_trade_keys(
     conn: sqlite3.Connection,
-    relay_name: str,
+    relay_id: RelayId,
     own_src: BookTradeSource,
     keys: list[str],
 ) -> None:
@@ -141,7 +142,7 @@ def mark_book_trade_keys(
     """
     conn.executemany(
         "INSERT OR REPLACE INTO processed_fills (exec_id) VALUES (?)",
-        [(_book_trade_row_id(relay_name, own_src, key),) for key in keys],
+        [(_book_trade_row_id(relay_id, own_src, key),) for key in keys],
     )
     conn.commit()
 
@@ -298,13 +299,13 @@ def get_fill_times(conn: sqlite3.Connection, exec_ids: set[str]) -> dict[str, in
 
 def get_recently_processed_order_ids(
     conn: sqlite3.Connection,
-    relay_name: str,
+    relay_id: RelayId,
     order_ids: set[str],
     within_seconds: int,
 ) -> set[str]:
     """Return order_ids the listener processed within the time window.
 
-    ``relay_name`` constrains the lookup to this relay's rows via the
+    ``relay_id`` constrains the lookup to this relay's rows via the
     ``relay:`` prefix on ``exec_id`` (the same convention used elsewhere
     in this package). Order ids stored with NULL — i.e. rows written by
     the poller itself — are never returned.
@@ -317,7 +318,7 @@ def get_recently_processed_order_ids(
         f"WHERE exec_id LIKE ? "
         f"  AND order_id IN ({placeholders}) "
         f"  AND processed_at > datetime('now', ?)",
-        [f"{relay_name}:%", *order_ids, f"-{within_seconds} seconds"],
+        [f"{relay_id}:%", *order_ids, f"-{within_seconds} seconds"],
     ).fetchall()
     return {r[0] for r in rows}
 

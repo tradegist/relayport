@@ -35,6 +35,8 @@ from relay_core.notifier.audit import log_fills
 from relay_core.notifier.models import WebhookPayloadTrades
 from shared import Fill, RelayName, aggregate_fills, to_epoch
 
+from .relay_id import RelayId
+
 log = logging.getLogger(__name__)
 
 
@@ -191,15 +193,15 @@ HEALTH_CHECK_INTERVAL_S = 60
 
 # ── Namespace helpers (mirror poller_engine pattern) ─────────────────
 
-def _prefix_ids(relay_name: str, fills: list[Fill]) -> set[str]:
+def _prefix_ids(relay_id: RelayId, fills: list[Fill]) -> set[str]:
     """Build relay-prefixed exec IDs from a list of fills."""
-    return {f"{relay_name}:{f.execId}" for f in fills}
+    return {f"{relay_id}:{f.execId}" for f in fills}
 
 
 # ── Dispatch helpers (blocking IO — run in asyncio.to_thread) ────────
 
 def _fill_epochs(
-    relay_name: RelayName, fills: list[Fill], aliases: dict[str, list[str]],
+    relay_id: RelayId, fills: list[Fill], aliases: dict[str, list[str]],
 ) -> dict[str, int]:
     """Map each fill's relay-prefixed exec id (and alias keys) to its epoch time.
 
@@ -215,18 +217,18 @@ def _fill_epochs(
         except ValueError:
             log.warning(
                 "[%s] Cannot record the fill time of execId=%s (%r)",
-                relay_name, f.execId, f.timestamp,
+                relay_id, f.execId, f.timestamp,
             )
             continue
         if not epoch:  # to_epoch("") is 0 — no time to record
             continue
         for key in (f.execId, *aliases.get(f.execId, [])):
-            epochs[f"{relay_name}:{key}"] = epoch
+            epochs[f"{relay_id}:{key}"] = epoch
     return epochs
 
 
 def _send_and_mark(
-    relay_name: RelayName,
+    relay_id: RelayId,
     fills: list[Fill],
     db_path: str | None,
     parse_errors: list[str] | None = None,
@@ -248,11 +250,11 @@ def _send_and_mark(
     fills are marked; if that retry cannot be queued, ``RetryNotQueuedError``
     propagates and the fills stay unprocessed.
     """
-    relay = get_relay(relay_name)
+    relay = get_relay(relay_id)
     alias_fn = relay.dedup_aliases
     conn = _init_dedup_db(db_path)
     _parse_errors = parse_errors or []
-    log_fills(relay_name, fills)
+    log_fills(relay_id, fills)
     try:
         # Each fill is looked up under its own exec ID plus any relay-declared
         # dedup aliases — alternate IDs the broker's other feed uses for the
@@ -260,14 +262,14 @@ def _send_and_mark(
         aliases = {
             f.execId: (alias_fn(f.execId) if alias_fn else []) for f in fills
         }
-        lookup = _prefix_ids(relay_name, fills) | {
-            f"{relay_name}:{alias}" for f in fills for alias in aliases[f.execId]
+        lookup = _prefix_ids(relay_id, fills) | {
+            f"{relay_id}:{alias}" for f in fills for alias in aliases[f.execId]
         }
         seen_rows = get_processed_rows(conn, lookup)
 
         new_fills: list[Fill] = []
         for f in fills:
-            if f"{relay_name}:{f.execId}" in seen_rows:
+            if f"{relay_id}:{f.execId}" in seen_rows:
                 continue
             # An alias hit only counts when the stored row was written by the
             # poller (order_id NULL): rows this listener wrote under an alias
@@ -275,7 +277,7 @@ def _send_and_mark(
             # execution that truncates to the same alias.
             if any(
                 key in seen_rows and seen_rows[key] is None
-                for key in (f"{relay_name}:{a}" for a in aliases[f.execId])
+                for key in (f"{relay_id}:{a}" for a in aliases[f.execId])
             ):
                 continue
             new_fills.append(f)
@@ -295,7 +297,7 @@ def _send_and_mark(
             }
         if bt_keys:
             consumed_ids = consume_book_trade_keys(
-                conn, relay_name, "ws", list(bt_keys.items()),
+                conn, relay_id, "ws", list(bt_keys.items()),
             )
             if consumed_ids:
                 # Keys embed the account id — log symbol/side/volume only.
@@ -341,18 +343,18 @@ def _send_and_mark(
         # While notify is in flight nothing is marked yet, so the orders
         # are registered in the in-flight registry — a concurrent poll
         # cycle defers them instead of sending a duplicate webhook.
-        payload = WebhookPayloadTrades(relay=relay_name, data=trades, errors=all_errors)
+        payload = WebhookPayloadTrades(relay=relay.broker, data=trades, errors=all_errors)
         # Fill times for the poller's timestamp cross-check — computed
         # before notify so a bad timestamp cannot break the mark below.
-        fill_epochs = _fill_epochs(relay_name, new_fills, aliases)
+        fill_epochs = _fill_epochs(relay_id, new_fills, aliases)
         in_flight_orders = {t.orderId for t in trades}
-        INFLIGHT_ORDERS.register(relay_name, in_flight_orders)
+        INFLIGHT_ORDERS.register(relay_id, in_flight_orders)
         try:
             notify(
                 relay.notifiers, payload,
                 retries=relay.notify_retries,
                 retry_delay_ms=relay.notify_retry_delay_ms,
-                relay_name=relay_name,
+                relay_id=relay_id,
                 record_deliveries=relay.records_deliveries,
                 paused_notifiers=relay.paused_notifiers,
             )
@@ -367,7 +369,7 @@ def _send_and_mark(
                 # fills it would otherwise re-deliver under the broker's
                 # alternate ID.
                 items = [
-                    (f"{relay_name}:{key}", t.orderId)
+                    (f"{relay_id}:{key}", t.orderId)
                     for t in trades
                     for eid in t.execIds
                     for key in (eid, *(alias_fn(eid) if alias_fn else []))
@@ -377,16 +379,16 @@ def _send_and_mark(
                 log.info("Marked %d fill(s) as processed", fill_count)
             if bt_keys:
                 mark_book_trade_keys(
-                    conn, relay_name, "ws",
+                    conn, relay_id, "ws",
                     [bt_keys[f.execId] for f in new_fills if f.execId in bt_keys],
                 )
         finally:
-            INFLIGHT_ORDERS.release(relay_name, in_flight_orders)
+            INFLIGHT_ORDERS.release(relay_id, in_flight_orders)
     finally:
         conn.close()
 
 
-def send_fills_and_mark(relay_name: RelayName, fills: list[Fill]) -> None:
+def send_fills_and_mark(relay_id: RelayId, fills: list[Fill]) -> None:
     """Run one dedup → notify → mark pass for *fills*, outside the WS loop.
 
     The entry point for fills that do not come from a websocket (the
@@ -400,11 +402,11 @@ def send_fills_and_mark(relay_name: RelayName, fills: list[Fill]) -> None:
         NotificationError: Every notifier failed — nothing was marked.
         RetryNotQueuedError: See ``_send_and_mark``.
     """
-    _send_and_mark(relay_name, fills, None)
+    _send_and_mark(relay_id, fills, None)
 
 
 def _send_no_mark(
-    relay_name: RelayName,
+    relay_id: RelayId,
     fills: list[Fill],
     parse_errors: list[str] | None = None,
 ) -> None:
@@ -413,9 +415,9 @@ def _send_no_mark(
     Used for preliminary exec events (fire-and-forget).
     Resolves notifiers and retry config from the relay context.
     """
-    relay = get_relay(relay_name)
+    relay = get_relay(relay_id)
     _parse_errors = parse_errors or []
-    log_fills(relay_name, fills)
+    log_fills(relay_id, fills)
     trades = aggregate_fills(fills)
 
     fx_errors: list[str] = []
@@ -439,10 +441,10 @@ def _send_no_mark(
     # recorded preliminary send would hold the real one back.
     notify(
         relay.notifiers,
-        WebhookPayloadTrades(relay=relay_name, data=trades, errors=all_errors),
+        WebhookPayloadTrades(relay=relay.broker, data=trades, errors=all_errors),
         retries=relay.notify_retries,
         retry_delay_ms=relay.notify_retry_delay_ms,
-        relay_name=relay_name,
+        relay_id=relay_id,
     )
 
 
@@ -539,7 +541,7 @@ class DebounceBuffer:
 
     def __init__(
         self,
-        relay_name: RelayName,
+        relay_id: RelayId,
         debounce_ms: int,
         db_path: str | None,
         *,
@@ -547,7 +549,7 @@ class DebounceBuffer:
         retry_delays_s: tuple[float, ...] = DEFAULT_RETRY_DELAYS_S,
         clock: Callable[[], float] = time.time,
     ) -> None:
-        self._relay_name = relay_name
+        self._relay_id = relay_id
         self._debounce_s = debounce_ms / 1000.0
         self._db_path = db_path
         self._max_fill_age_s = max_fill_age_s
@@ -583,14 +585,14 @@ class DebounceBuffer:
             return
         try:
             await asyncio.to_thread(
-                _send_and_mark, self._relay_name, fills,
+                _send_and_mark, self._relay_id, fills,
                 self._db_path, parse_errors,
             )
         except Exception as exc:
             if not isinstance(exc, NotificationError):
                 log.exception(
                     "[%s] Unexpected error dispatching %d fill(s)",
-                    self._relay_name, len(fills),
+                    self._relay_id, len(fills),
                 )
             by_order: dict[str, list[Fill]] = {}
             for fill in fills:
@@ -616,7 +618,7 @@ class DebounceBuffer:
                 ),
                 # One key per relay: a replay burst produces one email per
                 # cooldown window, and every fill is still logged.
-                alert_key=f"listener-stale:{self._relay_name}",
+                alert_key=f"listener-stale:{self._relay_id}",
             )
         return fresh
 
@@ -638,7 +640,7 @@ class DebounceBuffer:
             log.info(
                 "[%s] execId=%s is already buffered for orderId=%s — "
                 "keeping the newer copy",
-                self._relay_name, fill.execId, order_id,
+                self._relay_id, fill.execId, order_id,
             )
         self._buffers[order_id] = _merge_fills(bucket, [fill])
 
@@ -716,7 +718,7 @@ class DebounceBuffer:
         self._flushing.add(order_id)
         try:
             await asyncio.to_thread(
-                _send_and_mark, self._relay_name, fills,
+                _send_and_mark, self._relay_id, fills,
                 self._db_path, parse_errors,
             )
         except asyncio.CancelledError:
@@ -732,7 +734,7 @@ class DebounceBuffer:
             if not isinstance(exc, NotificationError):
                 log.exception(
                     "[%s] Unexpected error dispatching %d fill(s) for orderId=%s",
-                    self._relay_name, len(fills), order_id,
+                    self._relay_id, len(fills), order_id,
                 )
             self._on_flush_failure(order_id, fills, parse_errors, exc)
         else:
@@ -764,7 +766,7 @@ class DebounceBuffer:
             log.warning(
                 "[%s] Failed to dispatch %d fill(s) for orderId=%s "
                 "(attempt %d/%d): %s — retrying in %gs",
-                self._relay_name, len(fills), order_id,
+                self._relay_id, len(fills), order_id,
                 attempt, len(self._retry_delays_s) + 1, exc, delay_s,
             )
             # A fill added while the send was in flight has already armed
@@ -777,7 +779,7 @@ class DebounceBuffer:
         if parse_errors:
             log.error(
                 "[%s] Discarding %d parse error(s) sent with the dropped batch",
-                self._relay_name, len(parse_errors),
+                self._relay_id, len(parse_errors),
             )
         if not fills:
             return
@@ -795,7 +797,7 @@ class DebounceBuffer:
                 f"them manually if the receiver needs them."
             ),
             # Per order: every lost order gets its own email.
-            alert_key=f"listener-dropped:{self._relay_name}:{order_id}",
+            alert_key=f"listener-dropped:{self._relay_id}:{order_id}",
         )
 
     def _report_dropped(
@@ -803,10 +805,10 @@ class DebounceBuffer:
     ) -> None:
         """Log dropped fills and email the operator (fire-and-forget)."""
         description = _describe_fills(fills)
-        log.error("[%s] %s — %s\n%s", self._relay_name, headline, detail, description)
+        log.error("[%s] %s — %s\n%s", self._relay_id, headline, detail, description)
         self._spawn(asyncio.to_thread(
             send_alert,
-            subject=f"[relayport] {self._relay_name}: {headline}",
+            subject=f"[relayport] {self._relay_id}: {headline}",
             body=f"{detail}\n\nFills:\n{description}\n",
             key=alert_key,
         ))
@@ -843,7 +845,7 @@ class DebounceBuffer:
             self._parse_errors.clear()
             try:
                 await asyncio.to_thread(
-                    _send_and_mark, self._relay_name, [],
+                    _send_and_mark, self._relay_id, [],
                     self._db_path, errors,
                 )
             except Exception:
@@ -854,7 +856,7 @@ class DebounceBuffer:
 # ── Event handler ────────────────────────────────────────────────────
 
 async def _handle_event(
-    relay_name: RelayName,
+    relay_id: RelayId,
     data: Any,
     debounce_buf: DebounceBuffer,
 ) -> None:
@@ -864,16 +866,16 @@ async def _handle_event(
     sent at once via ``send_now`` when debouncing is disabled — so the
     stale-fill guard and the retry / drop policy apply uniformly.
     """
-    relay = get_relay(relay_name)
+    relay = get_relay(relay_id)
     config = relay.listener_config
     if config is None:
-        raise RuntimeError(f"Relay {relay_name!r} has no listener configured")
+        raise RuntimeError(f"Relay {relay_id!r} has no listener configured")
 
     # json.loads can return any JSON type — only dicts are valid events.
     if not isinstance(data, dict):
         log.warning(
             "[%s] Ignoring non-dict WS message: %s",
-            relay_name, type(data).__name__,
+            relay_id, type(data).__name__,
         )
         return
 
@@ -890,20 +892,20 @@ async def _handle_event(
     for result in results:
         if result.fill is None:
             if result.error:
-                log.error("[%s] Skipped fill: %s", relay_name, result.error)
+                log.error("[%s] Skipped fill: %s", relay_id, result.error)
                 parse_errors.append(result.error)
             continue
         fill = result.fill
         if result.mark:
             log.info(
                 "[%s] Fill: %s %s execId=%s fee=%s",
-                relay_name, fill.side.value, fill.symbol, fill.execId, fill.fee,
+                relay_id, fill.side.value, fill.symbol, fill.execId, fill.fee,
             )
             mark_fills.append((fill, result.order_complete))
         else:
             log.info(
                 "[%s] Fill (no-mark): %s %s execId=%s",
-                relay_name, fill.side.value, fill.symbol, fill.execId,
+                relay_id, fill.side.value, fill.symbol, fill.execId,
             )
             no_mark_fills.append(fill)
 
@@ -925,12 +927,12 @@ async def _handle_event(
     if no_mark_fills:
         try:
             await asyncio.to_thread(
-                _send_no_mark, relay_name, no_mark_fills,
+                _send_no_mark, relay_id, no_mark_fills,
             )
         except Exception:
             log.exception(
                 "[%s] Failed to dispatch %d no-mark fill(s)",
-                relay_name, len(no_mark_fills),
+                relay_id, len(no_mark_fills),
             )
 
 
@@ -949,7 +951,7 @@ class _ListenerState:
 
 
 async def _watch_health(
-    relay_name: RelayName,
+    relay_id: RelayId,
     config: ListenerConfig,
     state: _ListenerState,
     outage: OutageTracker,
@@ -971,10 +973,10 @@ async def _watch_health(
                 try:
                     reason = await config.health_check(session)
                 except Exception:
-                    log.exception("[%s] Listener health check raised", relay_name)
+                    log.exception("[%s] Listener health check raised", relay_id)
                     reason = "Health check raised an unexpected error — see relay logs"
             if reason is not None and reason != last_reason:
-                log.warning("[%s] Listener unhealthy: %s", relay_name, reason)
+                log.warning("[%s] Listener unhealthy: %s", relay_id, reason)
             last_reason = reason
             alert = (
                 outage.record_failure(reason) if reason is not None
@@ -989,7 +991,7 @@ async def _watch_health(
 # ── WebSocket listener loop ─────────────────────────────────────────
 
 def _on_disconnect_flush_done(
-    relay_name: RelayName,
+    relay_id: RelayId,
     tasks: set[asyncio.Task[None]],
     task: asyncio.Task[None],
 ) -> None:
@@ -1001,12 +1003,12 @@ def _on_disconnect_flush_done(
     if exc is not None:
         log.error(
             "[%s] Failed to flush debounce buffer on disconnect",
-            relay_name, exc_info=exc,
+            relay_id, exc_info=exc,
         )
 
 
 async def _listen(
-    relay_name: RelayName,
+    relay_id: RelayId,
     db_path: str | None,
 ) -> None:
     """Connect, process events, reconnect with exponential backoff.
@@ -1014,18 +1016,18 @@ async def _listen(
     A background watchdog (``_watch_health``) alerts the operator when
     the listener stays unhealthy for ``relay.outage_alert_after_s``.
     """
-    relay = get_relay(relay_name)
+    relay = get_relay(relay_id)
     config = relay.listener_config
     if config is None:
-        raise RuntimeError(f"Relay {relay_name!r} has no listener configured")
+        raise RuntimeError(f"Relay {relay_id!r} has no listener configured")
 
     state = _ListenerState()
     watchdog = asyncio.get_running_loop().create_task(_watch_health(
-        relay_name, config, state,
-        OutageTracker(relay_name, "listener", relay.outage_alert_after_s),
+        relay_id, config, state,
+        OutageTracker(relay_id, "listener", relay.outage_alert_after_s),
     ))
     try:
-        await _listen_loop(relay_name, config, db_path, state)
+        await _listen_loop(relay_id, config, db_path, state)
     finally:
         watchdog.cancel()
         # Let it close its HTTP session. asyncio.wait never raises the
@@ -1034,7 +1036,7 @@ async def _listen(
 
 
 async def _listen_loop(
-    relay_name: RelayName,
+    relay_id: RelayId,
     config: ListenerConfig,
     db_path: str | None,
     state: _ListenerState,
@@ -1043,7 +1045,7 @@ async def _listen_loop(
     retry_delay = INITIAL_RETRY_DELAY
 
     debounce_buf = DebounceBuffer(
-        relay_name, config.debounce_ms, db_path,
+        relay_id, config.debounce_ms, db_path,
         max_fill_age_s=config.max_fill_age_s,
         retry_delays_s=config.retry_delays_s,
     )
@@ -1057,11 +1059,11 @@ async def _listen_loop(
         # a bare `down_reason: str` here would silence that check.
         try:
             async with aiohttp.ClientSession() as session:
-                log.info("[%s] Connecting to WS", relay_name)
+                log.info("[%s] Connecting to WS", relay_id)
 
                 ws = await config.connect(session)
                 try:
-                    log.info("[%s] Connected to WS", relay_name)
+                    log.info("[%s] Connected to WS", relay_id)
                     state.ws_down_reason = None
                     retry_delay = INITIAL_RETRY_DELAY
 
@@ -1072,13 +1074,13 @@ async def _listen_loop(
                             except json.JSONDecodeError:
                                 log.error(
                                     "[%s] Failed to parse WS message: %.200s",
-                                    relay_name, msg.data,
+                                    relay_id, msg.data,
                                 )
                                 continue
 
-                            await _handle_event(relay_name, event_data, debounce_buf)
+                            await _handle_event(relay_id, event_data, debounce_buf)
                         elif msg.type == aiohttp.WSMsgType.ERROR:
-                            log.error("[%s] WS error: %s", relay_name, ws.exception())
+                            log.error("[%s] WS error: %s", relay_id, ws.exception())
                             down_reason = "WebSocket error"
                             break
                     else:
@@ -1088,7 +1090,7 @@ async def _listen_loop(
                         # body. Log it, or a bridge restart leaves no trace.
                         log.warning(
                             "[%s] WS connection closed (code=%s)",
-                            relay_name, ws.close_code,
+                            relay_id, ws.close_code,
                         )
                         down_reason = f"WebSocket closed (code={ws.close_code})"
                 finally:
@@ -1096,31 +1098,31 @@ async def _listen_loop(
                         await ws.close()
 
         except FatalListenerError as exc:
-            log.error("[%s] Fatal error — stopping listener: %s", relay_name, exc)
+            log.error("[%s] Fatal error — stopping listener: %s", relay_id, exc)
             # No reconnect will follow, so there is no outage to time —
             # alert now.
             await asyncio.to_thread(
                 send_alert,
-                subject=f"[relayport] {relay_name}: listener stopped",
+                subject=f"[relayport] {relay_id}: listener stopped",
                 body=(
-                    f"The {relay_name} listener hit an unrecoverable error and "
+                    f"The {relay_id} listener hit an unrecoverable error and "
                     f"stopped: {exc}\n\nIt will not reconnect until the relay "
                     f"is restarted with a fixed configuration. Pollers, if any, "
                     f"keep running.\n"
                 ),
-                key=f"listener-fatal:{relay_name}",
+                key=f"listener-fatal:{relay_id}",
             )
             return
         except aiohttp.ClientError as exc:
-            log.error("[%s] WS connection error: %s", relay_name, exc)
+            log.error("[%s] WS connection error: %s", relay_id, exc)
             # Type only: the message can name the host, and alerts leave it.
             down_reason = f"WebSocket connection failed ({type(exc).__name__})"
         except asyncio.CancelledError:
-            log.info("[%s] Listener cancelled — shutting down", relay_name)
+            log.info("[%s] Listener cancelled — shutting down", relay_id)
             await debounce_buf.flush()
             raise
         except Exception as exc:
-            log.exception("[%s] Unexpected error in listener", relay_name)
+            log.exception("[%s] Unexpected error in listener", relay_id)
             down_reason = f"Listener error ({type(exc).__name__}) — see relay logs"
         state.ws_down_reason = down_reason
 
@@ -1129,10 +1131,10 @@ async def _listen_loop(
         flush_task = asyncio.get_running_loop().create_task(debounce_buf.flush())
         flush_tasks.add(flush_task)
         flush_task.add_done_callback(
-            functools.partial(_on_disconnect_flush_done, relay_name, flush_tasks),
+            functools.partial(_on_disconnect_flush_done, relay_id, flush_tasks),
         )
 
-        log.info("[%s] Reconnecting in %ds...", relay_name, retry_delay)
+        log.info("[%s] Reconnecting in %ds...", relay_id, retry_delay)
         await asyncio.sleep(retry_delay)
         retry_delay = min(
             retry_delay * RETRY_BACKOFF_FACTOR, MAX_RETRY_DELAY,
@@ -1142,7 +1144,7 @@ async def _listen_loop(
 # ── Public API ───────────────────────────────────────────────────────
 
 async def start_listener(
-    relay_name: RelayName,
+    relay_id: RelayId,
     db_path: str | None = None,
 ) -> None:
     """Start the WebSocket listener (runs indefinitely with auto-reconnect).
@@ -1150,14 +1152,14 @@ async def start_listener(
     Resolves ``ListenerConfig`` and notifiers from the relay context.
     This is the only public entry point.
     """
-    relay = get_relay(relay_name)
+    relay = get_relay(relay_id)
     config = relay.listener_config
     if config is None:
-        raise RuntimeError(f"Relay {relay_name!r} has no listener configured")
+        raise RuntimeError(f"Relay {relay_id!r} has no listener configured")
 
     log.info(
         "[%s] Listener starting (debounce=%dms)",
-        relay_name, config.debounce_ms,
+        relay_id, config.debounce_ms,
     )
 
-    await _listen(relay_name, db_path)
+    await _listen(relay_id, db_path)

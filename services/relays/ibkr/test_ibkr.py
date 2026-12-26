@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import tempfile
 import unittest
 from typing import Any, Literal
@@ -12,7 +13,7 @@ import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-from relay_core import get_debounce_ms, get_poll_interval, is_listener_enabled
+from relay_core import RelayId, get_debounce_ms, get_poll_interval, is_listener_enabled
 from relay_core.poller_engine import init_meta_db
 from relays.ibkr import (
     _advance_bridge_cursor,
@@ -44,6 +45,8 @@ from .bridge_models import (
     WsFill,
     WsFillEnvelope,
 )
+
+_IBKR = RelayId("ibkr")
 
 _TEST_TZ = ZoneInfo("UTC")
 
@@ -724,7 +727,7 @@ class TestBuildConnect(unittest.IsolatedAsyncioTestCase):
 
     async def test_last_seq_appended_on_reconnect(self) -> None:
         """After receiving seq=5, the next connect should add last_seq=5."""
-        connect = _build_connect("ws://bridge/ws", "tok")
+        connect = _build_connect("ws://bridge/ws", "tok", relay_id=_IBKR)
         session = AsyncMock()
 
         # First connect — returns a WS that yields a message with seq=5.
@@ -748,7 +751,7 @@ class TestBuildConnect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(called_url, "ws://bridge/ws?last_seq=5")
 
     async def test_last_seq_uses_ampersand_when_url_has_query(self) -> None:
-        connect = _build_connect("ws://bridge/ws?foo=bar", "tok")
+        connect = _build_connect("ws://bridge/ws?foo=bar", "tok", relay_id=_IBKR)
         session = AsyncMock()
 
         ws1 = _make_mock_ws([json.dumps({"seq": 3})])
@@ -763,7 +766,7 @@ class TestBuildConnect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(called_url, "ws://bridge/ws?foo=bar&last_seq=3")
 
     async def test_non_int_seq_ignored(self) -> None:
-        connect = _build_connect("ws://bridge/ws", "tok")
+        connect = _build_connect("ws://bridge/ws", "tok", relay_id=_IBKR)
         session = AsyncMock()
 
         ws1 = _make_mock_ws([json.dumps({"seq": "not-a-number"})])
@@ -779,7 +782,7 @@ class TestBuildConnect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(called_url, "ws://bridge/ws")
 
     async def test_invalid_json_ignored(self) -> None:
-        connect = _build_connect("ws://bridge/ws", "tok")
+        connect = _build_connect("ws://bridge/ws", "tok", relay_id=_IBKR)
         session = AsyncMock()
 
         ws1 = _make_mock_ws(["not json at all"])
@@ -794,7 +797,7 @@ class TestBuildConnect(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(called_url, "ws://bridge/ws")
 
     async def test_auth_header_sent(self) -> None:
-        connect = _build_connect("ws://bridge/ws", "my-secret")
+        connect = _build_connect("ws://bridge/ws", "my-secret", relay_id=_IBKR)
         session = AsyncMock()
 
         ws1 = _make_mock_ws([])
@@ -853,28 +856,56 @@ class TestBuildConnectBridgeId(unittest.IsolatedAsyncioTestCase):
         return url
 
     async def test_reconnect_sends_bridge_id(self) -> None:
-        connect = _build_connect("ws://bridge/ws", "tok")
+        connect = _build_connect("ws://bridge/ws", "tok", relay_id=_IBKR)
         url = await self._receive_then_reconnect(
             connect, [{"type": "connected", "seq": 5, "bridgeId": "a1b2"}],
         )
         self.assertEqual(url, "ws://bridge/ws?last_seq=5&bridge_id=a1b2")
 
     async def test_bridge_restart_resets_seq(self) -> None:
-        connect = _build_connect("ws://bridge/ws", "tok")
+        connect = _build_connect("ws://bridge/ws", "tok", relay_id=_IBKR)
         await self._receive_then_reconnect(connect, [{"seq": 240, "bridgeId": "old"}])
         url = await self._receive_then_reconnect(connect, [{"seq": 2, "bridgeId": "new"}])
         self.assertEqual(url, "ws://bridge/ws?last_seq=2&bridge_id=new")
+
+    async def test_cursor_is_stored_under_the_relay_id(self) -> None:
+        """Two relays on this broker each resume from their own position."""
+        second_relay = RelayId("3f9c2a7d")
+        with tempfile.TemporaryDirectory() as tmp:
+            db_path = os.path.join(tmp, "meta.db")
+            init_meta_db(db_path=db_path).close()
+
+            connect = _build_connect(
+                "ws://bridge/ws", "tok", relay_id=second_relay, meta_db_path=db_path,
+            )
+            await self._receive_then_reconnect(connect, [{"seq": 9, "bridgeId": "a1b2"}])
+
+            conn = sqlite3.connect(db_path)
+            try:
+                keys = {row[0] for row in conn.execute("SELECT key FROM metadata")}
+            finally:
+                conn.close()
+            self.assertEqual(keys, {"3f9c2a7d:bridge_last_seq", "3f9c2a7d:bridge_id"})
+
+            # The relay that env defines as "ibkr" has no cursor of its own yet.
+            env_relay = _build_connect(
+                "ws://bridge/ws", "tok", relay_id=_IBKR, meta_db_path=db_path,
+            )
+            session = AsyncMock()
+            session.ws_connect = AsyncMock(return_value=_make_mock_ws([]))
+            await env_relay(session)
+            self.assertEqual(session.ws_connect.call_args[0][0], "ws://bridge/ws")
 
     async def test_cursor_survives_relay_restart(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             db_path = os.path.join(tmp, "meta.db")
             init_meta_db(db_path=db_path).close()
 
-            first = _build_connect("ws://bridge/ws", "tok", meta_db_path=db_path)
+            first = _build_connect("ws://bridge/ws", "tok", relay_id=_IBKR, meta_db_path=db_path)
             await self._receive_then_reconnect(first, [{"seq": 9, "bridgeId": "a1b2"}])
 
             # A fresh process reads the persisted cursor on startup.
-            restarted = _build_connect("ws://bridge/ws", "tok", meta_db_path=db_path)
+            restarted = _build_connect("ws://bridge/ws", "tok", relay_id=_IBKR, meta_db_path=db_path)
             session = AsyncMock()
             session.ws_connect = AsyncMock(return_value=_make_mock_ws([]))
             await restarted(session)
@@ -968,27 +999,34 @@ class TestBuildRelay(unittest.TestCase):
     """Test that build_relay wires everything together."""
 
     def test_relay_name_is_ibkr(self) -> None:
-        relay = build_relay(notifiers=[])
+        relay = build_relay(_IBKR, notifiers=[])
         self.assertEqual(relay.name, "ibkr")
 
+    def test_relay_takes_the_id_it_is_given_and_its_broker_is_ibkr(self) -> None:
+        relay = build_relay(_IBKR, notifiers=[])
+        self.assertEqual((relay.id, relay.broker), ("ibkr", "ibkr"))
+
+        second = build_relay(RelayId("3f9c2a7d"), notifiers=[])
+        self.assertEqual((second.id, second.broker), ("3f9c2a7d", "ibkr"))
+
     def test_dedup_aliases_registered(self) -> None:
-        relay = build_relay(notifiers=[])
+        relay = build_relay(_IBKR, notifiers=[])
         self.assertIs(relay.dedup_aliases, _dedup_aliases)
 
     def test_has_poller_and_listener(self) -> None:
-        relay = build_relay(notifiers=[])
+        relay = build_relay(_IBKR, notifiers=[])
         self.assertGreaterEqual(len(relay.poller_configs), 1)
         self.assertIsNotNone(relay.listener_config)
 
     def test_listener_has_bridge_health_check(self) -> None:
-        relay = build_relay(notifiers=[])
+        relay = build_relay(_IBKR, notifiers=[])
         assert relay.listener_config is not None
         self.assertIsNotNone(relay.listener_config.health_check)
 
     def test_timezone_required_when_flex_configured(self) -> None:
         with patch.dict(os.environ, {"IBKR_ACCOUNT_TIMEZONE": ""}), \
              self.assertRaises(SystemExit) as cm:
-            build_relay(notifiers=[])
+            build_relay(_IBKR, notifiers=[])
         self.assertIn("IBKR_ACCOUNT_TIMEZONE must be set", str(cm.exception))
 
     def test_timezone_required_for_secondary_query_only(self) -> None:
@@ -997,25 +1035,25 @@ class TestBuildRelay(unittest.TestCase):
             "IBKR_FLEX_QUERY_ID_2": "789", "IBKR_FLEX_TOKEN_2": "tok2",
         }
         with patch.dict(os.environ, env), self.assertRaises(SystemExit) as cm:
-            build_relay(notifiers=[])
+            build_relay(_IBKR, notifiers=[])
         self.assertIn("IBKR_ACCOUNT_TIMEZONE must be set", str(cm.exception))
 
     def test_timezone_optional_for_listener_only(self) -> None:
         env = {"IBKR_ACCOUNT_TIMEZONE": "", "IBKR_FLEX_TOKEN": "", "IBKR_FLEX_QUERY_ID": ""}
         with patch.dict(os.environ, env):
-            relay = build_relay(notifiers=[])
+            relay = build_relay(_IBKR, notifiers=[])
         self.assertEqual(relay.poller_configs, [])
         self.assertIsNotNone(relay.listener_config)
 
     def test_timezone_optional_when_poller_disabled(self) -> None:
         env = {"IBKR_ACCOUNT_TIMEZONE": "", "IBKR_POLLER_ENABLED": "false"}
         with patch.dict(os.environ, env):
-            relay = build_relay(notifiers=[])
+            relay = build_relay(_IBKR, notifiers=[])
         self.assertEqual(relay.poller_configs, [])
 
     def test_listener_none_when_disabled(self) -> None:
         with patch.dict(os.environ, {"IBKR_LISTENER_ENABLED": "false"}):
-            relay = build_relay(notifiers=[])
+            relay = build_relay(_IBKR, notifiers=[])
         self.assertIsNone(relay.listener_config)
 
     def test_no_poller_no_listener_raises(self) -> None:
@@ -1025,7 +1063,7 @@ class TestBuildRelay(unittest.TestCase):
             "IBKR_LISTENER_ENABLED": "false",
         }
         with patch.dict(os.environ, env), self.assertRaises(SystemExit) as cm:
-            build_relay(notifiers=[])
+            build_relay(_IBKR, notifiers=[])
         self.assertIn("neither poller nor listener", str(cm.exception))
 
     def test_listener_only_mode(self) -> None:
@@ -1035,7 +1073,7 @@ class TestBuildRelay(unittest.TestCase):
             "IBKR_LISTENER_ENABLED": "true",
         }
         with patch.dict(os.environ, env):
-            relay = build_relay(notifiers=[])
+            relay = build_relay(_IBKR, notifiers=[])
         self.assertEqual(relay.poller_configs, [])
         self.assertIsNotNone(relay.listener_config)
 
@@ -1166,5 +1204,5 @@ class TestBookTradeKey(unittest.TestCase):
         assert k1 == k2
 
     def test_build_relay_wires_book_trade_key(self) -> None:
-        relay = build_relay(notifiers=[])
+        relay = build_relay(_IBKR, notifiers=[])
         assert relay.book_trade_key is _book_trade_key

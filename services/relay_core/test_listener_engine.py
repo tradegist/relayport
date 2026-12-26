@@ -48,7 +48,10 @@ from relay_core.listener_engine import (
     get_retry_delays_s,
 )
 from relay_core.notifier import NotificationError, is_transient_failure
+from relay_core.relay_id import RelayId
 from shared import BuySell, Fill, to_epoch
+
+_IBKR = RelayId("ibkr")
 
 # ── Module-level FX guard ────────────────────────────────────────────
 # _send_and_mark / _send_no_mark call enrich_if_enabled(), which reads
@@ -86,7 +89,7 @@ async def _dummy_connect(session: aiohttp.ClientSession) -> aiohttp.ClientWebSoc
 
 def _set_listener(config: ListenerConfig) -> None:
     """Set the listener config on the test relay in the context."""
-    relay = get_relay("ibkr")
+    relay = get_relay(_IBKR)
     relay.listener_config = config
 
 # ── Test fill factory ────────────────────────────────────────────────
@@ -127,7 +130,7 @@ async def _noop_on_message(
 
 def _immediate_buffer() -> DebounceBuffer:
     """Buffer with debouncing disabled — every fill is flushed on add()."""
-    return DebounceBuffer(relay_name="ibkr", debounce_ms=0, db_path="/tmp/test.db")
+    return DebounceBuffer(relay_id=_IBKR, debounce_ms=0, db_path="/tmp/test.db")
 
 
 # ── Namespace helper tests ───────────────────────────────────────────
@@ -138,11 +141,11 @@ class TestNamespaceHelpers(unittest.TestCase):
 
     def test_prefix_ids(self) -> None:
         fills = [_make_fill(exec_id="A"), _make_fill(exec_id="B")]
-        result = _prefix_ids("ibkr", fills)
+        result = _prefix_ids(_IBKR, fills)
         self.assertEqual(result, {"ibkr:A", "ibkr:B"})
 
     def test_prefix_empty(self) -> None:
-        result = _prefix_ids("ibkr", [])
+        result = _prefix_ids(_IBKR, [])
         self.assertEqual(result, set())
 
 
@@ -174,16 +177,16 @@ class TestInFlightRegistration(unittest.TestCase):
 
         def capture(*args: Any, **kwargs: Any) -> None:
             seen_during_notify.update(
-                INFLIGHT_ORDERS.intersect("ibkr", {"12345"}),
+                INFLIGHT_ORDERS.intersect(_IBKR, {"12345"}),
             )
 
         mock_notify.side_effect = capture
 
-        _send_and_mark("ibkr", [_make_fill(order_id="12345")], "/tmp/test.db")
+        _send_and_mark(_IBKR, [_make_fill(order_id="12345")], "/tmp/test.db")
 
         self.assertEqual(seen_during_notify, {"12345"})
         # Released after the pipeline completes.
-        self.assertEqual(INFLIGHT_ORDERS.intersect("ibkr", {"12345"}), set())
+        self.assertEqual(INFLIGHT_ORDERS.intersect(_IBKR, {"12345"}), set())
 
     @patch("relay_core.listener_engine.mark_processed_batch_with_orders")
     @patch("relay_core.listener_engine.notify")
@@ -200,9 +203,9 @@ class TestInFlightRegistration(unittest.TestCase):
         mock_notify.side_effect = RuntimeError("all notifiers failed")
 
         with self.assertRaises(RuntimeError):
-            _send_and_mark("ibkr", [_make_fill(order_id="12345")], "/tmp/test.db")
+            _send_and_mark(_IBKR, [_make_fill(order_id="12345")], "/tmp/test.db")
 
-        self.assertEqual(INFLIGHT_ORDERS.intersect("ibkr", {"12345"}), set())
+        self.assertEqual(INFLIGHT_ORDERS.intersect(_IBKR, {"12345"}), set())
         mock_mark.assert_not_called()
 
 
@@ -227,7 +230,7 @@ class TestSendAndMark(unittest.TestCase):
         mock_init_db.return_value = mock_conn
 
         fill = _make_fill()
-        _send_and_mark("ibkr", [fill], "/tmp/test.db")
+        _send_and_mark(_IBKR, [fill], "/tmp/test.db")
 
         mock_notify.assert_called_once()
         mock_mark.assert_called_once()
@@ -253,7 +256,7 @@ class TestSendAndMark(unittest.TestCase):
         mock_init_db.return_value = mock_conn
 
         fill = _make_fill(exec_id="X1")
-        _send_and_mark("ibkr", [fill], "/tmp/test.db")
+        _send_and_mark(_IBKR, [fill], "/tmp/test.db")
 
         get_ids_args = mock_get_ids.call_args[0]
         self.assertEqual(get_ids_args[1], {"ibkr:X1"})
@@ -274,7 +277,7 @@ class TestSendAndMark(unittest.TestCase):
         mock_get_ids.return_value = {"ibkr:0001": "12345"}
 
         fill = _make_fill()
-        _send_and_mark("ibkr", [fill], "/tmp/test.db")
+        _send_and_mark(_IBKR, [fill], "/tmp/test.db")
 
         mock_notify.assert_not_called()
         mock_mark.assert_not_called()
@@ -298,7 +301,7 @@ class TestSendAndMark(unittest.TestCase):
 
         fill = _make_fill()
         with self.assertRaises(RuntimeError):
-            _send_and_mark("ibkr", [fill], "/tmp/test.db")
+            _send_and_mark(_IBKR, [fill], "/tmp/test.db")
 
         mock_conn.close.assert_called_once()
 
@@ -318,7 +321,7 @@ class TestSendAndMark(unittest.TestCase):
         mock_init_db.return_value = mock_conn
 
         fill = _make_fill()
-        _send_and_mark("ibkr", [fill], "/tmp/test.db", parse_errors=["bad timestamp"])
+        _send_and_mark(_IBKR, [fill], "/tmp/test.db", parse_errors=["bad timestamp"])
 
         mock_notify.assert_called_once()
         payload = mock_notify.call_args[0][1]
@@ -339,7 +342,7 @@ class TestSendAndMark(unittest.TestCase):
         mock_conn = MagicMock()
         mock_init_db.return_value = mock_conn
 
-        _send_and_mark("ibkr", [], "/tmp/test.db", parse_errors=["unrecognised side"])
+        _send_and_mark(_IBKR, [], "/tmp/test.db", parse_errors=["unrecognised side"])
 
         mock_notify.assert_called_once()
         payload = mock_notify.call_args[0][1]
@@ -364,7 +367,7 @@ class TestSendAndMark(unittest.TestCase):
         mock_get_ids.return_value = {"ibkr:0001": "12345"}
 
         fill = _make_fill()
-        _send_and_mark("ibkr", [fill], "/tmp/test.db", parse_errors=["missing qty"])
+        _send_and_mark(_IBKR, [fill], "/tmp/test.db", parse_errors=["missing qty"])
 
         mock_notify.assert_called_once()
         payload = mock_notify.call_args[0][1]
@@ -390,7 +393,7 @@ class TestSendAndMarkRealDb(unittest.TestCase):
     def test_new_fill_persisted_in_real_db(self, mock_notify: MagicMock) -> None:
         """End-to-end: new fill triggers notify and is written to the dedup DB."""
         fill = _make_fill(exec_id="REAL_1")
-        _send_and_mark("ibkr", [fill], self._db_path)
+        _send_and_mark(_IBKR, [fill], self._db_path)
 
         mock_notify.assert_called_once()
         conn = init_db(Path(self._db_path))
@@ -406,8 +409,8 @@ class TestSendAndMarkRealDb(unittest.TestCase):
     ) -> None:
         """Sending the same fill twice — the second call is deduped against the real DB."""
         fill = _make_fill(exec_id="DUP")
-        _send_and_mark("ibkr", [fill], self._db_path)
-        _send_and_mark("ibkr", [fill], self._db_path)
+        _send_and_mark(_IBKR, [fill], self._db_path)
+        _send_and_mark(_IBKR, [fill], self._db_path)
         mock_notify.assert_called_once()
 
     @patch("relay_core.listener_engine.notify")
@@ -425,7 +428,7 @@ class TestSendAndMarkRealDb(unittest.TestCase):
         seen = _make_fill(exec_id="SEEN")
         new1 = _make_fill(exec_id="NEW1")
         new2 = _make_fill(exec_id="NEW2")
-        _send_and_mark("ibkr", [seen, new1, new2], self._db_path)
+        _send_and_mark(_IBKR, [seen, new1, new2], self._db_path)
 
         mock_notify.assert_called_once()
         payload = mock_notify.call_args[0][1]
@@ -458,7 +461,7 @@ class TestSendAndMarkRealDb(unittest.TestCase):
         """
         fill = _make_fill(exec_id="NOTIFY_FAIL")
         with self.assertRaises(RuntimeError):
-            _send_and_mark("ibkr", [fill], self._db_path)
+            _send_and_mark(_IBKR, [fill], self._db_path)
 
         # notify was called (and raised) — confirm the failure happened at notify, not earlier
         mock_notify.assert_called_once()
@@ -498,7 +501,7 @@ class TestSendAndMarkDedupAliases(unittest.TestCase):
         # Replace the conftest default relay with one carrying the alias hook.
         _reset()
         init_relays([
-            BrokerRelay(name="ibkr", notifiers=[], dedup_aliases=_truncate_alias),
+            BrokerRelay(id=RelayId("ibkr"), broker="ibkr", name="ibkr", notifiers=[], dedup_aliases=_truncate_alias),
         ])
 
     def tearDown(self) -> None:
@@ -510,7 +513,7 @@ class TestSendAndMarkDedupAliases(unittest.TestCase):
     ) -> None:
         """Listener-first: the alias is marked so the poller's exact-match lookup hits."""
         fill = _make_fill(exec_id=self._TWS_ID, order_id="1909410294")
-        _send_and_mark("ibkr", [fill], self._db_path)
+        _send_and_mark(_IBKR, [fill], self._db_path)
         mock_notify.assert_called_once()
 
         conn = init_db(Path(self._db_path))
@@ -533,7 +536,7 @@ class TestSendAndMarkDedupAliases(unittest.TestCase):
     ) -> None:
         """The poller's timestamp cross-check finds the time under either ID."""
         fill = _make_fill(exec_id=self._TWS_ID, timestamp="2026-10-13T14:08:38")
-        _send_and_mark("ibkr", [fill], self._db_path)
+        _send_and_mark(_IBKR, [fill], self._db_path)
 
         conn = init_db(Path(self._db_path))
         try:
@@ -553,10 +556,10 @@ class TestSendAndMarkDedupAliases(unittest.TestCase):
     ) -> None:
         """Companion regression: no hook, no alias row — the pre-fix behavior."""
         _reset()
-        init_relays([BrokerRelay(name="ibkr", notifiers=[])])
+        init_relays([BrokerRelay(id=RelayId("ibkr"), broker="ibkr", name="ibkr", notifiers=[])])
 
         fill = _make_fill(exec_id=self._TWS_ID)
-        _send_and_mark("ibkr", [fill], self._db_path)
+        _send_and_mark(_IBKR, [fill], self._db_path)
 
         conn = init_db(Path(self._db_path))
         try:
@@ -577,7 +580,7 @@ class TestSendAndMarkDedupAliases(unittest.TestCase):
             conn.close()
 
         fill = _make_fill(exec_id=self._TWS_ID)
-        _send_and_mark("ibkr", [fill], self._db_path)
+        _send_and_mark(_IBKR, [fill], self._db_path)
         mock_notify.assert_not_called()
 
     @patch("relay_core.listener_engine.notify")
@@ -588,8 +591,8 @@ class TestSendAndMarkDedupAliases(unittest.TestCase):
         sibling 5-segment execution sharing the same truncation."""
         first = _make_fill(exec_id="0000fb0a.6a91b9f0.02.01.01")
         sibling = _make_fill(exec_id="0000fb0a.6a91b9f0.02.01.02")
-        _send_and_mark("ibkr", [first], self._db_path)
-        _send_and_mark("ibkr", [sibling], self._db_path)
+        _send_and_mark(_IBKR, [first], self._db_path)
+        _send_and_mark(_IBKR, [sibling], self._db_path)
         self.assertEqual(mock_notify.call_count, 2)
 
 
@@ -599,7 +602,7 @@ class TestSendAndMarkDedupAliases(unittest.TestCase):
 class TestFillEpochs(unittest.TestCase):
     def test_maps_exec_and_alias_keys(self) -> None:
         fill = _make_fill(exec_id="A.B.01.01.01", timestamp="2026-10-13T14:08:38")
-        epochs = _fill_epochs("ibkr", [fill], {"A.B.01.01.01": ["A.B.01.01"]})
+        epochs = _fill_epochs(_IBKR, [fill], {"A.B.01.01.01": ["A.B.01.01"]})
         epoch = to_epoch("2026-10-13T14:08:38")
         self.assertEqual(epochs, {"ibkr:A.B.01.01.01": epoch, "ibkr:A.B.01.01": epoch})
 
@@ -608,7 +611,7 @@ class TestFillEpochs(unittest.TestCase):
         empty = _make_fill(exec_id="EMPTY", timestamp="")
         good = _make_fill(exec_id="GOOD", timestamp="2026-10-13T14:08:38")
         with self.assertLogs("relay_core.listener_engine", level="WARNING"):
-            epochs = _fill_epochs("ibkr", [bad, empty, good], {})
+            epochs = _fill_epochs(_IBKR, [bad, empty, good], {})
         self.assertEqual(set(epochs), {"ibkr:GOOD"})
 
 
@@ -642,7 +645,7 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
         env_patcher.start()
         self.addCleanup(env_patcher.stop)
         os.environ.pop("DELIVERY_RETRY_DELAYS_S", None)
-        self.relay = get_relay("ibkr")
+        self.relay = get_relay(_IBKR)
         self.relay.records_deliveries = True
 
     def _is_marked(self, exec_id: str) -> bool:
@@ -660,7 +663,7 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
         self, _audit: MagicMock, _alert: MagicMock,
     ) -> None:
         self.relay.notifiers = [_console_notifier("a"), _console_notifier("b", _http_503())]
-        _send_and_mark("ibkr", [_make_fill(exec_id="P1")], self._db_path)
+        _send_and_mark(_IBKR, [_make_fill(exec_id="P1")], self._db_path)
 
         self.assertTrue(self._is_marked("P1"))
         self.assertEqual(self._delivery_states(), {"a": "delivered", "b": "retrying"})
@@ -672,7 +675,7 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
             _console_notifier("a", _http_503()), _console_notifier("b", _http_503()),
         ]
         with self.assertRaises(NotificationError):
-            _send_and_mark("ibkr", [_make_fill(exec_id="F1")], self._db_path)
+            _send_and_mark(_IBKR, [_make_fill(exec_id="F1")], self._db_path)
 
         self.assertFalse(self._is_marked("F1"))
         self.assertEqual(self._delivery_states(), {"a": "failed", "b": "failed"})
@@ -685,7 +688,7 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
             "relay_core.deliveries.recorder.DeliveryRecorder.queue_retry",
             side_effect=RetryNotQueuedError("cannot queue"),
         ), self.assertRaises(RetryNotQueuedError):
-            _send_and_mark("ibkr", [_make_fill(exec_id="Q1")], self._db_path)
+            _send_and_mark(_IBKR, [_make_fill(exec_id="Q1")], self._db_path)
         self.assertFalse(self._is_marked("Q1"))
 
     def test_resend_after_a_failed_mark_skips_the_notifier_that_has_it(
@@ -699,10 +702,10 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
             "relay_core.listener_engine.mark_processed_batch_with_orders",
             side_effect=sqlite3.OperationalError("disk I/O error"),
         ), self.assertRaises(sqlite3.OperationalError):
-            _send_and_mark("ibkr", [fill], self._db_path)
+            _send_and_mark(_IBKR, [fill], self._db_path)
         self.assertFalse(self._is_marked("C1"))
 
-        _send_and_mark("ibkr", [fill], self._db_path)
+        _send_and_mark(_IBKR, [fill], self._db_path)
 
         a.send.assert_called_once()
         self.assertTrue(self._is_marked("C1"))
@@ -712,7 +715,7 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
     ) -> None:
         self.relay.notifiers = [_console_notifier("a")]
         self.relay.paused_notifiers = [PausedNotifier(id="p", name="Sheet")]
-        _send_and_mark("ibkr", [_make_fill(exec_id="S1")], self._db_path)
+        _send_and_mark(_IBKR, [_make_fill(exec_id="S1")], self._db_path)
         self.assertEqual(self._delivery_states(), {"a": "delivered", "p": "skipped"})
 
     def test_preliminary_send_is_never_recorded(
@@ -722,10 +725,10 @@ class TestSendAndMarkWithDeliveryRecords(unittest.TestCase):
         a = _console_notifier("a")
         self.relay.notifiers = [a]
         fill = _make_fill(exec_id="E1")
-        _send_no_mark("ibkr", [fill])
+        _send_no_mark(_IBKR, [fill])
         self.assertFalse(Path(self._deliveries_db_path).exists())
 
-        _send_and_mark("ibkr", [fill], self._db_path)
+        _send_and_mark(_IBKR, [fill], self._db_path)
         self.assertEqual(a.send.call_count, 2)
 
 
@@ -735,7 +738,7 @@ class TestSendNoMark(unittest.TestCase):
     @patch("relay_core.listener_engine.notify")
     def test_dispatches_without_marking(self, mock_notify: MagicMock) -> None:
         fill = _make_fill()
-        _send_no_mark("ibkr", [fill])
+        _send_no_mark(_IBKR, [fill])
 
         mock_notify.assert_called_once()
         payload = mock_notify.call_args[0][1]
@@ -747,7 +750,7 @@ class TestSendNoMark(unittest.TestCase):
     def test_parse_errors_included_in_payload(self, mock_notify: MagicMock) -> None:
         """parse_errors appear in the payload sent by _send_no_mark."""
         fill = _make_fill()
-        _send_no_mark("ibkr", [fill], parse_errors=["missing price field"])
+        _send_no_mark(_IBKR, [fill], parse_errors=["missing price field"])
 
         mock_notify.assert_called_once()
         payload = mock_notify.call_args[0][1]
@@ -756,7 +759,7 @@ class TestSendNoMark(unittest.TestCase):
     @patch("relay_core.listener_engine.notify")
     def test_errors_only_triggers_notify(self, mock_notify: MagicMock) -> None:
         """parse_errors alone (no fills) still call notify via _send_no_mark."""
-        _send_no_mark("ibkr", [], parse_errors=["unknown asset class"])
+        _send_no_mark(_IBKR, [], parse_errors=["unknown asset class"])
 
         mock_notify.assert_called_once()
         payload = mock_notify.call_args[0][1]
@@ -809,7 +812,7 @@ class TestDispatchOrdering(unittest.TestCase):
         f_early = self._fill("E", "O_EARLY", "2026-03-27T13:44:55")
         f_mid = self._fill("M", "O_MID", "2026-04-06T09:47:31")
 
-        _send_and_mark("ibkr", [f_late, f_early, f_mid], "/tmp/test.db")
+        _send_and_mark(_IBKR, [f_late, f_early, f_mid], "/tmp/test.db")
 
         mock_notify.assert_called_once()
         payload = mock_notify.call_args[0][1]
@@ -831,7 +834,7 @@ class TestDispatchOrdering(unittest.TestCase):
         f_early = self._fill("E", "O_EARLY", "2026-03-27T13:44:55")
         f_mid = self._fill("M", "O_MID", "2026-04-06T09:47:31")
 
-        _send_no_mark("ibkr", [f_late, f_early, f_mid])
+        _send_no_mark(_IBKR, [f_late, f_early, f_mid])
 
         mock_notify.assert_called_once()
         payload = mock_notify.call_args[0][1]
@@ -869,7 +872,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=_immediate_buffer(),
         )
         self.assertFalse(called)
@@ -891,7 +894,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         data: dict[str, Any] = {"type": "test", "seq": 1}
         _set_listener(config)
         await _handle_event(
-            "ibkr", data,
+            _IBKR, data,
             debounce_buf=_immediate_buffer(),
         )
         self.assertEqual(captured["data"], data)
@@ -914,7 +917,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=_immediate_buffer(),
         )
         mock_send.assert_called_once()
@@ -940,7 +943,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=_immediate_buffer(),
         )
         mock_send.assert_called_once()
@@ -962,12 +965,12 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
             on_message=on_msg, event_filter=lambda _: True,
         )
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=5000,
+            relay_id=_IBKR, debounce_ms=5000,
             db_path="/tmp/test.db",
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=buf,
         )
         # Fill should be in its orderId bucket, not dispatched directly
@@ -994,7 +997,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         # Should not raise
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=_immediate_buffer(),
         )
 
@@ -1024,7 +1027,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=_immediate_buffer(),
         )
 
@@ -1065,12 +1068,12 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
             on_message=on_msg, event_filter=lambda _: True,
         )
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=5000,
+            relay_id=_IBKR, debounce_ms=5000,
             db_path="/tmp/test.db",
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=buf,
         )
 
@@ -1111,7 +1114,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", "just a string",
+            _IBKR, "just a string",
             debounce_buf=_immediate_buffer(),
         )
         self.assertFalse(called)
@@ -1133,7 +1136,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", [1, 2, 3],
+            _IBKR, [1, 2, 3],
             debounce_buf=_immediate_buffer(),
         )
         self.assertFalse(called)
@@ -1155,7 +1158,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", 42,
+            _IBKR, 42,
             debounce_buf=_immediate_buffer(),
         )
         self.assertFalse(called)
@@ -1177,7 +1180,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", None,
+            _IBKR, None,
             debounce_buf=_immediate_buffer(),
         )
         self.assertFalse(called)
@@ -1199,7 +1202,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "test"},
+            _IBKR, {"type": "test"},
             debounce_buf=_immediate_buffer(),
         )
         self.assertTrue(called)
@@ -1226,7 +1229,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         _set_listener(config)
         # Must not propagate
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=_immediate_buffer(),
         )
         mock_send.assert_called_once()
@@ -1252,7 +1255,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=_immediate_buffer(),
         )
         mock_send.assert_called_once()
@@ -1278,7 +1281,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=_immediate_buffer(),
         )
 
@@ -1303,7 +1306,7 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
         )
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=_immediate_buffer(),
         )
 
@@ -1328,10 +1331,10 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
             connect=_dummy_connect,
             on_message=on_msg, event_filter=lambda _: True,
         )
-        buf = DebounceBuffer(relay_name="ibkr", debounce_ms=5000, db_path="/tmp/test.db")
+        buf = DebounceBuffer(relay_id=_IBKR, debounce_ms=5000, db_path="/tmp/test.db")
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=buf,
         )
 
@@ -1359,10 +1362,10 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
             connect=_dummy_connect,
             on_message=on_msg, event_filter=lambda _: True,
         )
-        buf = DebounceBuffer(relay_name="ibkr", debounce_ms=5000, db_path="/tmp/test.db")
+        buf = DebounceBuffer(relay_id=_IBKR, debounce_ms=5000, db_path="/tmp/test.db")
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=buf,
         )
 
@@ -1384,10 +1387,10 @@ class TestHandleEvent(unittest.IsolatedAsyncioTestCase):
             connect=_dummy_connect,
             on_message=on_msg, event_filter=lambda _: True,
         )
-        buf = DebounceBuffer(relay_name="ibkr", debounce_ms=5000, db_path="/tmp/test.db")
+        buf = DebounceBuffer(relay_id=_IBKR, debounce_ms=5000, db_path="/tmp/test.db")
         _set_listener(config)
         await _handle_event(
-            "ibkr", {"type": "x"},
+            _IBKR, {"type": "x"},
             debounce_buf=buf,
         )
 
@@ -1406,7 +1409,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         self, mock_send: MagicMock,
     ) -> None:
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=5000,
+            relay_id=_IBKR, debounce_ms=5000,
             db_path="/tmp/test.db",
         )
         fill = _make_fill(exec_id="A001")
@@ -1425,7 +1428,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         self, mock_send: MagicMock,
     ) -> None:
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=5000,
+            relay_id=_IBKR, debounce_ms=5000,
             db_path="/tmp/test.db",
         )
         await buf.flush()
@@ -1436,7 +1439,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         self, mock_send: MagicMock,
     ) -> None:
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=50,
+            relay_id=_IBKR, debounce_ms=50,
             db_path="/tmp/test.db",
         )
         fill = _make_fill(exec_id="B001")
@@ -1453,7 +1456,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         many unique orderIds (the Kraken case) leak references forever.
         """
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=20,
+            relay_id=_IBKR, debounce_ms=20,
             db_path="/tmp/test.db",
         )
         fill = _make_fill(exec_id="LEAK_PROBE", order_id="ORDER_GONE")
@@ -1481,7 +1484,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
             await flush_can_complete.wait()
 
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=10_000,
+            relay_id=_IBKR, debounce_ms=10_000,
             db_path="/tmp/test.db",
         )
         order_id = "ORDER_X"
@@ -1529,7 +1532,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         its done-callback must not pop the freshly-installed replacement.
         """
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=10_000,
+            relay_id=_IBKR, debounce_ms=10_000,
             db_path="/tmp/test.db",
         )
         fill1 = _make_fill(exec_id="A1", order_id="ORDER_X")
@@ -1554,7 +1557,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         """A fill with order_complete=True bypasses the debounce window."""
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=60_000,  # ~never if we wait
+            relay_id=_IBKR, debounce_ms=60_000,  # ~never if we wait
             db_path="/tmp/test.db",
         )
         fill = _make_fill(exec_id="DONE")
@@ -1573,7 +1576,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         """order_complete on the last fill flushes every fill buffered for that order."""
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=60_000,
+            relay_id=_IBKR, debounce_ms=60_000,
             db_path="/tmp/test.db",
         )
         first = _make_fill(exec_id="P1")
@@ -1597,7 +1600,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         """A fill on order B does not reset order A's pending flush task."""
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=10_000,
+            relay_id=_IBKR, debounce_ms=10_000,
             db_path="/tmp/test.db",
         )
         fill_a = _make_fill(exec_id="A", order_id="ORDER_A")
@@ -1630,7 +1633,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         """Fills are re-added to the buffer when _send_and_mark raises."""
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=5000,
+            relay_id=_IBKR, debounce_ms=5000,
             db_path="/tmp/test.db",
         )
         fill = _make_fill(exec_id="ERR1")
@@ -1652,7 +1655,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(10)  # Will be cancelled
 
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=5000,
+            relay_id=_IBKR, debounce_ms=5000,
             db_path="/tmp/test.db",
         )
         fill = _make_fill(exec_id="CAN1")
@@ -1676,7 +1679,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         identity so the assertion does not depend on wall-clock sleep precision.
         """
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=10_000,
+            relay_id=_IBKR, debounce_ms=10_000,
             db_path="/tmp/test.db",
         )
         fill1 = _make_fill(exec_id="A1")
@@ -1724,7 +1727,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
             await flush_can_complete.wait()
 
         buf = DebounceBuffer(
-            relay_name="ibkr", debounce_ms=5000,
+            relay_id=_IBKR, debounce_ms=5000,
             db_path="/tmp/test.db",
         )
         first = _make_fill(exec_id="FIRST")
@@ -1767,7 +1770,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         self, mock_send: MagicMock,
     ) -> None:
         """Errors accumulated via extend_errors ride along with the next order flush."""
-        buf = DebounceBuffer(relay_name="ibkr", debounce_ms=5000, db_path="/tmp/test.db")
+        buf = DebounceBuffer(relay_id=_IBKR, debounce_ms=5000, db_path="/tmp/test.db")
         fill = _make_fill(exec_id="E001")
         await buf.add(fill)
         buf.extend_errors(["bad timestamp"])
@@ -1784,7 +1787,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         self, mock_send: MagicMock,
     ) -> None:
         """extend_errors without any fill still triggers _send_and_mark with empty fills."""
-        buf = DebounceBuffer(relay_name="ibkr", debounce_ms=5000, db_path="/tmp/test.db")
+        buf = DebounceBuffer(relay_id=_IBKR, debounce_ms=5000, db_path="/tmp/test.db")
         buf.extend_errors(["missing field"])
 
         await buf.flush()
@@ -1803,7 +1806,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         self, mock_send: MagicMock,
     ) -> None:
         """Errors are restored to _parse_errors when _send_and_mark fails."""
-        buf = DebounceBuffer(relay_name="ibkr", debounce_ms=5000, db_path="/tmp/test.db")
+        buf = DebounceBuffer(relay_id=_IBKR, debounce_ms=5000, db_path="/tmp/test.db")
         fill = _make_fill(exec_id="ERR2")
         await buf.add(fill)
         buf.extend_errors(["bad timestamp"])
@@ -1818,7 +1821,7 @@ class TestDebounceBuffer(unittest.IsolatedAsyncioTestCase):
         self, mock_send: MagicMock,
     ) -> None:
         """Multiple extend_errors calls accumulate before a single flush."""
-        buf = DebounceBuffer(relay_name="ibkr", debounce_ms=5000, db_path="/tmp/test.db")
+        buf = DebounceBuffer(relay_id=_IBKR, debounce_ms=5000, db_path="/tmp/test.db")
         fill = _make_fill(exec_id="E002")
         await buf.add(fill)
         buf.extend_errors(["error one"])
@@ -1849,7 +1852,7 @@ class TestSendAndMarkBookTrade(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp_dir = tempfile.TemporaryDirectory()
         self._db_path = str(Path(self._tmp_dir.name) / "test.db")
-        get_relay("ibkr").book_trade_key = _bt_key
+        get_relay(_IBKR).book_trade_key = _bt_key
 
     def tearDown(self) -> None:
         self._tmp_dir.cleanup()
@@ -1869,11 +1872,11 @@ class TestSendAndMarkBookTrade(unittest.TestCase):
         # Poller notified the assignment first (the production ordering).
         conn = init_db(Path(self._db_path))
         try:
-            mark_book_trade_keys(conn, "ibkr", "poll", [self.KEY])
+            mark_book_trade_keys(conn, _IBKR, "poll", [self.KEY])
         finally:
             conn.close()
 
-        _send_and_mark("ibkr", [self._bt_fill()], self._db_path)
+        _send_and_mark(_IBKR, [self._bt_fill()], self._db_path)
 
         mock_notify.assert_not_called()
         conn = init_db(Path(self._db_path))
@@ -1893,7 +1896,7 @@ class TestSendAndMarkBookTrade(unittest.TestCase):
     def test_notifies_and_records_ws_key_when_first(
         self, mock_notify: MagicMock,
     ) -> None:
-        _send_and_mark("ibkr", [self._bt_fill()], self._db_path)
+        _send_and_mark(_IBKR, [self._bt_fill()], self._db_path)
 
         mock_notify.assert_called_once()
         conn = init_db(Path(self._db_path))
@@ -1911,11 +1914,11 @@ class TestSendAndMarkBookTrade(unittest.TestCase):
     ) -> None:
         conn = init_db(Path(self._db_path))
         try:
-            mark_book_trade_keys(conn, "ibkr", "ws", [self.KEY])
+            mark_book_trade_keys(conn, _IBKR, "ws", [self.KEY])
         finally:
             conn.close()
 
-        _send_and_mark("ibkr", [self._bt_fill()], self._db_path)
+        _send_and_mark(_IBKR, [self._bt_fill()], self._db_path)
 
         mock_notify.assert_called_once()
 
@@ -1947,7 +1950,7 @@ def _policy_buffer(
     clock: Any = None,
 ) -> DebounceBuffer:
     return DebounceBuffer(
-        relay_name="ibkr", debounce_ms=debounce_ms, db_path="/tmp/test.db",
+        relay_id=_IBKR, debounce_ms=debounce_ms, db_path="/tmp/test.db",
         max_fill_age_s=24 * 3600, retry_delays_s=delays,
         clock=clock or (lambda: _NOW),
     )
@@ -2063,7 +2066,7 @@ class TestDebounceBufferStaleGuard(unittest.IsolatedAsyncioTestCase):
             connect=_dummy_connect, on_message=on_msg, event_filter=lambda _: True,
         ))
         buf = _policy_buffer()
-        await _handle_event("ibkr", {"type": "x"}, debounce_buf=buf)
+        await _handle_event(_IBKR, {"type": "x"}, debounce_buf=buf)
         await _drain(buf)
         mock_send_no_mark.assert_not_called()
         mock_alert.assert_called_once()
@@ -2299,7 +2302,7 @@ class TestListenLoop(unittest.IsolatedAsyncioTestCase):
         ws = _FakeWs([], close_code=1001)
         _set_listener(self._run_config(ws, []))
         with self.assertLogs("relay_core.listener_engine", level="WARNING") as logs:
-            await _listen("ibkr", "/tmp/test.db")
+            await _listen(_IBKR, "/tmp/test.db")
         self.assertTrue(
             any("WS connection closed (code=1001)" in r.getMessage() for r in logs.records),
         )
@@ -2318,7 +2321,7 @@ class TestListenLoop(unittest.IsolatedAsyncioTestCase):
             events.append("send-end")
 
         with patch("relay_core.listener_engine._send_and_mark", side_effect=slow_send):
-            await _listen("ibkr", "/tmp/test.db")
+            await _listen(_IBKR, "/tmp/test.db")
             await asyncio.sleep(0.5)  # let the background flush finish
         self.assertIn("send-start", events)
         self.assertLess(events.index("reconnect"), events.index("send-end"))
@@ -2326,7 +2329,7 @@ class TestListenLoop(unittest.IsolatedAsyncioTestCase):
     @patch("relay_core.listener_engine.INITIAL_RETRY_DELAY", 0)
     async def test_fatal_error_alerts_immediately(self) -> None:
         _set_listener(self._run_config(_FakeWs([], close_code=1000), []))
-        await _listen("ibkr", "/tmp/test.db")
+        await _listen(_IBKR, "/tmp/test.db")
         self.mock_send_alert.assert_called_once()
         kwargs = self.mock_send_alert.call_args.kwargs
         self.assertEqual(kwargs["subject"], "[relayport] ibkr: listener stopped")
@@ -2338,7 +2341,7 @@ class TestListenLoop(unittest.IsolatedAsyncioTestCase):
         events: list[str] = []
         config = self._run_config(_FakeWs([], close_code=1001), events)
         state = _ListenerState()
-        await _listen_loop("ibkr", config, "/tmp/test.db", state)
+        await _listen_loop(_IBKR, config, "/tmp/test.db", state)
         self.assertEqual(state.ws_down_reason, "WebSocket closed (code=1001)")
 
     @patch("relay_core.listener_engine.INITIAL_RETRY_DELAY", 0)
@@ -2357,7 +2360,7 @@ class TestListenLoop(unittest.IsolatedAsyncioTestCase):
 
         config = ListenerConfig(connect=connect, on_message=on_msg, event_filter=lambda _: True)
         state = _ListenerState()
-        await _listen_loop("ibkr", config, "/tmp/test.db", state)
+        await _listen_loop(_IBKR, config, "/tmp/test.db", state)
         self.assertEqual(
             state.ws_down_reason, "WebSocket connection failed (ClientConnectionError)",
         )
@@ -2365,7 +2368,7 @@ class TestListenLoop(unittest.IsolatedAsyncioTestCase):
     async def test_watchdog_stops_with_listener(self) -> None:
         _set_listener(self._run_config(_FakeWs([], close_code=1000), []))
         before = asyncio.all_tasks()
-        await _listen("ibkr", "/tmp/test.db")
+        await _listen(_IBKR, "/tmp/test.db")
         await asyncio.sleep(0)  # let the cancellation land
         leftover = [
             t for t in asyncio.all_tasks() - before
@@ -2420,7 +2423,7 @@ class TestWatchHealth(unittest.IsolatedAsyncioTestCase):
         tracker = _fake_tracker(checks=1)
         state = _ListenerState(ws_down_reason="WebSocket closed (code=1006)")
         with self.assertRaises(_StopWatchdog):
-            await _watch_health("ibkr", _health_config(probe), state, tracker)
+            await _watch_health(_IBKR, _health_config(probe), state, tracker)
         tracker.record_failure.assert_called_with("WebSocket closed (code=1006)")
         probe.assert_not_called()
 
@@ -2431,7 +2434,7 @@ class TestWatchHealth(unittest.IsolatedAsyncioTestCase):
         tracker = _fake_tracker(checks=1)
         state = _ListenerState(ws_down_reason=None)
         with self.assertRaises(_StopWatchdog):
-            await _watch_health("ibkr", _health_config(probe), state, tracker)
+            await _watch_health(_IBKR, _health_config(probe), state, tracker)
         tracker.record_failure.assert_called_with("ibkr_bridge is not connected to IB Gateway")
         tracker.record_success.assert_not_called()
 
@@ -2442,7 +2445,7 @@ class TestWatchHealth(unittest.IsolatedAsyncioTestCase):
         tracker = _fake_tracker(checks=1)
         with self.assertRaises(_StopWatchdog):
             await _watch_health(
-                "ibkr", _health_config(probe), _ListenerState(ws_down_reason=None), tracker,
+                _IBKR, _health_config(probe), _ListenerState(ws_down_reason=None), tracker,
             )
         tracker.record_success.assert_called()
         tracker.record_failure.assert_not_called()
@@ -2451,7 +2454,7 @@ class TestWatchHealth(unittest.IsolatedAsyncioTestCase):
         tracker = _fake_tracker(checks=1)
         with self.assertRaises(_StopWatchdog):
             await _watch_health(
-                "ibkr", _health_config(), _ListenerState(ws_down_reason=None), tracker,
+                _IBKR, _health_config(), _ListenerState(ws_down_reason=None), tracker,
             )
         tracker.record_success.assert_called()
 
@@ -2463,7 +2466,7 @@ class TestWatchHealth(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("relay_core.listener_engine", level="ERROR"), \
              self.assertRaises(_StopWatchdog):
             await _watch_health(
-                "ibkr", _health_config(probe), _ListenerState(ws_down_reason=None), tracker,
+                _IBKR, _health_config(probe), _ListenerState(ws_down_reason=None), tracker,
             )
         tracker.record_failure.assert_called_with(
             "Health check raised an unexpected error — see relay logs",
@@ -2473,7 +2476,7 @@ class TestWatchHealth(unittest.IsolatedAsyncioTestCase):
         alert = OutageAlert(subject="s", body="b", key="outage:ibkr:listener")
         tracker = _fake_tracker(checks=1, alert=alert)
         with self.assertRaises(_StopWatchdog):
-            await _watch_health("ibkr", _health_config(), _ListenerState(), tracker)
+            await _watch_health(_IBKR, _health_config(), _ListenerState(), tracker)
         mock_send.assert_called_once_with(subject="s", body="b", key="outage:ibkr:listener")
 
     async def test_unhealthy_transition_logged_once(self, mock_send: MagicMock) -> None:
@@ -2481,6 +2484,6 @@ class TestWatchHealth(unittest.IsolatedAsyncioTestCase):
         state = _ListenerState(ws_down_reason="WebSocket closed")
         with self.assertLogs("relay_core.listener_engine", level="WARNING") as logs, \
              self.assertRaises(_StopWatchdog):
-            await _watch_health("ibkr", _health_config(), state, tracker)
+            await _watch_health(_IBKR, _health_config(), state, tracker)
         unhealthy = [r for r in logs.records if "Listener unhealthy" in r.getMessage()]
         self.assertEqual(len(unhealthy), 1)

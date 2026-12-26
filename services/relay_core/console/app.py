@@ -17,6 +17,8 @@ from typing import TYPE_CHECKING
 
 from aiohttp import web
 
+from relay_core.relay_id import RelayId
+
 from .api import CONSOLE_API_PREFIX
 from .auth.middleware import CSRF_HEADER
 from .auth.routes import register_session_routes
@@ -32,7 +34,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("console.app")
 
 
-def setup_console(app: web.Application, relays: dict[str, "BrokerRelay"]) -> None:
+def setup_console(app: web.Application, relays: dict[RelayId, "BrokerRelay"]) -> None:
     """Register the console API on *app*.
 
     The caller must also install ``console_auth_middleware`` on the
