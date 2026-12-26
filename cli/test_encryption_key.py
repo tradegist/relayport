@@ -255,6 +255,7 @@ class TestFinishKeyChange(KeyFilesTestCase):
         self.droplet_digest: str | None = _digest(_SECOND_KEY)
         self.relay_answer = "unused\n"
         self.removed_on_droplet = False
+        self.has_local_previous_key = True
 
     def _finish(self) -> None:
         def ask_relay(ip: str, command: str, **_: object) -> subprocess.CompletedProcess[str]:
@@ -263,7 +264,7 @@ class TestFinishKeyChange(KeyFilesTestCase):
 
         def remove(ip: str) -> None:
             # Removed there first: a crash in between can be finished later.
-            self.assertTrue(previous_key_path("prod").exists())
+            self.assertEqual(previous_key_path("prod").exists(), self.has_local_previous_key)
             self.removed_on_droplet = True
 
         with unittest.mock.patch("cli.encryption_key.ssh_cmd", side_effect=ask_relay), \
@@ -282,6 +283,17 @@ class TestFinishKeyChange(KeyFilesTestCase):
         self._finish()
         self.assertTrue(self.removed_on_droplet)
         self.assertFalse(previous_key_path("prod").exists())
+        self.assertEqual(self.read_key(key_path("prod")), _SECOND_KEY)
+        self.assertIn("Deleted the previous key", self.output.getvalue())
+
+    def test_without_a_previous_key_no_deletion_is_reported(self) -> None:
+        previous_key_path("prod").unlink()
+        self.has_local_previous_key = False
+        self._finish()
+        # The droplet may still hold one, so it is removed there all the same.
+        self.assertTrue(self.removed_on_droplet)
+        self.assertNotIn("Deleted", self.output.getvalue())
+        self.assertIn("no key change to finish", self.output.getvalue())
         self.assertEqual(self.read_key(key_path("prod")), _SECOND_KEY)
 
     def test_kept_while_the_relay_uses_it(self) -> None:

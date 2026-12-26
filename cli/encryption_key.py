@@ -86,11 +86,18 @@ def _finish(stack: str) -> None:
     if _ask_relay_if_previous_key_is_used(stack, droplet_ip):
         die("The relay still uses the previous key, so it was kept. "
             f"Run: make sync ENV={stack}, then try again")
+    # Removed in every case: a droplet can hold a previous key this machine no longer has.
+    has_local_previous_key = previous_key_path(stack).exists()
     if stack == "prod":
         remove_droplet_previous_key(droplet_ip)
     previous_key_path(stack).unlink(missing_ok=True)
-    print(f"Deleted the previous key [{stack}]. Backups made before the key change still "
-          "need it: keep your own copy for as long as you keep them.")
+    if has_local_previous_key:
+        print(f"Deleted the previous key [{stack}]. Backups made before the key change still "
+              "need it: keep your own copy for as long as you keep them.")
+    else:
+        on_droplet = " Any previous key on the droplet was removed." if stack == "prod" else ""
+        print(f"There was no previous key on this machine [{stack}]: no key change to "
+              f"finish.{on_droplet}")
 
 
 def run(args: argparse.Namespace) -> None:
