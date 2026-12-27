@@ -156,4 +156,5 @@ volumes:
 
 networks:
   default:
-    name: ${SHARED_NETWORK:-}
+    # Never empty: Docker refuses to create a network without a name.
+    name: ${SHARED_NETWORK:-${COMPOSE_PROJECT_NAME}_default}

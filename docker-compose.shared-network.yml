@@ -4,10 +4,9 @@
 # The CLI pre-creates the network on the droplet (idempotent) before running
 # `docker compose up`, so deployment order across projects no longer matters.
 #
-# Without this overlay, the base docker-compose.yml declares the network with
-# only `name: ${SHARED_NETWORK:-}`, which makes Compose try to "own" the
-# network for the current project — producing a warning when another project
-# created it first.
+# Without this overlay, the base docker-compose.yml only gives the network its
+# name, which makes Compose try to "own" the network for the current project —
+# producing a warning when another project created it first.
 #
 # Usage:
 #   docker compose -f docker-compose.yml -f docker-compose.shared-network.yml up -d

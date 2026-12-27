@@ -72,7 +72,7 @@ Controlled by `DEPLOY_MODE` in `.env.droplet` (required, validated before any de
 
 ### Shared Network (`SHARED_NETWORK`)
 
-- Base `docker-compose.yml` uses `name: ${SHARED_NETWORK:-}` on the default network. Unset → isolated project-scoped network. Set → CLI **always** applies `docker-compose.shared-network.yml`, which adds `external: true` on top.
+- Base `docker-compose.yml` uses `name: ${SHARED_NETWORK:-${COMPOSE_PROJECT_NAME}_default}` on the default network. Unset → isolated project-scoped network, under the name Compose gives it by default. The fallback must not be empty: Compose v5 passes an empty name on to Docker, which refuses it. Set → CLI **always** applies `docker-compose.shared-network.yml`, which adds `external: true` on top.
 - `SHARED_NETWORK` may live in either `.env` or `.env.droplet`. The CLI loads both and explicitly injects `SHARED_NETWORK='<value>'` into the remote `docker compose` command env via `shared_network_compose_env()`. Shell-env precedence beats the droplet's `.env`. `.env` is recommended since it's the only file scp'd to the droplet (manual `docker compose up` will also find it).
 - **The CLI is the network owner.** Before `docker compose up`, `cli/core/__init__.py::ensure_shared_network` runs `docker network inspect <name> >/dev/null 2>&1 || docker network create <name>` on the droplet. Idempotent. Removes any ordering dependency between projects.
 - **Running `docker compose up` manually on the droplet bypasses the CLI's overlay assembly** and re-introduces the "network was not created for project X" warning. Always go through `make sync` / `make deploy` for production operations.
