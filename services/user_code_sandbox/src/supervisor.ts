@@ -5,6 +5,7 @@
 
 import { rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
+import { dirname } from "node:path";
 
 import {
   MAX_REQUEST_BYTES,
@@ -15,6 +16,7 @@ import {
 import { InvalidRequestError, parseRequest, runError, type RunRequest } from "./protocol.ts";
 import { runInOwnProcess, toLine } from "./runProcess.ts";
 import { RunQueue } from "./runQueue.ts";
+import { findSeparationProblems } from "./separationCheck.ts";
 
 const SOCKET_PATH = "/run/relayport-user-code-sandbox/sandbox.sock";
 /** The runs that can wait, the one that runs, and a few that are being answered. */
@@ -112,14 +114,21 @@ function logRun(request: RunRequest, reply: string, durationMs: number): void {
 if (import.meta.main) {
   // Left by a previous start of this container: the volume outlives it.
   rmSync(SOCKET_PATH, { recursive: true, force: true });
-  const server = createSupervisor();
-  server.listen(SOCKET_PATH, () => {
-    console.log("Waiting for runs");
-  });
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
     process.on(signal, () => {
       // The container's other processes end with this one.
       process.exit(0);
     });
   }
+  // Without the separation, no user's code may run: there is no socket yet.
+  const problems = await findSeparationProblems(dirname(SOCKET_PATH));
+  if (problems.length > 0) {
+    for (const problem of problems) console.error(problem);
+    console.error("Refusing to start: one user's code could reach the trades of another user");
+    process.exit(1);
+  }
+  const server = createSupervisor();
+  server.listen(SOCKET_PATH, () => {
+    console.log("The runs are kept apart. Waiting for runs");
+  });
 }

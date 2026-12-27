@@ -26,6 +26,9 @@ export const KILL_GRACE_MS = 2_000;
 /** For a client to send its request once connected. */
 export const REQUEST_TIME_LIMIT_MS = 5_000;
 
+/** For the check at start that Linux keeps the runs apart. */
+export const SEPARATION_CHECK_TIME_LIMIT_MS = 20_000;
+
 export const ENGINE_MEMORY_BYTES = 16 * 1024 * 1024;
 export const ENGINE_STACK_BYTES = 256 * 1024;
 

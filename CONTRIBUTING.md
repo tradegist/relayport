@@ -103,6 +103,8 @@ That code comes from people we do not know, so it is treated as hostile. It runs
 
 **One user's trades never reach another user.** A process is given the trades of one user only. Even code that broke out of the engine could not read another run, the requests that wait in the supervisor, or the socket: Linux refuses it, because they belong to other system users. It would take a serious hole in the engine and a second one, in Linux itself or in the supervisor.
 
+**The sandbox checks this on every start.** Containers use the kernel of the machine they run on, so tests on another machine do not prove it for the droplet. The supervisor starts two harmless processes as different users, and one tries to reach the other, the supervisor and the socket. If Linux allows any of it, the supervisor writes what to the log and exits, and no user's code runs.
+
 **Every protection has a test that fails without it.** `make user-code-sandbox-attack` sends hostile code to the real container. When you change a protection, remove it once and check that a test fails. The rules are in [services/user_code_sandbox/CLAUDE.md](services/user_code_sandbox/CLAUDE.md).
 
 ## Commands
@@ -231,7 +233,7 @@ make typecheck   # strict mypy checking, plus tsc
 make lint        # run ruff, plus Prettier and ESLint on the web console and the user code sandbox
 ```
 
-`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted code cannot pass. A second CI job runs `make user-code-sandbox-attack`; the rest of the E2E tests run only on your machine.
+`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted code cannot pass. A second CI job runs `make user-code-sandbox-attack`, also once a week, because a new version of the base image can come out while nothing changes here; the rest of the E2E tests run only on your machine.
 
 Node.js 24.12 or later is needed for the web console and the user code sandbox. Their packages are installed on first use.
 

@@ -14,6 +14,7 @@ The container that runs the JavaScript a user writes for the columns of a Google
 | `src/runQueue.ts` | One run at a time, deliveries before previews, a limited number waiting |
 | `src/runProcess.ts` | Starts the process of one run, limits its time and output, kills it |
 | `src/runUser.ts` | The system user of each run, and the end of everything it started |
+| `src/separationCheck.ts`, `src/separationProbe.ts` | At every start: tries, as one run, to reach another run, the supervisor and the socket |
 | `src/run.ts` | That process: one request in, one reply out |
 | `src/engine.ts` | One trade in an engine made for it (QuickJS in WebAssembly) |
 | `src/insideEngine.js` | Evaluated inside the engine: gives the code its fields, checks what it returns, turns it into text |
@@ -33,6 +34,7 @@ One connection per run on `/run/relayport-user-code-sandbox/sandbox.sock`, one l
 - **What leaves the engine is checked again outside it, then again by the relay.** Known bugs of the engine let code corrupt the engine's own memory, so a check inside it can be bypassed.
 - **The fixed-size `WebAssembly.Memory` is the memory limit.** `setMemoryLimit` of `quickjs-emscripten` 0.32.0 does not limit the total (its issue 271). Do not replace one with the other without the memory tests.
 - **A fresh engine per trade, a fresh process and system user per run.** One user's trades must never reach another user: separate system users are what keeps code that escaped the engine and Node away from other runs, from the requests that wait in the supervisor, and from the socket. `tests/e2e/test_separate_runs.py` tries each of these. Keep the collection between trades: without it, about half of the runs that fill the memory of 25 engines were killed for the container's limit.
+- **The supervisor checks the separation at every start, and exits when anything is allowed**, before there is a socket. The tests run on another machine, and containers use the kernel of the machine they run on. A new thing that a run must not reach gets an attempt in `separationProbe.ts` and a case in `test_separate_runs.py`. Only "access denied" counts as a refusal: any other error proves nothing.
 - **The supervisor is root with three capabilities** (`SETUID`, `SETGID`, `KILL`), because only root can start a process as another user. It must never run or evaluate anything of a user's. The runs have no capability. Do not add one, and do not run anything else as root.
 - **Kill by system user, never with `kill(-1)`**, which would stop every process of the developer who runs the tests.
 - **The kill is the time limit.** The engine only looks at the clock now and then: code that catches what stops it ran for 1.9 s against a limit of 300 ms. The next run starts only when no process of the previous run's user is left. If one stays, the supervisor exits and the container starts again.
@@ -45,7 +47,7 @@ One connection per run on `/run/relayport-user-code-sandbox/sandbox.sock`, one l
 ## Tests
 
 - `make test`, `make lint` and `make typecheck` include this service (`user-code-sandbox-test`, `user-code-sandbox-lint`, `user-code-sandbox-typecheck`). They need Node.js 24.12 or later; the image has Node 26.
-- **Attack tests** (`tests/e2e/`, Python) send hostile code through the relay's real client to the real container. `make user-code-sandbox-attack` starts only this container and runs them; `make e2e-run` includes them, and CI runs them in a job of its own. Run them after any change here, in the client, or in the Compose service.
+- **Attack tests** (`tests/e2e/`, Python) send hostile code through the relay's real client to the real container. `make user-code-sandbox-attack` starts only this container and runs them; `make e2e-run` includes them, and CI runs them in a job of its own, for every pull request and once a week. Run them after any change here, in the client, or in the Compose service.
 - **After changing a protection, remove it and check that a test fails.**
 - **After changing the options of the socket's volume**, remove the volume of your local and E2E stacks (`docker volume rm`): Compose asks before it recreates one, and `make` then waits for the answer.
 - The local and E2E stacks always start the container: their Compose files clear its profile. On the droplet the CLI activates the profile when the web console is on and a Google OAuth client is set.

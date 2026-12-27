@@ -1129,12 +1129,12 @@ What was built:
 
 - **`services/user_code_sandbox/`**: a main process that takes requests on a Unix socket and never runs a user's code, one process per run, and in it one engine per trade. Node 26 and `quickjs-emscripten` 0.32.0. The protocol and the rules are in its `CLAUDE.md`.
 - **One run at a time, and deliveries before previews, are enforced in the container.** A relay that restarts would forget the run it had started. A running preview is not interrupted for a delivery. At most 8 deliveries and 4 previews wait; the next one is refused.
-- **Every run has a system user of its own.** Linux refuses it any access to another run, to the requests that wait in the main process, and to the socket. It can write nowhere.
+- **Every run has a system user of its own.** Linux refuses it any access to another run, to the requests that wait in the main process, and to the socket. It can write nowhere. **The main process checks this at every start**, on the kernel it really runs on, and refuses to run any code when it does not hold.
 - **A run over its time is killed with everything it started**, and the next one starts when nothing of its system user is left. If something is still there after 2 s, the container stops and Docker starts it again. A client that closes its connection cancels its run.
 - **The relay's client**, `relay_core/user_code_sandbox/`: one deadline for the whole exchange (25 s for a delivery, 15 s for a preview), and strict checks of the reply.
 - **The Compose service** with a profile of its own, active when the console is on and `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are both set. Pull request 3 adds the other checks of these settings. The local and E2E stacks always start the container.
 - **Its image installs two locked packages with `npm ci` where it is built**, the droplet included, without install scripts. The rule that the droplet builds nothing is now about the console's bundle only.
-- **CI attacks the real container** in a job of its own (`make user-code-sandbox-attack`), which needs no secret and starts no relay. The rest of the E2E suite still does not run in CI.
+- **CI attacks the real container** in a job of its own (`make user-code-sandbox-attack`), which needs no secret and starts no relay, for every pull request and once a week. The rest of the E2E suite still does not run in CI.
 - No change to `cli/core`, the database schemas or the public webhook contract.
 
 What was found on the way:
@@ -1148,16 +1148,17 @@ What was found on the way:
 
 What was checked:
 
-- `make lint`, `make typecheck` and `make test` pass (1948 Python tests, 115 UI tests, 86 tests of the container's code).
-- The E2E suite passes with the attack tests in it (64 passed; the 2 listener tests are skipped as usual).
+- `make lint`, `make typecheck` and `make test` pass (1948 Python tests, 115 UI tests, 91 tests of the container's code).
+- The E2E suite passes with the attack tests in it (69 passed; the 2 listener tests are skipped as usual).
 - **The attacks**: an endless loop, a runaway regular expression, endless recursion, excessive memory use in three ways, hostile results (getters, proxies, huge and nested values), a way out to the network, the files, the environment and the processes, something left behind for the next run, one run that tries to read, change, stop or outlive another or to use the socket, and a container that answers too slowly, too much, with garbage or not at all.
-- **88 protections were removed one at a time, and a test failed for each**: 31 against the real container, 57 in the tests of its code and of the relay's client. The collection between trades was first missed by the tests and got one of its own.
+- **94 protections were removed one at a time, and a test failed for each**: 35 against the real container, 59 in the tests of its code and of the relay's client. The collection between trades was first missed by the tests and got one of its own.
 - Type safety was checked by breaking it, in the container's code, the relay's client and the attack tests.
 
 What was not checked:
 
 - **Memory on x86 and next to the other containers.** On Linux in a virtual machine on a Mac (arm64), the container used 13 to 19 MB idle, and up to about 71 MB during a run of 25 hostile trades.
 - **The CI job itself**: it has not run yet. Its command, `make user-code-sandbox-attack`, was run by hand.
+- **A run that was cut off for no known reason.** Once, a test's run of 1.3 s ended after 14.9 s as over its time, about a minute after Docker's virtual machine had started on the Mac. 34 repeats passed. Probably a pause of the whole machine; not proven.
 - **Code that escapes the engine.** The tests act as such code from inside the container; no escape was found or tried against the engine's memory bug.
 - **Deploying it**: the image was not built on a droplet, and the CLI's profile was only checked by unit tests.
 
