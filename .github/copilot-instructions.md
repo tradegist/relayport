@@ -18,6 +18,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - **Never bulk-set `os.environ` with empty-string fallbacks.** `os.environ[key] = env(name, "")` silently overrides downstream defaults with empty strings. Only export when source is present and non-empty; `os.environ.pop(key, None)` otherwise.
 - **Verify Markdown table integrity after every edit.** Count column dividers on changed row(s) AND header/separator rows — all must match. Known failure modes: (1) bare `|` inside a cell splits the row — escape as `\|` or rewrite; (2) extra `| ----- |` in separator. Sanity check: `awk -F'\|' 'NR>=START && NR<=END { print NR": "NF" cells" }' file.md`.
 - **Update README.md when changing public interfaces.** CLI commands, Makefile targets, API endpoints, env vars.
+- **Update CONTRIBUTING.md when the project's shape changes.** It is how an outside developer learns how RelayPort is built. A new, renamed or removed service, package or make target, or a change in how the parts work together, updates its architecture section, diagrams, command list and structure in the same change.
 
 ## Security Rules (MANDATORY)
 

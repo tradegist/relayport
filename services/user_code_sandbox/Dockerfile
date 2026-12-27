@@ -16,7 +16,8 @@ COPY services/user_code_sandbox/package.json ./
 COPY --from=packages /app/node_modules ./node_modules
 COPY services/user_code_sandbox/src/ ./src/
 
-# The `node` user of the image. The socket's volume belongs to the same id.
-USER 1000:1000
+# Root, because only root can start each run as a user of its own. It has three
+# privileges, listed in docker-compose.yml, and never runs a user's code.
+USER 0:0
 
 CMD ["node", "--max-old-space-size=32", "src/supervisor.ts"]

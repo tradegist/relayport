@@ -85,8 +85,14 @@ services:
     # leaves there the next one finds.
     ipc: none
     read_only: true
+    # For the supervisor only, to start each run as a user of its own and to kill
+    # what is left of it. The runs have none, and cannot get any.
     cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, KILL]
     security_opt: ["no-new-privileges:true"]
+    # Clears away the processes that a killed run leaves. They would count
+    # towards pids_limit until no run could start.
+    init: true
     # The same value twice: no swap.
     mem_limit: 128m
     memswap_limit: 128m
@@ -137,13 +143,13 @@ volumes:
   relay-logs:
   relay-config:
   user-code-sandbox-socket:
-    # In memory, small, and for the user of the user_code_sandbox image. The only
-    # place that container can write to.
+    # In memory and small. The only place the user_code_sandbox container can
+    # write to, and closed to the users its runs have: only root can enter.
     driver: local
     driver_opts:
       type: tmpfs
       device: tmpfs
-      o: size=64k,nr_inodes=16,mode=0750,uid=1000,gid=1000,noexec,nosuid,nodev
+      o: size=64k,nr_inodes=16,mode=0700,uid=0,gid=0,noexec,nosuid,nodev
   caddy-data:
   caddy-config:
 

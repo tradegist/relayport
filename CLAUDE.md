@@ -42,6 +42,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 - **Never bulk-set `os.environ` with empty-string fallbacks.** `os.environ[key] = env(name, "")` silently overrides downstream defaults (e.g. Terraform `variable` defaults, library config) with empty strings, breaking `tonumber()`, validation blocks, and non-string parsing. Only export when source value is present and non-empty; `os.environ.pop(key, None)` otherwise.
 - **Verify Markdown table integrity after every edit.** Insert/rewrite a `|`-delimited row → count column dividers on the changed row AND the header/separator rows. All must match. Two known failure modes: (1) a bare `|` inside a cell (`HH:MM AM|PM`) splits the row — escape as `\|` or rewrite (`HH:MM AM/PM`); (2) an extra `| ----- |` segment in a separator row. Sanity check: `awk -F'\|' 'NR>=START && NR<=END { print NR": "NF" cells" }' README.md` — every row must report the same `NF`.
 - **Update README.md when changing public interfaces.** CLI commands, Makefile targets, API endpoints, env vars — reflect the change.
+- **Update CONTRIBUTING.md when the project's shape changes.** It is how an outside developer learns how RelayPort is built. A new, renamed or removed service, package or make target, or a change in how the parts work together, updates its architecture section, diagrams, command list and structure in the same change.
 
 ## Security Rules (MANDATORY)
 

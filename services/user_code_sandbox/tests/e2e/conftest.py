@@ -56,26 +56,32 @@ for line in sys.stdin:
     threading.Thread(target=handle, args=(json.loads(line),)).start()
 """
 
+# A user of the range the runs have, which none of them gets during the tests.
+_ESCAPED_CODE_USER = "59999:59999"
+
 # The supervisor and the process of a run, as the kernel describes them. Waits
 # for a run to be there.
 _DESCRIBE_PROCESSES = """
 const fs = require("node:fs");
 const read = (pid, file) => fs.readFileSync(`/proc/${pid}/${file}`, "utf8");
 const describe = (pid) => ({
+  pid: Number(pid),
   status: Object.fromEntries(read(pid, "status").trim().split("\\n").map((l) => l.split(/:\\s*/))),
   environment: read(pid, "environ").split("\\0").filter(Boolean),
   oomScoreAdj: Number(read(pid, "oom_score_adj")),
 });
-const findRun = () => fs.readdirSync("/proc").filter((name) => /^\\d+$/.test(name)).find((pid) => {
-  try { return read(pid, "cmdline").endsWith("/src/run.ts\\0") && read(pid, "oom_score_adj") > 0 }
-  catch { return false }
+const find = (file) => fs.readdirSync("/proc").filter((name) => /^\\d+$/.test(name)).find((pid) => {
+  try {
+    const command = read(pid, "cmdline").split("\\0");
+    return command[0].endsWith("node") && command.at(-2).endsWith(file);
+  } catch { return false }
 });
 const endsAt = Date.now() + 5000;
 const timer = setInterval(() => {
-  const pid = findRun();
-  if (!pid && Date.now() < endsAt) return;
+  const run = find("src/run.ts");
+  if (!run && Date.now() < endsAt) return;
   clearInterval(timer);
-  console.log(JSON.stringify({ supervisor: describe(1), run: describe(pid) }));
+  console.log(JSON.stringify({ supervisor: describe(find("src/supervisor.ts")), run: describe(run) }));
 }, 10);
 """
 
@@ -135,9 +141,11 @@ class UserCodeSandbox:
         reply = self.start(code, trades=trades, kind=kind, deadline_s=deadline_s)
         return reply.result(timeout=deadline_s + 10)
 
-    def node(self, script: str, *, check: bool = True) -> str:
+    def node(self, script: str, *, user: str = _ESCAPED_CODE_USER, check: bool = True) -> str:
         """Run *script* with Node in the container, as code that escaped the engine could."""
-        return _docker("exec", self.container_id, "node", "-e", script, check=check).strip()
+        return _docker(
+            "exec", "-u", user, self.container_id, "node", "-e", script, check=check,
+        ).strip()
 
     def client_shell(self, command: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(
@@ -152,10 +160,17 @@ class UserCodeSandbox:
     def filesystem_changes(self) -> str:
         return _docker("diff", self.container_id).strip()
 
+    def look_at_processes(self) -> dict[str, Any]:
+        """Describe the supervisor and the run that is going on, with every privilege."""
+        processes: dict[str, Any] = json.loads(_docker(
+            "exec", "--privileged", "-u", "0", self.container_id, "node", "-e", _DESCRIBE_PROCESSES,
+        ))
+        return processes
+
     def describe_processes(self) -> dict[str, Any]:
         """The supervisor and a run, looked at while the run is going on."""
         endless = self.start("while (true);", trades=5)
-        processes: dict[str, Any] = json.loads(self.node(_DESCRIBE_PROCESSES))
+        processes = self.look_at_processes()
         endless.result(timeout=20)
         return processes
 

@@ -101,7 +101,7 @@ services/                  # Business-logic services
     time_format.py         # normalize_timestamp() — ISO-8601 → canonical UTC
   debug/                   # Debug webhook inbox service
     debug_app.py
-  console/                 # Web console UI (React + Mantine, built with Vite)
+  console_ui/              # Web console UI (React + Mantine, built with Vite)
     src/                   # api/ (client, queries, generated types) · auth/ · shell/ · components/ (shared UI) · notifiers/ · test/
     Dockerfile Caddyfile   # Image: caddy + the pre-built dist/ (no Node build on the droplet)
     dist/                  # Built bundle — gitignored; built and shipped by the CLI
@@ -186,11 +186,14 @@ Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and ph
 
 A user of the Google Sheet notifier writes a small JavaScript function that turns a trade into the cells of a sheet row. It runs in `services/user_code_sandbox/` and nowhere else.
 
-- **Three layers** — the code runs in QuickJS compiled to WebAssembly, which has no access to its host; that runs in a Node process started for one run and killed after 10 s; that runs in a container without network, secrets, capabilities or a writable disk. A fresh engine per trade and a fresh process per run leave nothing for the next one.
+- **Three layers** — the code runs in QuickJS compiled to WebAssembly, which has no access to its host; that runs in a Node process started for one run and killed after 10 s; that runs in a container without network, secrets or a writable disk. A fresh engine per trade and a fresh process per run leave nothing for the next one.
 - **The socket** — the container has no network, so `relays` reaches it through a Unix socket on a 64 KB in-memory volume, which `relays` mounts read-only. One connection per run, one line of JSON each way.
 - **The supervisor** takes the requests and runs one at a time, deliveries before previews. It is in the container and not in the relay, because a relay that restarts would forget the run it had started.
 - **The relay's client** (`relay_core/user_code_sandbox/`) has one deadline for the whole exchange and reads the reply as if the user's code had written it. `UserCodeError` and `SheetRowError` mean that the user's code failed, `SandboxError` that the container did.
-- **What remains** — every run has the same system user. Code that escaped both the engine and Node could read or change the trades of later runs.
+- **Every run has a system user of its own** (`runUser.ts`), so Linux refuses code that escaped both the engine and Node any access to another run, to the requests waiting in the supervisor and to the socket. For this, the supervisor is root in the container, with the three capabilities it needs to change user and to kill; the runs have none. After a run, everything of its user is killed before the next one starts. An init process clears away what is left of killed processes.
+- **What remains** — a hole in the engine together with a second one, in Linux itself or in the supervisor.
+
+A diagram and the path of a request are in [CONTRIBUTING.md](../CONTRIBUTING.md#user-code-sandbox).
 
 Rules: [services/user_code_sandbox/CLAUDE.md](../services/user_code_sandbox/CLAUDE.md).
 

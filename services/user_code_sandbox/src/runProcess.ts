@@ -1,14 +1,24 @@
 /** Starts the process of one run, and makes sure that it ends. */
 
 import { spawn } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { KILL_GRACE_MS, MAX_REPLY_BYTES, RUN_TIME_LIMIT_MS } from "./limits.ts";
 import { runError } from "./protocol.ts";
+import { takeRunUser, type RunUser } from "./runUser.ts";
 
 const APP_DIR = fileURLToPath(new URL("..", import.meta.url));
 const RUN_FILE = fileURLToPath(new URL("run.ts", import.meta.url));
+
+/**
+ * Starts the command after it as the first process that the kernel kills when
+ * memory runs out. The supervisor may not set this for the process of another user.
+ */
+const FIRST_TO_BE_KILLED = ["choom", "-n", "1000", "--"];
+
+/** Between two looks for processes of a run that has ended. */
+const LEFTOVER_CHECK_MS = 5;
 
 const NODE_OPTIONS = [
   // A second barrier only: Node's documentation says that it does not stop
@@ -23,19 +33,16 @@ const NODE_OPTIONS = [
 export interface RunProcessOptions {
   runFile?: string;
   nodeOptions?: string[];
+  /** The command that starts Node. */
+  startCommand?: string[];
+  /** `null` runs it as the current user: only root can start a process as another one. */
+  takeUser?: () => RunUser | null;
   timeLimitMs?: number;
   killGraceMs?: number;
-  /** Called with the process id before the process gets any input. */
-  makeFirstToBeKilled?: (pid: number) => void;
   /** Kills the process and whatever it started. */
   killProcess?: (pid: number) => void;
-  /** Called when a killed process is still there after the grace period. */
+  /** Called when a process of the run is still there after the grace period. */
   onStuck?: () => void;
-}
-
-/** When memory runs out, the kernel kills the process with the highest score. */
-function setHighestOomScore(pid: number): void {
-  writeFileSync(`/proc/${pid}/oom_score_adj`, "1000");
 }
 
 function exitSupervisor(): void {
@@ -44,8 +51,9 @@ function exitSupervisor(): void {
 }
 
 /**
- * Run the request in `requestLine` in a process of its own. Resolves with the
- * reply line once that process is gone, so the next run never overlaps it.
+ * Run the request in `requestLine` in a process and as a user of its own.
+ * Resolves with the reply line once every process of that user is gone, so the
+ * next run never overlaps it.
  * Aborting `signal` kills it.
  */
 export function runInOwnProcess(
@@ -54,15 +62,19 @@ export function runInOwnProcess(
   {
     runFile = RUN_FILE,
     nodeOptions = NODE_OPTIONS,
+    startCommand = FIRST_TO_BE_KILLED,
+    takeUser = takeRunUser,
     timeLimitMs = RUN_TIME_LIMIT_MS,
     killGraceMs = KILL_GRACE_MS,
-    makeFirstToBeKilled = setHighestOomScore,
     killProcess = killGroup,
     onStuck = exitSupervisor,
   }: RunProcessOptions = {},
 ): Promise<string> {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [...nodeOptions, runFile], {
+    const user = takeUser();
+    const [command, ...args] = [...startCommand, process.execPath, ...nodeOptions, runFile];
+    const child = spawn(command, args, {
+      ...(user && { uid: user.id, gid: user.id }),
       cwd: APP_DIR,
       // Nothing of the supervisor's environment. Dates are in UTC.
       env: { TZ: "UTC" },
@@ -77,7 +89,13 @@ export function runInOwnProcess(
     const kill = (reply: string): void => {
       failure ??= reply;
       if (child.pid !== undefined) killProcess(child.pid);
+      user?.killProcesses();
       graceTimer ??= setTimeout(onStuck, killGraceMs);
+    };
+    /** Not only its group: a process can leave it, but not change its user. */
+    const endUserProcesses = async (): Promise<void> => {
+      graceTimer ??= setTimeout(onStuck, killGraceMs);
+      while (user && user.killProcesses() > 0) await wait(LEFTOVER_CHECK_MS);
     };
 
     const timer = setTimeout(() => {
@@ -112,6 +130,15 @@ export function runInOwnProcess(
     child.on("exit", (exitCode) => {
       // Whatever the process started itself does not outlive it.
       if (child.pid !== undefined) killProcess(child.pid);
+      // A failure here ends the supervisor, and with it every process of the container.
+      void endUserProcesses().then(() => {
+        if (child.stdout.closed || failure !== null) finish(reply());
+        else {
+          child.stdout.once("close", () => {
+            finish(reply());
+          });
+        }
+      });
       const reply = (): string => {
         if (failure !== null) return failure;
         const output = Buffer.concat(chunks);
@@ -119,12 +146,6 @@ export function runInOwnProcess(
         if (exitCode === 0 && isOneLine) return output.toString("utf8");
         return crashed("The code ended the process it ran in, probably by using too much memory");
       };
-      if (child.stdout.readableEnded || failure !== null) finish(reply());
-      else {
-        child.stdout.once("close", () => {
-          finish(reply());
-        });
-      }
     });
 
     // The process can be gone before it has read everything.
@@ -132,13 +153,6 @@ export function runInOwnProcess(
     if (child.pid === undefined) return;
     if (signal.aborted) {
       abort();
-      return;
-    }
-    try {
-      makeFirstToBeKilled(child.pid);
-    } catch (error) {
-      console.error("The kill priority of a run could not be set:", error);
-      kill(crashed("The run could not be started"));
       return;
     }
     child.stdin.end(requestLine);
@@ -153,7 +167,7 @@ export function toLine(reply: object): string {
   return `${JSON.stringify(reply)}\n`;
 }
 
-function killGroup(pid: number): void {
+export function killGroup(pid: number): void {
   try {
     process.kill(-pid, "SIGKILL");
   } catch (error) {

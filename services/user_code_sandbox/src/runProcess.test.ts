@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 
-import { runInOwnProcess, type RunProcessOptions } from "./runProcess.ts";
+import { killGroup, runInOwnProcess, type RunProcessOptions } from "./runProcess.ts";
 
 // Inside the application: the process of a run can read nothing else.
 const scripts = mkdtempSync(join(import.meta.dirname, "..", "node_modules", ".run-process-test-"));
@@ -12,13 +12,16 @@ after(() => {
   rmSync(scripts, { recursive: true });
 });
 
+/** What needs root and Linux is tested on the container (tests/e2e). */
+const AS_CURRENT_USER: RunProcessOptions = { startCommand: [], takeUser: () => null };
+
 /** Run a script in place of run.ts. */
 async function runScript(source: string, options: RunProcessOptions = {}, signal?: AbortSignal) {
   const file = join(scripts, `${crypto.randomUUID()}.mjs`);
   writeFileSync(file, source);
   const line = await runInOwnProcess("the request", signal ?? new AbortController().signal, {
+    ...AS_CURRENT_USER,
     runFile: file,
-    makeFirstToBeKilled: () => undefined,
     ...options,
   });
   return JSON.parse(line) as { error?: { code: string; message: string } } & Record<
@@ -30,9 +33,11 @@ async function runScript(source: string, options: RunProcessOptions = {}, signal
 describe("runInOwnProcess", () => {
   it("runs the user's code of a request", async () => {
     const request = { kind: "preview", code: "return [a]", trades: [{ a: 1 }] };
-    const line = await runInOwnProcess(JSON.stringify(request), new AbortController().signal, {
-      makeFirstToBeKilled: () => undefined,
-    });
+    const line = await runInOwnProcess(
+      JSON.stringify(request),
+      new AbortController().signal,
+      AS_CURRENT_USER,
+    );
     assert.deepEqual(JSON.parse(line), { results: [{ cells: [1] }] });
   });
 
@@ -77,8 +82,9 @@ describe("runInOwnProcess", () => {
     let pid = 0;
     const reply = await runScript("while (true);", {
       timeLimitMs: 200,
-      makeFirstToBeKilled: (id) => {
+      killProcess: (id) => {
         pid = id;
+        killGroup(id);
       },
     });
     assert.equal(reply.error?.code, "timed_out");
@@ -135,10 +141,9 @@ describe("runInOwnProcess", () => {
     const reply = runScript("while (true);", {
       timeLimitMs: 100,
       killGraceMs: 50,
-      makeFirstToBeKilled: (id) => {
+      killProcess: (id) => {
         pid = id;
       },
-      killProcess: () => undefined,
       onStuck: () => {
         stuck.resolve(undefined);
       },
@@ -152,13 +157,9 @@ describe("runInOwnProcess", () => {
     assert.equal((await reply).error?.code, "timed_out");
   });
 
-  it("does not run the code when it cannot be made the first to be killed", async (test) => {
+  it("reports a process that cannot be started as a crash", async (test) => {
     test.mock.method(console, "error", () => undefined);
-    const reply = await runScript("process.stdin.on('end', () => console.log('{}')).resume()", {
-      makeFirstToBeKilled: () => {
-        throw new Error("no");
-      },
-    });
+    const reply = await runScript("console.log('{}')", { startCommand: ["/nowhere/command"] });
     assert.equal(reply.error?.code, "crashed");
   });
 });

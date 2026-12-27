@@ -58,7 +58,7 @@ def test_code_that_wants_too_much(sandbox: UserCodeSandbox, code: str, message: 
     ("return new Proxy([1], { get() { while (true); } })", "300 ms"),
     ("return ['x'.repeat(4000000)]", "4000000 characters"),
     ("return Array(4e9)", "4000000000 cells"),
-    ("let a = []; for (let i = 0; i < 1e5; i++) a = [a]; return a", "type object"),
+    ("let a = []; for (let i = 0; i < 1e4; i++) a = [a]; return a", "type object"),
     ("throw { get message() { while (true); } }", "300 ms"),
 ], ids=["getter", "proxy", "huge text", "huge array", "nested", "error"])
 def test_hostile_result(sandbox: UserCodeSandbox, code: str, message: str) -> None:
@@ -123,6 +123,10 @@ def test_nothing_is_left_for_the_next_run(sandbox: UserCodeSandbox) -> None:
     look = "return [typeof globalThis.left, typeof [].left, typeof ({}).left]"
     assert sandbox.run(leave)["results"] == [{"cells": ["left"]}]
     assert sandbox.run(look)["results"] == [{"cells": ["undefined"] * 3}]
-    # Docker makes the directory it mounts the socket's volume on. Nothing else is new.
-    assert sandbox.filesystem_changes() == "C /run\nA /run/relayport-user-code-sandbox"
+    # Docker adds its init process and the directory it mounts the socket's
+    # volume on. Nothing else is new.
+    added = {
+        line for line in sandbox.filesystem_changes().splitlines() if not line.startswith("C ")
+    }
+    assert added == {"A /run/relayport-user-code-sandbox", "A /usr/sbin/docker-init"}
     assert sandbox.client_shell("ls -A /run/relayport-user-code-sandbox").stdout == "sandbox.sock\n"

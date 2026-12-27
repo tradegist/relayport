@@ -13,6 +13,9 @@ from user_code_sandbox.tests.e2e.conftest import UserCodeSandbox
 
 _SOCKET_DIR = "/run/relayport-user-code-sandbox"
 _NO_CAPABILITIES = "0000000000000000"
+# CAP_KILL, CAP_SETGID and CAP_SETUID, by their numbers in Linux.
+_SUPERVISOR_CAPABILITIES = 1 << 5 | 1 << 6 | 1 << 7
+_SUPERVISOR_USER = "0:0"
 
 
 def _cgroup(sandbox: UserCodeSandbox, name: str) -> str:
@@ -36,18 +39,26 @@ def test_no_network(sandbox: UserCodeSandbox) -> None:
     assert set(codes.split()) <= {"ENETUNREACH", "EAI_AGAIN", "ENOTFOUND"}, codes
 
 
+def test_run_is_not_root(processes: dict[str, Any]) -> None:
+    status = processes["run"]["status"]
+    [user] = set(status["Uid"].split())
+    assert 20_000 <= int(user) <= 59_999
+    assert status["Gid"].split() == [user] * 4
+    assert status["Groups"] == ""
+
+
+def test_run_has_no_capability(processes: dict[str, Any]) -> None:
+    for capability_set in ("CapInh", "CapPrm", "CapEff", "CapAmb"):
+        assert processes["run"]["status"][capability_set] == _NO_CAPABILITIES, capability_set
+
+
+def test_supervisor_has_three_capabilities(processes: dict[str, Any]) -> None:
+    for capability_set in ("CapPrm", "CapEff", "CapBnd"):
+        assert int(processes["supervisor"]["status"][capability_set], 16) == _SUPERVISOR_CAPABILITIES
+
+
 @pytest.mark.parametrize("name", ["supervisor", "run"])
 class TestProcess:
-    def test_is_not_root(self, processes: dict[str, Any], name: str) -> None:
-        status = processes[name]["status"]
-        assert status["Uid"].split() == ["1000"] * 4
-        assert status["Gid"].split() == ["1000"] * 4
-
-    def test_has_no_capability(self, processes: dict[str, Any], name: str) -> None:
-        status = processes[name]["status"]
-        for capability_set in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"):
-            assert status[capability_set] == _NO_CAPABILITIES, capability_set
-
     def test_cannot_gain_privileges(self, processes: dict[str, Any], name: str) -> None:
         assert processes[name]["status"]["NoNewPrivs"] == "1"
 
@@ -69,7 +80,13 @@ def test_container_holds_no_secret(sandbox: UserCodeSandbox, processes: dict[str
     assert files == ["node_modules", "package.json", "src"]
 
 
-def test_only_the_socket_directory_is_writable(sandbox: UserCodeSandbox) -> None:
+@pytest.mark.parametrize(("user", "expected"), [
+    # /dev is in memory too, and belongs to root.
+    ("59999:59999", []), (_SUPERVISOR_USER, ["/dev", _SOCKET_DIR]),
+], ids=["run", "supervisor"])
+def test_a_run_can_write_nowhere_and_the_supervisor_only_in_memory(
+    sandbox: UserCodeSandbox, user: str, expected: list[str],
+) -> None:
     writable = json.loads(sandbox.node("""
         const mounts = fs.readFileSync("/proc/mounts", "utf8").trim().split("\\n").map((l) => l.split(" ")[1]);
         const usual = ["/", "/app", "/app/src", "/tmp", "/var/tmp", "/home/node", "/run", "/dev/shm", "/dev/mqueue"];
@@ -78,8 +95,8 @@ def test_only_the_socket_directory_is_writable(sandbox: UserCodeSandbox) -> None
           try { fs.writeFileSync(file, "x"); fs.unlinkSync(file); return true } catch { return false }
         };
         console.log(JSON.stringify([...new Set([...mounts, ...usual])].filter(isWritable)));
-    """))
-    assert writable == [_SOCKET_DIR]
+    """, user=user))
+    assert writable == expected
 
 
 def test_socket_directory_is_small(sandbox: UserCodeSandbox) -> None:
@@ -91,7 +108,7 @@ def test_socket_directory_is_small(sandbox: UserCodeSandbox) -> None:
         catch (error) {{ code = error.code }}
         fs.unlinkSync(file);
         console.log(JSON.stringify([bytes, code]));
-    """))
+    """, user=_SUPERVISOR_USER))
     assert written == [64 * 1024, "ENOSPC"]
 
 
