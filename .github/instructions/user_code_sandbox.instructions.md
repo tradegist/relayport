@@ -22,9 +22,9 @@ The container that runs the JavaScript a user writes for the columns of a Google
 
 ## Protocol
 
-One connection per run on `/run/relayport-user-code-sandbox/sandbox.sock`, one line of JSON each way, then it is closed. Closing it early cancels the run.
+One connection per run on `/run/relayport-user-code-sandbox/sandbox.sock`, one line each way, then it is closed. Closing it early cancels the run.
 
-- Request: `kind` (`delivery` or `preview`), `code` (the body of a function), `trades` (0 to 25 objects; their fields become globals). Without a trade the code is only parsed.
+- Request: `delivery` or `preview`, a space, then JSON with `code` (the body of a function) and `trades` (0 to 25 objects; their fields become globals). Without a trade the code is only parsed.
 - Reply: `results`, one per trade in order, each `cells` or `error` (`message`, `line`); or one `error` for the whole run, with a `code`: `invalid_request`, `syntax_error`, `timed_out`, `crashed`, `busy`. A delivery stops at its first failed trade.
 
 ## Rules (MANDATORY)
@@ -35,12 +35,13 @@ One connection per run on `/run/relayport-user-code-sandbox/sandbox.sock`, one l
 - **The fixed-size `WebAssembly.Memory` is the memory limit.** `setMemoryLimit` of `quickjs-emscripten` 0.32.0 does not limit the total (its issue 271). Do not replace one with the other without the memory tests.
 - **A fresh engine per trade, a fresh process and system user per run.** One user's trades must never reach another user: separate system users are what keeps code that escaped the engine and Node away from other runs, from the requests that wait in the supervisor, and from the socket. `tests/e2e/test_separate_runs.py` tries each of these. Keep the collection between trades: without it, about half of the runs that fill the memory of 25 engines were killed for the container's limit.
 - **The supervisor checks the separation at every start, and exits when anything is allowed**, before there is a socket. The tests run on another machine, and containers use the kernel of the machine they run on. A new thing that a run must not reach gets an attempt in `separationProbe.ts` and a case in `test_separate_runs.py`. Only "access denied" counts as a refusal: any other error proves nothing.
+- **The supervisor reads nothing of a request but its kind.** The rest comes from users and brokers, and is read in the process of the run: a queue full of large requests needs more memory to parse than the supervisor has.
 - **The supervisor is root with three capabilities** (`SETUID`, `SETGID`, `KILL`), because only root can start a process as another user. It must never run or evaluate anything of a user's. The runs have no capability. Do not add one, and do not run anything else as root.
 - **Kill by system user, never with `kill(-1)`**, which would stop every process of the developer who runs the tests.
 - **The kill is the time limit.** The engine only looks at the clock now and then: code that catches what stops it ran for 1.9 s against a limit of 300 ms. The next run starts only when no process of the previous run's user is left. If one stays, the supervisor exits and the container starts again.
 - **The container's restrictions in `docker-compose.yml` each have a test** in `tests/e2e/test_container.py`. A new mount, variable, capability or writable path fails one. Never give this container a secret, an env file or a network.
 - **Every limit is in `limits.ts`**, and those the relay checks as well are in `relay_core/user_code_sandbox/limits.py`. `test_limits.py` compares the two files.
-- **Never log the code, a cell or an error text.** They hold trade data. The supervisor logs counts, outcomes and durations.
+- **Never log the code, a cell or an error text.** They hold trade data. The supervisor logs sizes, outcomes and durations.
 - **TypeScript runs directly in Node, without a build**: only syntax that can be erased (no `enum`, no parameter properties), and imports name the `.ts` file.
 - **Two runtime packages, exact versions**: the engine's core and one build of it. The image installs them with `npm ci`, without install scripts. Adding one needs a reason: it would run next to hostile code.
 

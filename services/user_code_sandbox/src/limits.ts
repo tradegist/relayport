@@ -7,7 +7,7 @@
 /** The relay sends at most this many trades in one run. */
 export const MAX_TRADES = 25;
 export const MAX_CODE_BYTES = 10 * 1024;
-/** One line of JSON, the line break not counted. */
+/** The whole line, the line break not counted. */
 export const MAX_REQUEST_BYTES = 1024 * 1024;
 export const MAX_REPLY_BYTES = 1024 * 1024;
 

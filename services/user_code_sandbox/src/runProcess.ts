@@ -57,7 +57,7 @@ function exitSupervisor(): void {
  * Aborting `signal` kills it.
  */
 export function runInOwnProcess(
-  requestLine: string,
+  requestLine: Buffer,
   signal: AbortSignal,
   {
     runFile = RUN_FILE,

@@ -30,11 +30,11 @@ from relay_core.user_code_sandbox.client import UserCodeInput, run_user_code
 from relay_core.relay_id import RelayId
 from shared import Trade
 
-def make_input(n):
+def make_input(n, raw_fields):
     trade = Trade(
         orderId=str(n), symbol="AAPL", assetClass="equity", side="sell", price=10, volume=3,
         cost=30, fee=1, fillCount=1, execIds=[f"e{n}"], timestamp="2026-01-02T03:04:05Z",
-        source="flex", raw={"n": n},
+        source="flex", raw={"n": n, **{f"k{i}": i for i in range(raw_fields)}},
     )
     return UserCodeInput(trade=trade, broker="ibkr", relay_id=RelayId("ibkr"))
 
@@ -42,7 +42,8 @@ def handle(request):
     started_at = time.monotonic()
     try:
         results = run_user_code(
-            request["code"], [make_input(n) for n in range(request["trades"])],
+            request["code"],
+            [make_input(n, request["raw_fields"]) for n in range(request["trades"])],
             kind=request["kind"], deadline_s=request["deadline_s"],
         )
         reply = {"results": [dataclasses.asdict(result) for result in results]}
@@ -120,12 +121,14 @@ class UserCodeSandbox:
 
     def start(
         self, code: str, *, trades: int = 1, kind: str = "preview", deadline_s: float = 25,
+        raw_fields: int = 0,
     ) -> Future[dict[str, Any]]:
         """Send *code* through the relay's client; its results, or what it raised, come later."""
         request_id = next(self._next_id)
         request = {
             "id": request_id,
             "code": code, "trades": trades, "kind": kind, "deadline_s": deadline_s,
+            "raw_fields": raw_fields,
         }
         reply: Future[dict[str, Any]] = Future()
         self._replies[request_id] = reply

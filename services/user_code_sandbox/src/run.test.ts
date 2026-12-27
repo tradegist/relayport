@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { it } from "node:test";
+import { describe, it } from "node:test";
 import { setTimeout } from "node:timers/promises";
 
-import { runUserCode } from "./run.ts";
+import { answerRequest, runUserCode } from "./run.ts";
 
 void it("gives back the memory of an engine before the next trade", async (t) => {
   let created = 0;
@@ -31,4 +31,25 @@ void it("gives back the memory of an engine before the next trade", async (t) =>
   assert.equal(created, 5);
   // The last engine may still be there.
   assert.ok(givenBack >= 4, `only ${givenBack} of 5 engine memories were given back`);
+});
+
+describe("a request that is not valid", () => {
+  const request = (fields: object): string =>
+    `delivery ${JSON.stringify({ code: "return [1]", trades: [], ...fields })}`;
+  for (const [name, text, message] of [
+    ["text that is not JSON", "delivery nonsense", /not JSON/],
+    ["no object", "delivery null", /not an object/],
+    ["code that is not text", request({ code: 1 }), /code/],
+    ["code that is too long", request({ code: "x".repeat(10241) }), /longer than 10240/],
+    ["code with a NUL character", request({ code: "a\0b" }), /NUL/],
+    ["too many trades", request({ trades: Array(26).fill({}) }), /at most 25/],
+    ["a trade that is not an object", request({ trades: [1] }), /objects/],
+  ] as const) {
+    it(`is refused: ${name}`, async () => {
+      const reply = await answerRequest(Buffer.from(text));
+      assert.ok("error" in reply);
+      assert.equal(reply.error.code, "invalid_request");
+      assert.match(reply.error.message, message);
+    });
+  }
 });

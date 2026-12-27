@@ -106,6 +106,19 @@ def test_deliveries_go_before_previews(sandbox: UserCodeSandbox) -> None:
     assert preview.result()["started_at"] < delivery.result()["started_at"]
 
 
+def test_full_queue_of_large_requests(sandbox: UserCodeSandbox) -> None:
+    """The supervisor holds them all. Reading them would need more memory than it has."""
+    running = sandbox.start(_ENDLESS, trades=10)
+    time.sleep(0.5)
+    waiting = [
+        sandbox.start("return [raw.n]", trades=25, kind=kind, raw_fields=2_600, deadline_s=60)
+        for kind in ["delivery"] * 8 + ["preview"] * 4
+    ]
+    for run in waiting:
+        assert run.result(timeout=70).get("results") == [{"cells": [n]} for n in range(25)]
+    assert len(running.result(timeout=20)["results"]) == 10
+
+
 def test_code_sees_no_way_out(sandbox: UserCodeSandbox) -> None:
     reply = sandbox.run("""
         const names = ["process", "require", "fetch", "WebSocket", "Buffer", "WebAssembly", "std", "os"]

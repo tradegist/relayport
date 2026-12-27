@@ -64,8 +64,8 @@ That code comes from people we do not know, so it is treated as hostile. It runs
 │  run_user_code(code, trades)       │  has the secrets and the network
 │  checks every reply as hostile     │
 └───────────────┬────────▲───────────┘
-        request │        │ reply          Unix socket, one line of
-                ▼        │                JSON each way
+        request │        │ reply          Unix socket, one line
+                ▼        │                each way
 ┌─ LAYER 1: user_code_sandbox container ─────────────────────┐
 │  no network · no secrets · read-only disk · little memory  │
 │                                                            │
@@ -95,7 +95,7 @@ That code comes from people we do not know, so it is treated as hostile. It runs
 **The path of a request:**
 
 1. The relay sends the code and up to 25 trades. More would not fit in the 10 s of a run if each took its full 300 ms.
-2. The supervisor queues the request. When its turn comes, it starts a process with a system user that no other run has.
+2. The supervisor queues the request. It reads only whether it is a delivery or a preview: the rest could be large or hostile, and a crash there would stop everyone's runs. When its turn comes, it starts a process with a system user that no other run has.
 3. For each trade, that process makes a new engine and runs the code in it. A script of ours inside the engine checks the row and turns it into plain text. Reading a hostile value from outside could run more of the user's code.
 4. The process checks that text again, and sends the reply.
 5. The relay checks the reply once more, as if the user had written it.

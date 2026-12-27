@@ -1,6 +1,10 @@
 /**
- * What goes over the socket: one line of JSON each way, then the connection
- * is closed. The relay's side is services/relay_core/user_code_sandbox/.
+ * What goes over the socket: one line each way, then the connection is closed.
+ * A request is its kind, a space and JSON; a reply is JSON. The relay's side is
+ * services/relay_core/user_code_sandbox/.
+ *
+ * The kind is outside the JSON because it is all the supervisor reads. The rest
+ * comes from users and brokers, and is only read in the process of the run.
  */
 
 import { MAX_CODE_BYTES, MAX_TRADES } from "./limits.ts";
@@ -44,20 +48,25 @@ export function runError(
 
 export class InvalidRequestError extends Error {}
 
-export function parseRequest(line: string): RunRequest {
+/** Reads nothing after the kind. */
+export function readKind(line: Buffer): RunKind {
+  const kind = /^(delivery|preview) /.exec(line.toString("latin1", 0, 9))?.[1];
+  if (!kind) throw new InvalidRequestError("The request must start with delivery or preview");
+  return kind as RunKind;
+}
+
+export function parseRequest(line: Buffer): RunRequest {
+  const kind = readKind(line);
   let request: unknown;
   try {
-    request = JSON.parse(line);
+    request = JSON.parse(line.toString("utf8", kind.length + 1));
   } catch {
     throw new InvalidRequestError("The request is not JSON");
   }
   if (typeof request !== "object" || request === null) {
     throw new InvalidRequestError("The request is not an object");
   }
-  const { kind, code, trades } = request as Record<string, unknown>;
-  if (kind !== "delivery" && kind !== "preview") {
-    throw new InvalidRequestError("kind must be delivery or preview");
-  }
+  const { code, trades } = request as Record<string, unknown>;
   if (typeof code !== "string") throw new InvalidRequestError("code must be text");
   if (Buffer.byteLength(code) > MAX_CODE_BYTES) {
     throw new InvalidRequestError(`code is longer than ${MAX_CODE_BYTES} bytes`);

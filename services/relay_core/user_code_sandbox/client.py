@@ -104,7 +104,7 @@ def _build_request(code: str, inputs: Sequence[UserCodeInput], kind: RunKind) ->
         raise UserCodeRequestError("The code contains a NUL character")
     trades = [user_code_input.to_fields() for user_code_input in inputs]
     # ASCII only, with escapes: the text has no line break and is always valid UTF-8.
-    request = json.dumps({"kind": kind, "code": code, "trades": trades}).encode("ascii")
+    request = f"{kind} {json.dumps({'code': code, 'trades': trades})}".encode("ascii")
     if len(request) > MAX_REQUEST_BYTES:
         raise UserCodeRequestError(
             f"The trades need {len(request)} bytes: at most {MAX_REQUEST_BYTES} fit in one run"

@@ -348,6 +348,8 @@ Set `DROPLET_SIZE` in `.env.droplet` to control the droplet size. The relay is l
 DROPLET_SIZE=s-1vcpu-512mb   # $4/month (default)
 ```
 
+With the web console on, this size needs swap. `make deploy` in standalone mode creates a 2 GB swap file; on a shared droplet, check that there is one (`swapon --show`).
+
 ## Configuration
 
 Configuration is split across three environment files, plus an optional fourth for local development ([`.env.local`](#envlocal--local-only-overrides-never-pushed)). Templates are in `env_examples/` — `make setup` copies them to `.<name>` if missing.

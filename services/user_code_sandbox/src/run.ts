@@ -4,7 +4,13 @@
  */
 
 import { runInFreshEngine } from "./engine.ts";
-import { parseRequest, runError, type RunReply, type RunRequest } from "./protocol.ts";
+import {
+  InvalidRequestError,
+  parseRequest,
+  runError,
+  type RunReply,
+  type RunRequest,
+} from "./protocol.ts";
 
 export async function runUserCode({ kind, code, trades }: RunRequest): Promise<RunReply> {
   const collectGarbage = globalThis.gc;
@@ -31,9 +37,20 @@ export async function runUserCode({ kind, code, trades }: RunRequest): Promise<R
   return { results };
 }
 
+export async function answerRequest(line: Buffer): Promise<RunReply> {
+  let request: RunRequest;
+  try {
+    request = parseRequest(line);
+  } catch (error) {
+    if (error instanceof InvalidRequestError) return runError("invalid_request", error.message);
+    throw error;
+  }
+  return runUserCode(request);
+}
+
 if (import.meta.main) {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(chunk as Buffer);
-  const reply = await runUserCode(parseRequest(Buffer.concat(chunks).toString("utf8")));
+  const reply = await answerRequest(Buffer.concat(chunks));
   process.stdout.write(`${JSON.stringify(reply)}\n`);
 }

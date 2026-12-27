@@ -1123,12 +1123,13 @@ What was not checked:
 - **The forms in a browser.** Their HTML was compared in the test environment, which does no layout.
 - **No fill from a real broker, and not deployed.**
 
-**Pull request 2, the container that runs the user's code: implemented** (2026-12-27), not merged and not deployed. **Its memory is not measured on a droplet yet**, see "Open questions".
+**Pull request 2, the container that runs the user's code: implemented** (2026-12-27), not merged and not deployed. Its memory was measured on a droplet of 512 MB, see "The memory of the container" below.
 
 What was built:
 
 - **`services/user_code_sandbox/`**: a main process that takes requests on a Unix socket and never runs a user's code, one process per run, and in it one engine per trade. Node 26 and `quickjs-emscripten` 0.32.0. The protocol and the rules are in its `CLAUDE.md`.
 - **One run at a time, and deliveries before previews, are enforced in the container.** A relay that restarts would forget the run it had started. A running preview is not interrupted for a delivery. At most 8 deliveries and 4 previews wait; the next one is refused.
+- **The main process reads only whether a request is a delivery or a preview.** The rest is read in the process of the run.
 - **Every run has a system user of its own.** Linux refuses it any access to another run, to the requests that wait in the main process, and to the socket. It can write nowhere. **The main process checks this at every start**, on the kernel it really runs on, and refuses to run any code when it does not hold.
 - **A run over its time is killed with everything it started**, and the next one starts when nothing of its system user is left. If something is still there after 2 s, the container stops and Docker starts it again. A client that closes its connection cancels its run.
 - **The relay's client**, `relay_core/user_code_sandbox/`: one deadline for the whole exchange (25 s for a delivery, 15 s for a preview), and strict checks of the reply.
@@ -1143,24 +1144,42 @@ What was found on the way:
 - **The memory of an engine is only given back by a garbage collection**, so a run asks for one after each trade. Without it, the process of a run that fills 25 engines peaked at about 165 MB instead of 120 MB (files of Node that the kernel can drop included), and 4 of 8 were killed at a limit of 128 MB.
 - **The engine has a known memory bug that a user's code can reach** (its issue 285), without a release that fixes it. What it corrupts is the engine's own memory. This is why everything that leaves the engine is checked again outside it.
 - **A process that a killed run leaves behind keeps an entry in the process list** until something collects it, and entries count towards the container's limit. The container has an init process for this (`init: true`).
+- **Ubuntu refuses to open the memory of another process even to the same system user** (its Yama setting); Docker on a Mac does not. The test that shows what the separate system users add therefore leaves that attempt out of its comparison.
 - **`/dev/shm` stays writable in a read-only container** unless `ipc: none` is set.
-- **The kill priority is not absolute.** With a limit of 96 MB, the main process was killed in one of two tries; at 128 MB, in none of four. Docker then starts the container again, and the run counts as a failure of the container, not of the user's code.
+- **A full queue of large requests stopped the main process**, without any hostile code: it parsed and kept 13 requests of 1 MB in its 32 MB of JavaScript memory. Found on the droplet. This is why it no longer reads them.
+- **The kill priority is not absolute.** With a limit of 96 MB on the Mac, the main process was killed in one of two tries; at 128 MB, in none of four. Docker then starts the container again, and the run counts as a failure of the container, not of the user's code.
+
+**The memory of the container** was measured on 2026-12-27 on a DigitalOcean Basic droplet (`s-1vcpu-512mb`, x86_64, 458 MB usable, 2 GB of swap from `cloud-init.sh`, Ubuntu 24.04, kernel 6.8, Docker 29.10). Next to it ran Caddy, the relay, the console, the market data and the debug containers, while the console page and the sign-in were requested. Each limit got two rounds of ordinary and hostile code, then a full queue of requests of 1 MB:
+
+| Limit | Peak | Runs | Killed for memory | Least memory available on the droplet | Most swap in use |
+| --- | --- | --- | --- | --- | --- |
+| 96 MB | 96 MB | Failed in the full queue: one killed, three without an answer in 60 s, three over a time limit | 1 | 73 MB | 318 MB |
+| 112 MB | 112 MB | As expected | 0 | 85 MB | 319 MB |
+| 128 MB | 128 MB | As expected | 0 | 99 MB | 310 MB |
+| 160 MB | 142 MB | As expected | 0 | 98 MB | 321 MB |
+| 192 MB | 142 MB | As expected | 0 | 105 MB | 317 MB |
+
+- **The limit is 128 MB.** At most 93 MB of the peak cannot be dropped; the rest is files that the kernel reads again when it needs them. More memory made nothing faster.
+- **Idle, it used 37 MB** a minute after its start, 24 MB of it not files; after the measurements, 69 MB and 41 MB.
+- **A droplet of 512 MB is enough, with its swap file.** The console page took at most 0.7 s and a sign-in at most 1.3 s during the attacks. Up to 321 MB of swap was in use, so a droplet without that file would be too small.
 
 What was checked:
 
-- `make lint`, `make typecheck` and `make test` pass (1948 Python tests, 115 UI tests, 91 tests of the container's code).
-- The E2E suite passes with the attack tests in it (69 passed; the 2 listener tests are skipped as usual).
+- `make lint`, `make typecheck` and `make test` pass (1948 Python tests, 115 UI tests, 94 tests of the container's code).
+- The E2E suite passes with the attack tests in it (70 passed; the 2 listener tests are skipped as usual).
+- The attack tests also pass on the droplet (52 passed), and the check at the start of the container passes on its kernel.
 - **The attacks**: an endless loop, a runaway regular expression, endless recursion, excessive memory use in three ways, hostile results (getters, proxies, huge and nested values), a way out to the network, the files, the environment and the processes, something left behind for the next run, one run that tries to read, change, stop or outlive another or to use the socket, and a container that answers too slowly, too much, with garbage or not at all.
-- **94 protections were removed one at a time, and a test failed for each**: 35 against the real container, 59 in the tests of its code and of the relay's client. The collection between trades was first missed by the tests and got one of its own.
+- **98 protections were removed one at a time, and a test failed for each**: 36 against the real container, 62 in the tests of its code and of the relay's client. The collection between trades was first missed by the tests and got one of its own.
 - Type safety was checked by breaking it, in the container's code, the relay's client and the attack tests.
 
 What was not checked:
 
-- **Memory on x86 and next to the other containers.** On Linux in a virtual machine on a Mac (arm64), the container used 13 to 19 MB idle, and up to about 71 MB during a run of 25 hostile trades.
+- **Memory with a real broker connected.** The droplet had no broker adapter loaded, and one user.
+- **A full queue can take longer than the relay waits**, which is 25 s for a delivery and 15 s for a preview. Measured on the droplet with one run going on, 8 deliveries and 4 previews waiting, each with 25 trades (325 in all). With ordinary trades (9 KB for 25), the last delivery was answered after 18 s and the last preview after 26 s. With trades of about 37 KB each (1 MB for 25), it was 31 s and 44 s. The queue of pull request 5 must send a delivery that got no answer again later.
 - **The CI job itself**: it has not run yet. Its command, `make user-code-sandbox-attack`, was run by hand.
 - **A run that was cut off for no known reason.** Once, a test's run of 1.3 s ended after 14.9 s as over its time, about a minute after Docker's virtual machine had started on the Mac. 34 repeats passed. Probably a pause of the whole machine; not proven.
 - **Code that escapes the engine.** The tests act as such code from inside the container; no escape was found or tried against the engine's memory bug.
-- **Deploying it**: the image was not built on a droplet, and the CLI's profile was only checked by unit tests.
+- **Deploying it with the CLI**: the image was built and started on the droplet by hand, and the CLI's profile was only checked by unit tests.
 
 ### Phase 3 — Trades history
 
@@ -1194,7 +1213,6 @@ What was not checked:
 - **Google Sheet: writing with a picked file is not tested.** The test of 2026-12-26 showed that Google returns the file id. That the token can then write to the file is what Google's reference says, not something seen. Pull request 3 checks it by hand.
 - **Google Sheet: does revoking and reconnecting keep the files?** Google does not say. The design asks for the files again and checks each one. To see in pull request 3.
 - **Google Sheet: PKCE with this picker.** Google's metadata lists it, but no page shows the two together. To confirm in pull request 3. If the picker refuses it, decide again.
-- **Google Sheet: the memory of the user code sandbox.** Measured on Linux in a virtual machine on a Mac (arm64) only. The limit of 128 MB comes from that and holds there, without much to spare. Still to measure before pull request 2 is merged: an x86 droplet of 512 MB, next to the other containers, idle and with hostile code.
 - **Google Sheet: "0 days" does not mean that nothing is stored.** The setting covers the queue. The latest trade of each source has its own setting on the relay, and the fill audit log keeps 30 days of trades, readable (see "The fill audit log is readable"). Until the audit log is settled, the form must say what the setting covers.
 - **Google Sheet: dates.** A cell is text, a number, a boolean or empty, so a timestamp is written as text. Real date cells, and in which time zone, were not decided.
 - **Google Sheet: a tab the user turned into a table.** Google can append to a table by its own id. What appending by tab id does below a table was not checked, nor which errors Google returns for a deleted or a protected tab. Pull request 3 looks at both.

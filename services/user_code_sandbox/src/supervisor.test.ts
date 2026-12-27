@@ -35,8 +35,8 @@ async function send(path: string, text: string): Promise<string> {
   return reply;
 }
 
-function request(fields: object = {}): string {
-  return `${JSON.stringify({ kind: "delivery", code: "return [1]", trades: [], ...fields })}\n`;
+function request(kind = "delivery", trades: unknown[] = []): string {
+  return `${kind} ${JSON.stringify({ code: "return [1]", trades })}\n`;
 }
 
 const answer: Run = () => Promise.resolve('{"results":[]}\n');
@@ -47,18 +47,9 @@ describe("the supervisor", () => {
   });
 
   for (const [name, text, message] of [
-    ["text that is not JSON", "nonsense\n", /not JSON/],
-    ["an unknown kind", request({ kind: "other" }), /kind/],
-    ["code that is not text", request({ code: 1 }), /code/],
-    ["code that is too long", request({ code: "x".repeat(10241) }), /longer than 10240/],
-    ["code with a NUL character", request({ code: "a\0b" }), /NUL/],
-    ["too many trades", request({ trades: Array(26).fill({}) }), /at most 25/],
-    ["a trade that is not an object", request({ trades: [1] }), /objects/],
-    [
-      "a request that is too long",
-      request({ trades: [{ a: "x".repeat(1024 * 1024) }] }),
-      /longer than 1048576/,
-    ],
+    ["a request without a kind", "{}\n", /must start with/],
+    ["an unknown kind", request("other"), /must start with/],
+    ["a request that is too long", request("preview", ["x".repeat(1024 * 1024)]), /longer than/],
   ] as const) {
     it(`refuses ${name}`, async (test) => {
       const reply = JSON.parse(await send(await start(test, answer), text)) as {
@@ -69,17 +60,22 @@ describe("the supervisor", () => {
     });
   }
 
+  it("passes a request on without reading it", async (test) => {
+    const path = await start(test, (line) => Promise.resolve(line.toString()));
+    assert.equal(await send(path, "preview not JSON\n"), "preview not JSON");
+  });
+
   it("does not wait for a request that never comes", async (test) => {
     const path = await start(test, answer, 50);
-    assert.match(await send(path, '{"kind":'), /did not arrive in time/);
+    assert.match(await send(path, "deliv"), /did not arrive in time/);
   });
 
   it("answers busy when too many runs wait", async (test) => {
     const path = await start(test, () => new Promise<string>(() => undefined));
     const sockets = Array.from({ length: 5 }, () => connect(path));
-    for (const socket of sockets) socket.write(request({ kind: "preview" }));
+    for (const socket of sockets) socket.write(request("preview"));
     await wait(50);
-    assert.match(await send(path, request({ kind: "preview" })), /"busy"/);
+    assert.match(await send(path, request("preview")), /"busy"/);
     for (const socket of sockets) socket.destroy();
   });
 

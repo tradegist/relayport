@@ -93,7 +93,8 @@ services:
     # Clears away the processes that a killed run leaves. They would count
     # towards pids_limit until no run could start.
     init: true
-    # The same value twice: no swap.
+    # Measured on a droplet of 512 MB: runs fail at 96 MB, and more than 128 MB
+    # gains nothing. The same value twice: no swap.
     mem_limit: 128m
     memswap_limit: 128m
     cpus: 0.5

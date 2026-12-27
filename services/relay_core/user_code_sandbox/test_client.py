@@ -101,8 +101,9 @@ def test_sends_the_trade_as_a_webhook_names_it(start_sandbox: StartSandbox) -> N
     assert rows == [SheetRow(["AAPL", -3])]
     [line] = sandbox.requests
     assert line.count(b"\n") == 1
-    request = json.loads(line)
-    assert (request["kind"], request["code"]) == ("delivery", code)
+    kind, _, content = line.partition(b" ")
+    request = json.loads(content)
+    assert (kind, request["code"]) == (b"delivery", code)
     [trade] = request["trades"]
     assert trade["volume"] == -3
     assert trade["cost"] == 30

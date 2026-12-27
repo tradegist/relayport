@@ -19,11 +19,15 @@ const AS_CURRENT_USER: RunProcessOptions = { startCommand: [], takeUser: () => n
 async function runScript(source: string, options: RunProcessOptions = {}, signal?: AbortSignal) {
   const file = join(scripts, `${crypto.randomUUID()}.mjs`);
   writeFileSync(file, source);
-  const line = await runInOwnProcess("the request", signal ?? new AbortController().signal, {
-    ...AS_CURRENT_USER,
-    runFile: file,
-    ...options,
-  });
+  const line = await runInOwnProcess(
+    Buffer.from("the request"),
+    signal ?? new AbortController().signal,
+    {
+      ...AS_CURRENT_USER,
+      runFile: file,
+      ...options,
+    },
+  );
   return JSON.parse(line) as { error?: { code: string; message: string } } & Record<
     string,
     unknown
@@ -32,9 +36,9 @@ async function runScript(source: string, options: RunProcessOptions = {}, signal
 
 describe("runInOwnProcess", () => {
   it("runs the user's code of a request", async () => {
-    const request = { kind: "preview", code: "return [a]", trades: [{ a: 1 }] };
+    const request = `preview ${JSON.stringify({ code: "return [a]", trades: [{ a: 1 }] })}`;
     const line = await runInOwnProcess(
-      JSON.stringify(request),
+      Buffer.from(request),
       new AbortController().signal,
       AS_CURRENT_USER,
     );

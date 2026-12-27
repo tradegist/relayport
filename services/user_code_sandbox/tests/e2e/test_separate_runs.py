@@ -53,9 +53,12 @@ def test_run_cannot_reach_another_run_or_the_supervisor(sandbox: UserCodeSandbox
     from_other_run = _try_to_reach(sandbox, run["pid"], user=other_user)
     to_supervisor = _try_to_reach(sandbox, supervisor["pid"], user=_user_of(run))
     # The same attempts work on a process of the same user: they would find a gap.
+    # Its memory is left out: Ubuntu also refuses that between two processes of
+    # one user (kernel.yama.ptrace_scope), Docker on a Mac does not.
     from_same_user = _try_to_reach(sandbox, run["pid"], user=_user_of(run))
     endless.result(timeout=20)
-    assert set(from_same_user.values()) == {"allowed"}, from_same_user
+    for attempt in ("read its environment", "list its files", "stop it"):
+        assert from_same_user[attempt] == "allowed", from_same_user
     assert set(from_other_run.values()) <= {"EACCES", "EPERM"}, from_other_run
     assert set(to_supervisor.values()) <= {"EACCES", "EPERM"}, to_supervisor
 

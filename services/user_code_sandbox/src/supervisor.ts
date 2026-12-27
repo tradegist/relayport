@@ -1,6 +1,7 @@
 /**
  * The container's main process: takes requests on a Unix socket and starts
- * one process per run. It never runs a user's code itself.
+ * one process per run. It never runs a user's code itself, and reads nothing of
+ * a request but its kind.
  */
 
 import { rmSync } from "node:fs";
@@ -13,7 +14,7 @@ import {
   MAX_WAITING_PREVIEWS,
   REQUEST_TIME_LIMIT_MS,
 } from "./limits.ts";
-import { InvalidRequestError, parseRequest, runError, type RunRequest } from "./protocol.ts";
+import { InvalidRequestError, readKind, runError, type RunKind } from "./protocol.ts";
 import { runInOwnProcess, toLine } from "./runProcess.ts";
 import { RunQueue } from "./runQueue.ts";
 import { findSeparationProblems } from "./separationCheck.ts";
@@ -22,7 +23,7 @@ const SOCKET_PATH = "/run/relayport-user-code-sandbox/sandbox.sock";
 /** The runs that can wait, the one that runs, and a few that are being answered. */
 const MAX_CONNECTIONS = MAX_WAITING_DELIVERIES + MAX_WAITING_PREVIEWS + 8;
 
-type Run = (requestLine: string, signal: AbortSignal) => Promise<string>;
+type Run = (requestLine: Buffer, signal: AbortSignal) => Promise<string>;
 
 export function createSupervisor(
   run: Run = runInOwnProcess,
@@ -47,15 +48,15 @@ export function createSupervisor(
 
     readRequest(socket, requestTimeLimitMs)
       .then((line) => {
-        const request = parseRequest(line);
-        takeOutOfQueue = queue.add(request.kind, async () => {
+        const kind = readKind(line);
+        takeOutOfQueue = queue.add(kind, async () => {
           const startedAt = performance.now();
           const reply = await run(line, hangUp.signal);
-          logRun(request, reply, performance.now() - startedAt);
+          logRun(kind, line.length, reply, performance.now() - startedAt);
           socket.end(reply);
         });
         if (!takeOutOfQueue) {
-          console.warn(`A ${request.kind} was refused: too many are waiting`);
+          console.warn(`A ${kind} was refused: too many are waiting`);
           socket.end(toLine(runError("busy", "Too many runs are waiting")));
         }
       })
@@ -71,7 +72,7 @@ export function createSupervisor(
 }
 
 /** Resolve with the first line the client sends. */
-function readRequest(socket: Socket, timeLimitMs: number): Promise<string> {
+function readRequest(socket: Socket, timeLimitMs: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let byteCount = 0;
@@ -84,7 +85,7 @@ function readRequest(socket: Socket, timeLimitMs: number): Promise<string> {
       // Keeps reading, so that a client that hangs up is noticed.
       socket.resume();
       if (error) reject(error);
-      else resolve(Buffer.concat(chunks).toString("utf8"));
+      else resolve(Buffer.concat(chunks));
     };
     const onData = (chunk: Buffer): void => {
       const lineEnd = chunk.indexOf("\n");
@@ -103,11 +104,11 @@ function readRequest(socket: Socket, timeLimitMs: number): Promise<string> {
   });
 }
 
-/** Counts and outcomes only: the code, the cells and the errors belong to the user. */
-function logRun(request: RunRequest, reply: string, durationMs: number): void {
+/** Sizes and outcomes only: the code, the cells and the errors belong to the user. */
+function logRun(kind: RunKind, byteCount: number, reply: string, durationMs: number): void {
   const outcome = /^\{"error":\{"code":"([a-z_]{1,20})"/.exec(reply)?.[1] ?? "done";
   console.log(
-    `${request.kind} of ${request.trades.length} trade(s): ${outcome} in ${Math.round(durationMs)} ms`,
+    `${kind} of ${Math.ceil(byteCount / 1024)} KB: ${outcome} in ${Math.round(durationMs)} ms`,
   );
 }
 
