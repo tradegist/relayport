@@ -15,7 +15,7 @@ Modules:
     sessions    — SQL of the sessions table
     notifiers   — SQL of the notifiers table (``OwnedNotifiers``), and the
                   env-import marker
-    migration   — makes the file from one without a schema version
+    all_owners  — changes the encryption key of every owner's notifiers, at startup
 
 What belongs to a user (today the notifiers) is reached only through a
 store object bound to that user's ``OwnerId`` (see ``relay_core.owner_id``).

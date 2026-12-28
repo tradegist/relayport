@@ -8,8 +8,8 @@ and ``previous_key_check`` to tell when a previous key can be deleted.
 from pathlib import Path
 
 from relay_core.console_db.all_owners import find_notifier_key_ids_of_all_owners
+from relay_core.console_db.connection import KEY_ID_MARKER
 from relay_core.console_db.connection import MARKERS_TABLE as CONSOLE_MARKERS_TABLE
-from relay_core.console_db.migration import KEY_ID_MARKER
 from relay_core.console_db.settings import get_console_db_path
 from relay_core.deliveries.all_owners import find_payload_key_ids_of_all_owners
 from relay_core.deliveries.settings import get_deliveries_db_path

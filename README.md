@@ -899,7 +899,7 @@ The console db is a SQLite file (`console.sqlite`) on the `relay-config` Docker 
 
 Every notifier and every delivery record belongs to a user. The admin is the only user today and owns all of them.
 
-**Upgrading from a version that kept `console.db` and `deliveries.db`.** Those two files have no schema version and no owners. On its first start, the relay copies each one into a new file next to it (`console.sqlite`, `deliveries.sqlite`), encrypts what is secret in it, and gives every notifier and delivery record to the admin. Nothing is sent again: the copy keeps the delivery records. **Once everything in the new files was read back, the relay deletes the two old ones, because they hold the secrets in readable form. There is no way back to an older version from then on**, unless you kept a backup of the `relay-config` volume. An old file that was copied by an earlier version is not deleted: a warning at each start names it, and you delete it by hand. The relay refuses to start on a console or deliveries file written by a newer version.
+**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again). Deleting the deliveries db loses the delivery records and the retries that were waiting.
 
 ### Using it
 
@@ -979,7 +979,7 @@ rm -f .secrets/encryption_key .secrets/encryption_key.previous
 make sync
 ```
 
-The relay then imports the notifiers from env again, as on a first boot. The delivery history and the retries that were waiting are gone. Trades already marked as processed are not sent again. If a `console.db` of an older version is still on the volume, the new files are made from it.
+The relay then imports the notifiers from env again, as on a first boot. The delivery history and the retries that were waiting are gone. Trades already marked as processed are not sent again.
 
 A local or E2E stack keeps its databases when you delete its key file, and then does not start. Restore the file, or delete that stack's `relay-config` volume.
 

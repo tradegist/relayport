@@ -7,9 +7,8 @@ module opens the file and has each of them create its table.
 
 The file carries a schema version (see ``relay_core.versioned_db``): a file
 with another version is refused. A new table, column or index means a new
-``SCHEMA_VERSION`` and a step that brings a file of the previous version to
-it; a new table also adds its module, one call in ``create_schema`` and an
-entry in ``OWNED_TABLES`` or ``GLOBAL_TABLES``.
+``SCHEMA_VERSION``; a new table also adds its module, one call in
+``create_schema`` and an entry in ``OWNED_TABLES`` or ``GLOBAL_TABLES``.
 
 Notifier settings and secrets are stored encrypted (``notifiers.py``), and
 the file is created owner-only.
@@ -21,24 +20,27 @@ caller opens its own connection inside the thread that uses it (see
 
 import contextlib
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from pathlib import Path
 
 from relay_core.markers import create_markers_table
-from relay_core.versioned_db import UpgradeStep, open_versioned_db
+from relay_core.versioned_db import open_versioned_db
 
 from .notifiers import create_notifiers_table
 from .sessions import create_sessions_table
 from .settings import get_console_db_path
 from .users import create_users_table
 
-# Version 1 holds notifier settings and secrets in plaintext (``migration.py``).
 SCHEMA_VERSION = 2
 
 FILE_DESCRIPTION = "The console db"
 
 # Key/value markers that belong to no table of their own.
 MARKERS_TABLE = "console_meta"
+
+# The marker that names the key the console db is encrypted with, so that a
+# start with another key is refused even when no notifier is stored.
+KEY_ID_MARKER = "encryption_key_id"
 
 # Every table is one or the other. A table whose rows belong to a user has
 # an ``owner_id`` column and is read and written through a store object
@@ -57,14 +59,11 @@ def create_schema(conn: sqlite3.Connection) -> None:
     create_sessions_table(conn)
 
 
-def init_db(
-    db_path: str | None = None, *, upgrade_steps: Mapping[int, UpgradeStep] | None = None,
-) -> sqlite3.Connection:
+def init_db(db_path: str | None = None) -> sqlite3.Connection:
     """Open (or create) the console db and return a connection.
 
     Called on every connection open: the steady state is one read of the
-    file's schema version. *upgrade_steps* is for the startup code only
-    (``migration.py``).
+    file's schema version.
 
     Raises:
         SchemaVersionError: When the file has another schema version.
@@ -74,16 +73,13 @@ def init_db(
         schema_version=SCHEMA_VERSION,
         create_schema=create_schema,
         file_description=FILE_DESCRIPTION,
-        upgrade_steps=upgrade_steps,
     )
 
 
 @contextlib.contextmanager
-def connect(
-    db_path: str | None = None, *, upgrade_steps: Mapping[int, UpgradeStep] | None = None,
-) -> Iterator[sqlite3.Connection]:
+def connect(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
     """Open a connection for the current thread and close it afterwards."""
-    conn = init_db(db_path, upgrade_steps=upgrade_steps)
+    conn = init_db(db_path)
     try:
         yield conn
     finally:

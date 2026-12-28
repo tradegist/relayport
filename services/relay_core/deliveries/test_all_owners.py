@@ -1,14 +1,17 @@
-"""Unit tests for the retry worker's jobs over every owner's delivery rows."""
+"""Unit tests for the jobs that go through every owner's delivery rows."""
 
 import tempfile
 import unittest
 from pathlib import Path
 
 from relay_core.deliveries.all_owners import (
+    encrypt_payloads_of_all_owners,
     list_due_retries_of_all_owners,
     prune_deliveries_of_all_owners,
 )
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries, connect
+from relay_core.encryption.keys import EncryptionKeys
+from relay_core.encryption.test_support import OTHER_KEY, TEST_KEY
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
@@ -114,6 +117,33 @@ class TestPruneDeliveriesOfAllOwners(_AllOwnersTestCase):
             row[0] for row in self.conn.execute("SELECT delivery_id FROM deliveries")
         }
         self.assertEqual(remaining, {"old-retrying", "recent"})
+
+
+class TestEncryptPayloadsOfAllOwners(_AllOwnersTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        for owner_id in (_OWNER, _OTHER_OWNER):
+            self._record_retrying("d1", owner_id=owner_id)
+
+    def _change_key(self) -> list[OwnerId]:
+        """Encrypt with the new key. Returns the owners of the unreadable rows."""
+        result = encrypt_payloads_of_all_owners(self.conn, EncryptionKeys(OTHER_KEY, TEST_KEY))
+        self.assertEqual(result.written_count + len(result.unreadable), 2)
+        return [retry.owner_id for retry in result.unreadable]
+
+    def test_unreadable_payload_is_reported_and_the_others_are_encrypted(self) -> None:
+        self.conn.execute(
+            "UPDATE deliveries SET payload ="
+            " (SELECT payload FROM deliveries WHERE owner_id = ?) WHERE owner_id = ?",
+            (_OWNER, _OTHER_OWNER),
+        )
+        self.assertEqual(self._change_key(), [_OTHER_OWNER])
+
+    def test_plaintext_is_unreadable(self) -> None:
+        self.conn.execute(
+            "UPDATE deliveries SET payload = '{}' WHERE owner_id = ?", (_OTHER_OWNER,),
+        )
+        self.assertEqual(self._change_key(), [_OTHER_OWNER])
 
 
 if __name__ == "__main__":

@@ -6,10 +6,10 @@ payload that reached some notifiers but not others:
 
     store.py       — SQLite persistence (``/data/config/deliveries.sqlite``):
                      the schema, and one owner's rows (``OwnedDeliveries``)
-    all_owners.py  — the retry worker's jobs over every owner's rows
+    all_owners.py  — the retry worker's jobs over every owner's rows, and the
+                     change of their encryption key at startup
     recorder.py    — what ``notify()`` writes while it dispatches
     retries.py     — the background worker that re-sends ``retrying`` rows
-    migration.py   — makes the file from one without a schema version
     settings.py    — env getters
 
 Every row belongs to the owner of the relay that sent the payload (see
