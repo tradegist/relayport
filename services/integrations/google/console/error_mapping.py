@@ -31,7 +31,8 @@ from .call_queue import GoogleCallQueueFullError
 log = logging.getLogger("console.google")
 
 # One message for a ``state`` that is unknown, used, expired or someone
-# else's, and for a code Google refuses.
+# else's, for a code Google refuses, and for a sign-in that a disconnect
+# overlapped: the disconnect can be another user's, which no answer may tell.
 SIGN_IN_NOT_VALID = "This Google sign-in is no longer valid. Start it again"
 
 # Sent with a 429 when every place is taken: a call lasts a few seconds.
@@ -69,9 +70,7 @@ def google_errors_as_api_errors() -> Iterator[None]:
             "Disconnect one first",
         ) from None
     except SignInOverlapsDisconnectError:
-        raise ApiError(
-            409, "This Google account was disconnected during the sign-in. Start it again",
-        ) from None
+        raise ApiError(400, SIGN_IN_NOT_VALID) from None
     except ConnectionEndedError:
         raise ApiError(
             409, "RelayPort no longer has access to this Google account. Reconnect it",

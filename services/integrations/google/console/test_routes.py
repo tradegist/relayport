@@ -312,8 +312,38 @@ class TestCompleteSignIn(GoogleRoutesTestCase):
         back = await self.go_to_google(self.auth)
         resp = await self.client.delete(f"{CONNECTIONS_PATH}/{connection_id}", headers=self.auth)
         self.assertEqual(resp.status, 204)
-        await self.assert_refused(await self.complete(self.auth, back), 409, "disconnected")
+        await self._assert_state_refused(self.auth, back)
         self.assertEqual(await self.list_connections(self.auth), [])
+
+    async def test_disconnect_of_another_user_during_the_sign_in_is_not_told(self) -> None:
+        """The answer is the one of a ``state`` that was never given."""
+        self.add_user("user@example.com", "another-long-password")
+        user = await self._login("another-long-password", "user@example.com")
+        connection_id = await self.connect_account(self.auth)
+        back = await self.go_to_google(user)
+        resp = await self.client.delete(f"{CONNECTIONS_PATH}/{connection_id}", headers=self.auth)
+        self.assertEqual(resp.status, 204)
+        overlapped = await self.complete(user, back)
+        unknown = await self.complete(user, GoogleReturn("x" * 43, back.code, FILE_ID))
+        self.assertEqual(
+            (overlapped.status, await overlapped.text()), (unknown.status, await unknown.text()),
+        )
+        self.assertEqual(overlapped.status, 400)
+        self.assertEqual(await self.list_connections(user), [])
+
+    async def test_user_deleted_during_the_sign_in(self) -> None:
+        back = await self.go_to_google(self.auth)
+
+        def delete_user() -> None:
+            with connect(self.db_path) as conn:
+                conn.execute("DELETE FROM users WHERE id = ?", (self.admin_owner_id,))
+                conn.commit()
+
+        self.google.before["file"] = delete_user
+        await self.assert_refused(await self.complete(self.auth, back), 401, "Not signed in")
+        with connect(self.db_path) as conn:
+            (stored,) = conn.execute("SELECT COUNT(*) FROM google_connections").fetchone()
+        self.assertEqual(stored, 0)
 
     async def test_no_place_for_the_call_leaves_the_state_valid(self) -> None:
         back = await self.go_to_google(self.auth)
@@ -409,6 +439,25 @@ class TestDisconnect(GoogleRoutesTestCase):
             f"{CONNECTIONS_PATH}/{users}/sheets/get-tabs", json={"fileId": FILE_ID}, headers=user,
         )
         self.assertEqual(resp.status, 200, await resp.text())
+
+    async def test_failure_after_the_answer_is_logged(self) -> None:
+        connection_id = await self.connect_account(self.auth)
+
+        def fail() -> None:
+            raise RuntimeError("unexpected")
+
+        self.google.before["revoke"] = fail
+        with self.assertLogs("console.google.routes", logging.ERROR) as logs:
+            resp = await self._disconnect(self.auth, connection_id)
+            for _ in range(200):
+                if logs.records:
+                    break
+                await asyncio.sleep(0.01)
+        self.assertEqual(resp.status, 204)
+        self.assertEqual(await self.list_connections(self.auth), [])
+        (record,) = logs.records
+        self.assertIn("after the row was deleted", record.getMessage())
+        self.assertIsNotNone(record.exc_info)
 
 
 class TestGetTabs(GoogleRoutesTestCase):

@@ -41,7 +41,7 @@ RelayPort watches broker accounts and tells other systems about each trade. It r
 | `user_code_sandbox` | Runs the JavaScript that users write                        | When the console is on and a Google OAuth client is set              |
 | `debug`             | Keeps webhooks so that you can look at them                 | When `DEBUG_WEBHOOK_PATH` is set                                     |
 
-Three ideas explain most of the code:
+Four ideas explain most of the code:
 
 - **Google is outside the core.** It lives in `services/integrations/google/` and imports the core, never the other way round: `main.py` builds it and passes it in.
 - **Adapters are thin, engines are shared.** A broker adapter (`services/relays/<broker>/`) only fetches and translates. Polling, listening, deduplication, grouping and sending are the same for every broker (`services/relay_core/`).

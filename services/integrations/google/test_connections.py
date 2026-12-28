@@ -384,6 +384,26 @@ class TestDisconnect(GoogleConnectionsTestCase):
             self.connections.disconnect(ADMIN_OWNER_ID, connection_id)
         self.assertEqual(self.stored(), [])
 
+    def test_token_that_cannot_be_read_is_deleted_without_asking_google(self) -> None:
+        connection_id = self.connect_account()
+        with connect() as conn:
+            conn.execute(
+                "UPDATE google_connections SET refresh_token = 'not an encrypted value'"
+                " WHERE id = ?", (connection_id,),
+            )
+            conn.commit()
+        deleted = threading.Event()
+        with self.assertLogs("google.connections", logging.WARNING) as logs:
+            self.connections.disconnect(ADMIN_OWNER_ID, connection_id, on_deleted=deleted.set)
+        self.assertIn("access was not ended at Google", logs.output[-1])
+        self.assertTrue(deleted.is_set())
+        self.assertEqual(self.stored(), [])
+        self.assertEqual(self.google.calls["revoke"], 0)
+        # Nothing was revoked, so a sign-in under way is not refused.
+        self.connections.connect_account(
+            USER_OWNER_ID, self.sign_in_code(self.account, began_at=0.0), file_id=_FILE,
+        )
+
     def test_works_without_a_client(self) -> None:
         """The host can turn Google off: users must still be able to leave."""
         connection_id = self.connect_account()

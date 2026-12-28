@@ -184,7 +184,7 @@ def _console_public_url_warnings(google_settings: GoogleSignInSettings | None) -
     if google_settings is None:
         return []
     host = urlsplit(google_settings.console_url).hostname
-    site_domain = os.environ.get("SITE_DOMAIN", "").strip().lower()
+    site_domain = env("SITE_DOMAIN", "").strip().lower()
     if site_domain and host != site_domain:
         return [
             f"{PUBLIC_URL_VAR} is not on SITE_DOMAIN. Google sends people back to "
