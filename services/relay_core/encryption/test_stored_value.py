@@ -47,10 +47,9 @@ def test_value_stored_by_an_earlier_build_still_decrypts() -> None:
 
 
 @pytest.mark.parametrize("other_place", [
-    dataclasses.replace(_PLACE, table="legacy_notifiers"),
+    dataclasses.replace(_PLACE, table="deliveries"),
     dataclasses.replace(_PLACE, column="settings"),
     dataclasses.replace(_PLACE, owner_id=OwnerId("b" * 32)),
-    dataclasses.replace(_PLACE, owner_id=None),
     dataclasses.replace(_PLACE, row_key=("n2",)),
     dataclasses.replace(_PLACE, row_key=("n", "1")),
 ])
@@ -109,21 +108,19 @@ class TestToCurrentKey:
 
     def test_value_of_the_previous_key_is_encrypted_with_the_current_one(self) -> None:
         stored = encrypt_value(_VALUE, _PLACE, TEST_KEY)
-        renewed = to_current_key(stored, _PLACE, self._CHANGING, accepts_plaintext=False)
+        renewed = to_current_key(stored, _PLACE, self._CHANGING)
         assert decrypt_value(renewed, _PLACE, EncryptionKeys(OTHER_KEY)) == _VALUE
 
     def test_value_of_the_current_key_is_checked_and_kept(self) -> None:
         stored = encrypt_value(_VALUE, _PLACE, OTHER_KEY)
-        assert to_current_key(stored, _PLACE, self._CHANGING, accepts_plaintext=False) == stored
+        assert to_current_key(stored, _PLACE, self._CHANGING) == stored
         moved = dataclasses.replace(_PLACE, row_key=("n2",))
         with pytest.raises(DamagedValueError):
-            to_current_key(stored, moved, self._CHANGING, accepts_plaintext=False)
+            to_current_key(stored, moved, self._CHANGING)
 
-    def test_plaintext_is_encrypted_only_when_it_is_expected(self) -> None:
-        encrypted = to_current_key(_VALUE, _PLACE, _KEYS, accepts_plaintext=True)
-        assert decrypt_value(encrypted, _PLACE, _KEYS) == _VALUE
+    def test_plaintext_is_refused(self) -> None:
         with pytest.raises(DamagedValueError):
-            to_current_key(_VALUE, _PLACE, _KEYS, accepts_plaintext=False)
+            to_current_key(_VALUE, _PLACE, _KEYS)
 
 
 def test_no_loaded_key_is_a_programming_error() -> None:

@@ -119,13 +119,12 @@ def find_payload_key_ids_of_all_owners(conn: sqlite3.Connection) -> set[str]:
 
 
 def encrypt_payloads_of_all_owners(
-    conn: sqlite3.Connection, keys: EncryptionKeys, *, accepts_plaintext: bool,
+    conn: sqlite3.Connection, keys: EncryptionKeys,
 ) -> PayloadEncryptionResult:
     """Bring every stored payload to the current key. Does not commit.
 
     A payload already encrypted with it is decrypted as a check and left as
-    it is. *accepts_plaintext* is for a file from before payloads were
-    encrypted. A payload on a row that owes no delivery is dropped: only a
+    it is. A payload on a row that owes no delivery is dropped: only a
     ``retrying`` row has a use for one.
 
     Raises:
@@ -147,10 +146,7 @@ def encrypt_payloads_of_all_owners(
             relay_id=RelayId(relay_id), delivery_id=delivery_id, notifier_id=notifier_id,
         )
         try:
-            encrypted = to_current_key(
-                stored, payload_place(OwnerId(owner_id), key), keys,
-                accepts_plaintext=accepts_plaintext,
-            )
+            encrypted = to_current_key(stored, payload_place(OwnerId(owner_id), key), keys)
         except DamagedValueError:
             unreadable.append(UnreadableRetry(OwnerId(owner_id), key, notifier_name))
             continue

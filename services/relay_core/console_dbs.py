@@ -1,8 +1,8 @@
 """The first thing a start does with the web console on: its databases.
 
-``prepare_console_dbs`` loads the encryption key, brings the console db and
-the deliveries db to this build's schema and to the current key, and makes
-sure that nothing readable is left behind. It runs before the relay serves,
+``prepare_console_dbs`` loads the encryption key, opens the console db and
+the deliveries db, brings what they hold to the current key, and makes sure
+that nothing readable is left behind. It runs before the relay serves,
 polls or sends anything. With the web console off it does not run.
 """
 
@@ -15,37 +15,18 @@ from . import dedup
 from .console.auth.users import sync_admin_from_env
 from .console_db.all_owners import encrypt_notifiers_of_all_owners
 from .console_db.connection import FILE_DESCRIPTION as CONSOLE_DB_DESCRIPTION
+from .console_db.connection import KEY_ID_MARKER
 from .console_db.connection import MARKERS_TABLE as CONSOLE_MARKERS_TABLE
 from .console_db.connection import connect as connect_console_db
-from .console_db.migration import (
-    KEY_ID_MARKER,
-    adopt_legacy_notifiers,
-    console_db_upgrade_steps,
-    copy_legacy_console_db,
-)
-from .console_db.migration import LEGACY_FILE_COPIED_MARKER as CONSOLE_COPIED_MARKER
 from .console_db.notifiers import StoreCorruptError
-from .console_db.settings import (
-    LEGACY_CONSOLE_DB_FILE_NAME,
-    get_console_db_path,
-    get_legacy_console_db_path,
-)
 from .console_db.users import owner_id_of_user
 from .dedup.hashed_book_trade_keys import (
     has_plaintext_book_trade_keys,
     hash_stored_book_trade_keys,
 )
 from .deliveries.all_owners import encrypt_payloads_of_all_owners
-from .deliveries.migration import LEGACY_FILE_COPIED_MARKER as DELIVERIES_COPIED_MARKER
-from .deliveries.migration import deliveries_db_upgrade_steps, migrate_legacy_deliveries_db
 from .deliveries.retries import end_unreadable_retries
-from .deliveries.settings import (
-    LEGACY_DELIVERIES_DB_FILE_NAME,
-    get_deliveries_db_path,
-    get_legacy_deliveries_db_path,
-)
 from .deliveries.store import FILE_DESCRIPTION as DELIVERIES_DB_DESCRIPTION
-from .deliveries.store import MARKERS_TABLE as DELIVERIES_MARKERS_TABLE
 from .deliveries.store import connect as connect_deliveries_db
 from .encryption.keys import EncryptionKeys, load_encryption_keys
 from .encryption.loaded_key import set_loaded_key
@@ -56,8 +37,6 @@ from .stored_keys import find_stored_key_ids, refuse_unknown_keys
 from .versioned_db import (
     DeletedContentError,
     SchemaVersionError,
-    delete_legacy_db,
-    is_legacy_db_beside,
     overwrite_deleted_content,
     remove_deleted_content,
 )
@@ -87,7 +66,7 @@ def _encrypt_notifiers(
     overwrite_deleted_content(conn)
     conn.execute("BEGIN IMMEDIATE")
     try:
-        written_count = encrypt_notifiers_of_all_owners(conn, keys, accepts_plaintext=False)
+        written_count = encrypt_notifiers_of_all_owners(conn, keys)
     except BaseException:
         conn.rollback()
         raise
@@ -103,7 +82,7 @@ def _encrypt_payloads(
     overwrite_deleted_content(conn)
     conn.execute("BEGIN IMMEDIATE")
     try:
-        result = encrypt_payloads_of_all_owners(conn, keys, accepts_plaintext=False)
+        result = encrypt_payloads_of_all_owners(conn, keys)
     except BaseException:
         conn.rollback()
         raise
@@ -140,50 +119,8 @@ def _hash_stored_book_trade_keys(console_conn: sqlite3.Connection, keys: Encrypt
     log.info("Dedup db: %d book-trade key(s) replaced with hashes", replaced_count)
 
 
-def _delete_or_report_legacy_db(
-    conn: sqlite3.Connection,
-    *,
-    markers_table: str,
-    copied_marker: str,
-    legacy_path: Path,
-    new_path: Path,
-    file_name: str,
-) -> None:
-    """Delete the legacy file this database was made from.
-
-    Only one that this deployment recorded as copied. Any other legacy file
-    is reported: it holds readable secrets, and may hold the only copy of
-    something. Call it after everything in the new file was read back.
-    """
-    if read_marker(conn, markers_table, copied_marker) is not None:
-        is_deleted = delete_legacy_db(legacy_path=legacy_path, new_path=new_path)
-        # Cleared afterwards, so that a file added later is never deleted.
-        delete_marker(conn, markers_table, copied_marker)
-        conn.commit()
-        if is_deleted:
-            log.info("Web console: %s was copied, encrypted and deleted", file_name)
-        return
-    try:
-        is_beside = is_legacy_db_beside(legacy_path=legacy_path, new_path=new_path)
-    except sqlite3.Error as exc:
-        # Not used by this build, so it must not stop the start.
-        log.warning(
-            "Web console: %s cannot be read (%s) and is not used",
-            file_name, type(exc).__name__,
-        )
-        return
-    if is_beside:
-        log.warning(
-            "Web console: %s, a file of an earlier version, is not used and holds "
-            "readable data. Delete it, and any file named %s-wal or %s-shm, when you "
-            "do not need it", file_name, file_name, file_name,
-        )
-
-
 def _prepare(keys: EncryptionKeys, *, is_key_changing: bool, now: int) -> OwnerId:
-    if copy_legacy_console_db(keys):
-        log.info("Web console: the console db was made from the file of an earlier version")
-    with connect_console_db(upgrade_steps=console_db_upgrade_steps(keys)) as conn:
+    with connect_console_db() as conn:
         # Until the change is complete the marker names the previous key: a
         # start that stops half-way is then recognised, and does it again.
         _name_key(
@@ -193,62 +130,28 @@ def _prepare(keys: EncryptionKeys, *, is_key_changing: bool, now: int) -> OwnerI
         _encrypt_notifiers(conn, keys, is_key_changing=is_key_changing)
 
     owner_id = owner_id_of_user(sync_admin_from_env(now=now))
-    with connect_console_db() as conn:
-        adopted_count = adopt_legacy_notifiers(conn, owner_id, keys)
-    if adopted_count:
-        log.info(
-            "Web console: %d notifier(s) of the earlier console db now belong to the admin",
-            adopted_count,
-        )
-    if migrate_legacy_deliveries_db(owner_id, keys):
-        log.info(
-            "Web console: the deliveries db was made from the file of an earlier "
-            "version, with its rows given to the admin"
-        )
-    with (
-        connect_deliveries_db(upgrade_steps=deliveries_db_upgrade_steps(keys)) as deliveries_conn,
-        connect_console_db() as console_conn,
-    ):
+    with connect_deliveries_db() as deliveries_conn, connect_console_db() as console_conn:
         _encrypt_payloads(deliveries_conn, keys, is_key_changing=is_key_changing, now=now)
         _name_key(console_conn, keys.current.key_id)
         _hash_stored_book_trade_keys(console_conn, keys)
-
-        # Adoption wrote the notifiers again since they were last checked.
-        encrypt_notifiers_of_all_owners(console_conn, keys, accepts_plaintext=False)
-        _delete_or_report_legacy_db(
-            console_conn, markers_table=CONSOLE_MARKERS_TABLE,
-            copied_marker=CONSOLE_COPIED_MARKER,
-            legacy_path=get_legacy_console_db_path(), new_path=Path(get_console_db_path()),
-            file_name=LEGACY_CONSOLE_DB_FILE_NAME,
-        )
-        _delete_or_report_legacy_db(
-            deliveries_conn, markers_table=DELIVERIES_MARKERS_TABLE,
-            copied_marker=DELIVERIES_COPIED_MARKER,
-            legacy_path=get_legacy_deliveries_db_path(), new_path=Path(get_deliveries_db_path()),
-            file_name=LEGACY_DELIVERIES_DB_FILE_NAME,
-        )
     return owner_id
 
 
 def prepare_console_dbs(*, now: int) -> OwnerId:
-    """Bring the web console's databases to this build's schema and key.
+    """Open the web console's databases and bring them to the current key.
 
     Before anything else opens either file:
 
     1. The encryption key is loaded, and refused when something stored was
        encrypted with another one. Nothing is written before this check.
-    2. A console db of an earlier build is copied or upgraded, with its
-       values encrypted (``console_db.migration``).
+    2. The console db is opened, or created. With a previous key supplied,
+       what it encrypted is encrypted with the current one.
     3. The admin is created or updated from env. Sign-in needs its row, and
        a password changed in env must end the admin's sessions before the
        API serves a request.
-    4. What an earlier build left without an owner is given to the admin.
-    5. The deliveries db is copied or upgraded the same way.
-    6. With a previous key supplied, what it encrypted is encrypted with
-       the current one. The console db names the current key last.
-    7. Readable book-trade keys in the dedup db are replaced with hashes.
-    8. Once every value was read back, the files of the earlier build that
-       were copied are deleted.
+    4. The same as step 2 for the deliveries db. The console db names the
+       current key last.
+    5. Readable book-trade keys in the dedup db are replaced with hashes.
 
     Each step is safe to run again: a start that was interrupted is
     finished by the next one. No fill becomes unprocessed, so no trade is
@@ -275,14 +178,18 @@ def prepare_console_dbs(*, now: int) -> OwnerId:
         owner_id = _prepare(keys, is_key_changing=is_key_changing, now=now)
     except SchemaVersionError as exc:
         raise SystemExit(
-            f"{exc}. A file written by a newer RelayPort needs that version. If "
-            "CONSOLE_DB_PATH or DELIVERIES_DB_PATH names a file kept from an "
-            "older RelayPort, set it to a new file name in the same directory, "
-            f"and name the older file {LEGACY_CONSOLE_DB_FILE_NAME} (console db) "
-            f"or {LEGACY_DELIVERIES_DB_FILE_NAME} (deliveries db): only a file "
-            "with that name is copied into the new one. If a file with the older "
-            "file's name plus -wal is next to it, rename that one the same way: "
-            "it can hold rows not yet in the older file."
+            f"{exc}. RelayPort does not convert a file of another version. If a "
+            "newer RelayPort wrote it, run that version again. Otherwise delete the "
+            "file, with those next to it that have the same name plus -wal or -shm: "
+            "the next start creates a new one. The console db is the file "
+            "CONSOLE_DB_PATH names (console.sqlite on the relay-config volume when it "
+            "is not set), and the deliveries db is the file DELIVERIES_DB_PATH names "
+            "(deliveries.sqlite on the same volume when it is not set). Deleting the "
+            "console db loses the notifiers set up in the web console (those defined "
+            "in env are imported again); the retries that were waiting are then not "
+            "sent, and the web console no longer shows the earlier delivery records. "
+            "Deleting the deliveries db loses the delivery records and the retries "
+            "that were waiting"
         ) from exc
     except StoreCorruptError as exc:
         raise SystemExit(

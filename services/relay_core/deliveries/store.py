@@ -32,12 +32,11 @@ one owner and puts that owner in every statement. The two jobs that go
 through every owner's rows (finding the due retries, pruning) are in
 ``all_owners.py``.
 
-The file lives next to the console db on the ``relay-config``
-volume and carries a schema version (see ``relay_core.versioned_db``): a
-file with another version is refused. A new column or index means a new
-``SCHEMA_VERSION`` and a step that brings a file of the previous version
-to it. A ``retrying`` row holds a trade payload (account data): it is
-stored encrypted, and the file is created owner-only.
+The file lives next to the console db on the ``relay-config`` volume and
+carries a schema version (see ``relay_core.versioned_db``): a file with
+another version is refused. A new column or index means a new
+``SCHEMA_VERSION``. A ``retrying`` row holds a trade payload (account
+data): it is stored encrypted, and the file is created owner-only.
 
 Threading: a ``sqlite3.Connection`` is never shared across threads. Every
 caller opens its own connection inside the thread that uses it (see
@@ -46,7 +45,7 @@ caller opens its own connection inside the thread that uses it (see
 
 import contextlib
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, get_args
@@ -54,10 +53,9 @@ from typing import Literal, get_args
 from relay_core.encryption.keys import EncryptionKeys
 from relay_core.encryption.loaded_key import get_loaded_key
 from relay_core.encryption.stored_value import StoredValuePlace, decrypt_value, encrypt_value
-from relay_core.markers import create_markers_table
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
-from relay_core.versioned_db import UpgradeStep, open_versioned_db
+from relay_core.versioned_db import open_versioned_db
 
 from .settings import get_deliveries_db_path
 
@@ -68,18 +66,13 @@ SentDeliveryState = Literal["delivered", "retrying", "failed"]
 _STATES: tuple[DeliveryState, ...] = get_args(DeliveryState)
 _SENT_STATES: tuple[SentDeliveryState, ...] = get_args(SentDeliveryState)
 
-# Version 1 holds payloads in plaintext and has no markers (``migration.py``).
 SCHEMA_VERSION = 2
 
 FILE_DESCRIPTION = "The deliveries db"
 
-# Key/value markers about the file.
-MARKERS_TABLE = "deliveries_meta"
-
-# Every table is one or the other. A table whose rows belong to a user has
-# an ``owner_id`` column and is read and written through ``OwnedDeliveries``.
+# Tables whose rows belong to a user: each has an ``owner_id`` column and is
+# read and written through ``OwnedDeliveries``. The file has no other table.
 OWNED_TABLES = frozenset({"deliveries"})
-GLOBAL_TABLES = frozenset({MARKERS_TABLE})
 
 # The summary counts the deliveries the relay gave up on over this window.
 RECENT_NOT_DELIVERED_WINDOW_S = 24 * 3600
@@ -133,7 +126,6 @@ def _to_sent_state(raw: str) -> SentDeliveryState:
 
 def create_schema(conn: sqlite3.Connection) -> None:
     """Create every table and index that is missing. Does not commit."""
-    create_markers_table(conn, MARKERS_TABLE)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS deliveries ("
         "  owner_id TEXT NOT NULL,"
@@ -165,14 +157,11 @@ def create_schema(conn: sqlite3.Connection) -> None:
     )
 
 
-def init_db(
-    db_path: str | None = None, *, upgrade_steps: Mapping[int, UpgradeStep] | None = None,
-) -> sqlite3.Connection:
+def init_db(db_path: str | None = None) -> sqlite3.Connection:
     """Open (or create) the deliveries db and return a connection.
 
     Called on every connection open: the steady state is one read of the
-    file's schema version. *upgrade_steps* is for the startup code only
-    (``migration.py``).
+    file's schema version.
 
     Raises:
         SchemaVersionError: When the file has another schema version.
@@ -182,16 +171,13 @@ def init_db(
         schema_version=SCHEMA_VERSION,
         create_schema=create_schema,
         file_description=FILE_DESCRIPTION,
-        upgrade_steps=upgrade_steps,
     )
 
 
 @contextlib.contextmanager
-def connect(
-    db_path: str | None = None, *, upgrade_steps: Mapping[int, UpgradeStep] | None = None,
-) -> Iterator[sqlite3.Connection]:
+def connect(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
     """Open a connection for the current thread and close it afterwards."""
-    conn = init_db(db_path, upgrade_steps=upgrade_steps)
+    conn = init_db(db_path)
     try:
         yield conn
     finally:

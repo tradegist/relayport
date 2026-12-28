@@ -251,7 +251,7 @@ Agreed by the project owner on 2026-12-24, topic by topic, and amended on 2026-1
 - **The database gets, in phase 5,** everything about a relay: credentials, bridge address, time zone, poll and listener settings, notify retries, outage alert delay. Exchange rates on or off and the base currency become per user.
 - **`API_TOKEN` works for env relays only.** `make poll` does not change; another user's relay id answers `404`.
 
-**Migration**
+**Migration** (built, then removed on 2026-12-28: see "Removing the upgrade code")
 
 - **Once, at startup, before anything else runs, and only with the flag on.** Create the admin, give existing notifiers and deliveries to the admin, remove old sessions. An interrupted migration continues at the next start, and a failed one stops the relay with a clear message.
 - **Each database file carries a schema version** (`PRAGMA user_version`), and the relay refuses a file whose version it does not know. `owner_id` has no default, so the tables are rebuilt in one transaction: SQLite cannot add a `NOT NULL` column without a default, and a default would file a forgotten owner under the admin.
@@ -578,8 +578,8 @@ Eight files outside the three database packages (`console_db/`, the deliveries s
 - The hard part is not SQL, and no layer written today would hide it:
   - **Connections.** Every operation opens its own connection inside a worker thread, which costs nothing with a local file. Postgres needs a pool.
   - **Failure in the delivery path.** Mark-after-notify assumes the mark almost never fails. With a database over the network, a timeout between the send and the mark is a normal event, and each one is a duplicate webhook. That changes engine logic, not only the store.
-  - **Locking.** `BEGIN IMMEDIATE` takes one writer lock for the whole file. The admin's creation, the env import and the migration rely on it.
-  - **Migrations.** `versioned_db.py` is built on SQLite features: `PRAGMA user_version`, the backup API, file names.
+  - **Locking.** `BEGIN IMMEDIATE` takes one writer lock for the whole file. The admin's creation, the env import and a key change rely on it.
+  - **Schema versions.** `versioned_db.py` is built on a SQLite feature, `PRAGMA user_version`.
   - **Tests and local runs.** The Python tests use throwaway SQLite files and run in about 13 seconds. Postgres needs a database in CI, in the E2E stack and in `make dev`.
   - **The flag-off path.** A relay with no console must still run with no database server, so SQLite stays and there would be two backends to maintain, not one replaced.
 - A layer designed against one backend encodes that backend's assumptions. Which ones only shows when the second backend is written.
@@ -655,7 +655,7 @@ Decided with the project owner on 2026-12-25, after part 1 of the tenancy founda
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | `services/console_ui/`             | The UI (React). Renamed from `services/console` so that the name says which side it is                            | Sign-in page, notifiers                                                               |
 | `services/relay_core/console/`     | The HTTP side only, the backend of the UI. One package per feature, plus the shared handler tools and the API contract | `auth/` (sign-in, passwords, sessions), `notifiers/` (routes, API conversion with one module per type, test delivery) |
-| `services/relay_core/console_db/`  | Every SQL statement on the console db, one module per table, and the `UserId` type                                | `users`, `sessions`, `notifiers` (`OwnedNotifiers`), `connection`, `migration`        |
+| `services/relay_core/console_db/`  | Every SQL statement on the console db, one module per table, and the `UserId` type                                | `users`, `sessions`, `notifiers` (`OwnedNotifiers`), `connection`, `all_owners`        |
 | With the engines                   | What the registry, the engines or a worker need with no request involved                                          | `notifier/`: stored records, relay scope and live reload, env import, and one package per type (`webhook/`) |
 
 - **The test for new code:** does an engine, the registry or a worker need it with no request involved? Then it is not console code. Is it SQL on the console db? Then it goes in `console_db/`. Only what serves a request goes in `console/`.
@@ -676,7 +676,7 @@ Decided with the project owner on 2026-12-25, after part 1 of the tenancy founda
 ### Console db
 
 - `services/relay_core/console_db/` holds the SQL: `connection.py` opens the SQLite file at `/data/config/console.sqlite` on the `relay-config` named volume, and each table has its own module (`users.py`, `sessions.py`, `notifiers.py`). The file carries a schema version and is refused when it has another one.
-- It follows the existing SQLite rules: connections created inside the worker thread, explicit `commit()` after every write, PRAGMA-gated and race-safe migrations.
+- It follows the existing SQLite rules: connections created inside the worker thread, explicit `commit()` after every write.
 - Notifier row: `id`, `owner_id`, `type`, `name`, `enabled`, `relays` (null means all relays of its owner), `settings` (non-secret fields), `secrets`, `created_at`, `updated_at`.
 - The API never returns secrets. It returns "set" plus a short hint (for example the last four characters).
 
@@ -697,7 +697,7 @@ Decided with the project owner on 2026-12-25, after part 1 of the tenancy founda
 
 Implemented in the first part of phase 2, in `services/relay_core/deliveries/`. Rules for working on it are in [services/relay_core/CLAUDE.md](../services/relay_core/CLAUDE.md); operator-facing behaviour is in the README's "Delivery records and retries".
 
-- `store.py` — SQLite, one row per `(owner_id, relay_id, delivery_id, notifier_id)`, read and written through `OwnedDeliveries`. `all_owners.py` — the worker's jobs over every owner's rows. `recorder.py` — what `notify()` writes while it dispatches. `retries.py` — the worker. `migration.py` — makes the file from one without a schema version. `settings.py` — env getters.
+- `store.py` — SQLite, one row per `(owner_id, relay_id, delivery_id, notifier_id)`, read and written through `OwnedDeliveries`. `all_owners.py` — the worker's jobs over every owner's rows. `recorder.py` — what `notify()` writes while it dispatches. `retries.py` — the worker. `settings.py` — env getters.
 - `notify()` takes `record_deliveries` and `paused_notifiers`. Only the two call sites that mark fills afterwards pass them (`poll_once`'s main send and the listener's `_send_and_mark`), from `BrokerRelay.records_deliveries` and `BrokerRelay.paused_notifiers`, which the registry and `apply_notifiers()` set.
 - A `delivered` row is committed right after each send; a `retrying` row (with the payload) is committed before `notify()` returns, which is before the fills are marked.
 - The worker is one task started by `main.py`. Each cycle runs in one worker thread with its own connections, so two attempts at the same row never overlap. Its updates only touch rows still in `retrying`.
@@ -999,10 +999,21 @@ What was not checked:
 - **A process killed in the middle of a start.** The tests make a step fail; none kills a process.
 - **A disk that was read back.** The files were searched for the old values, not the blocks the file system had freed.
 
+### Removing the upgrade code
+
+**Implemented** (2026-12-28), not merged. Nobody uses the web console yet and no console db is in production, so the project owner decided that a database file of an earlier version is deleted, not converted. Removed: the upgrade steps from version 1 of both files, the copy of `console.db` and `deliveries.db`, the adoption of their notifiers by the admin, and the only code that accepted a readable value where an encrypted one is expected. What "Chosen during the tenancy foundation, part 3" and the two parts above say about the migration describes what was built then.
+
+- The relay refuses a file of another version, or one with tables and no version. The message says to delete it and what that loses.
+- The key check and the key change are unchanged.
+- The `deliveries_meta` table is gone: only the copy used it. The deliveries db stays at version 2, because a file that still has the empty table reads the same.
+- A `console.db` or `deliveries.db` left next to the current files is no longer looked for or reported. The one on the droplet was deleted by hand on 2026-12-28.
+
+What was checked: `make lint`, `make typecheck` and `make test` pass (1896 Python tests, 115 UI tests, 105 sandbox tests), and the E2E suite passes (70 passed, 2 listener tests skipped as usual). 12 protections were broken one at a time and a test failed for each: another version or no version accepted, a readable value accepted, a value or a key name left out of the key check or the key change, readable data left in a file. Not checked: a start on the local development volume, and a deploy.
+
 ### Before registration opens
 
 - Everything in "Tenancy design" that is not in the foundation or the encryption pull request. "Ownership of data" is included: deleting and disabling a user must work.
-- **Remove the code that accepts readable values**: the version 1 upgrade steps of both databases and the copy of a legacy file (`console.db`, `deliveries.db`), the only callers of `to_current_key(..., accepts_plaintext=True)`. Nothing authenticates a file's version or name, so someone who can write a database file can make it look like one from before encryption, and the relay encrypts and uses the value they put there. To do once every existing stack is on version 2; a file at version 1 or a legacy file then stops the start.
+- **Upgrade steps for the database files.** Today a file of another version stops the start and must be deleted. From the first release whose data must be kept, every schema change needs a step that brings the previous version to the new one.
 - **No webhook or bridge URL in the logs.** Done for webhooks of the console by the encryption pull request. Bridge URLs come with users' relays (phase 5).
 - **The Google Sheet notifier's JavaScript runs in its own container**, not only its own process: a process in the relay's container shares its files and network and can read the relay's environment. No network, a read-only file system, a system user of its own for each run without any capability, and limits on memory, CPU and processes. The interpreter has no access to the host (QuickJS compiled to WebAssembly is the candidate), each run starts fresh and is never shared between users, the result is checked (an array of a limited number of plain values), and a run is stopped after a fixed time. Nobody but the admin uses that notifier before this exists. Designed: pull request 2 of part 2 of phase 2.
 - **The limits and the hard stop of the Google Sheet notifier**: pull request 8 of the same part.

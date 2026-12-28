@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import cast
 
 from relay_core.deliveries.store import (
-    GLOBAL_TABLES,
     OWNED_TABLES,
     RECENT_NOT_DELIVERED_WINDOW_S,
     SCHEMA_VERSION,
@@ -116,7 +115,7 @@ class TestInitDb(_StoreTestCase):
             row[0]
             for row in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-        self.assertEqual(tables, OWNED_TABLES | GLOBAL_TABLES)
+        self.assertEqual(tables, OWNED_TABLES)
         for table in sorted(OWNED_TABLES):
             # PRAGMA table_info rows: (cid, name, type, notnull, default, pk).
             is_required_by_column = {

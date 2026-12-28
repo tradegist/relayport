@@ -49,8 +49,7 @@ class StoredValuePlace:
 
     table: str
     column: str
-    # None only for a notifier that waits for its owner (console_db.migration).
-    owner_id: OwnerId | None
+    owner_id: OwnerId
     # The columns that identify the row, next to its owner.
     row_key: tuple[str, ...]
 
@@ -60,10 +59,6 @@ def _associated_data(key_id: str, place: StoredValuePlace) -> bytes:
     return json.dumps(
         [_FORMAT, key_id, place.table, place.column, place.owner_id, list(place.row_key)],
     ).encode("ascii")
-
-
-def is_encrypted(stored: str) -> bool:
-    return stored.startswith(_PREFIX)
 
 
 def _split(stored: str) -> tuple[str, str]:
@@ -126,20 +121,15 @@ def decrypt_value(stored: str, place: StoredValuePlace, keys: EncryptionKeys) ->
         raise DamagedValueError("it does not decrypt") from None
 
 
-def to_current_key(
-    stored: str, place: StoredValuePlace, keys: EncryptionKeys, *, accepts_plaintext: bool,
-) -> str:
+def to_current_key(stored: str, place: StoredValuePlace, keys: EncryptionKeys) -> str:
     """Return *stored* encrypted with the current key.
 
     A value already encrypted with it is checked and returned as it is.
-    *accepts_plaintext* is for a file from before values were encrypted:
-    anywhere else, a plaintext value is refused.
+    A plaintext value is refused.
 
     Raises:
         UnknownKeyError, DamagedValueError: See ``decrypt_value``.
     """
-    if accepts_plaintext and not is_encrypted(stored):
-        return encrypt_value(stored, place, keys.current)
     plaintext = decrypt_value(stored, place, keys)
     if find_key_id(stored) == keys.current.key_id:
         return stored
