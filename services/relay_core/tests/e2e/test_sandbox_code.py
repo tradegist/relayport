@@ -146,7 +146,8 @@ def test_code_that_fails_and_no_trade_code_or_error_text_in_the_logs(
         f"if (assetClass === 'crypto') throw new Error('{marker}');\nreturn ['{marker}']",
     )
     errors = {r["trade"]["sampleName"]: r["error"] for r in body["results"]}
-    assert marker in errors.pop("crypto")["message"]
+    crypto_error = errors.pop("crypto")
+    assert marker in crypto_error["message"]
     assert set(errors.values()) == {None}
 
     # It runs out of time.
