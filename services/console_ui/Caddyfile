@@ -6,6 +6,16 @@
 {
 	admin off
 	auto_https off
+
+	# The page Google sends people back to is served here, with a code in its
+	# address. The same filter as infra/caddy/Caddyfile.
+	log {
+		format filter {
+			wrap json
+			request>uri regexp \?.* ?REDACTED
+			request>headers>Referer delete
+		}
+	}
 }
 
 :80 {

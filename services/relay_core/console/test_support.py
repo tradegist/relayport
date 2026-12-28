@@ -8,8 +8,9 @@ import asyncio
 import os
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 from unittest.mock import patch
 
 from aiohttp import web
@@ -23,6 +24,7 @@ from relay_core.console.auth.users import new_user_id, sync_admin_from_env
 from relay_core.console_db.connection import connect
 from relay_core.console_db.test_support import insert_user
 from relay_core.console_db.users import owner_id_of_user
+from relay_core.integration import Integration
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.routes import create_app
@@ -37,6 +39,10 @@ SIGNING_SECRET = "0123456789abcdef-signing-key"
 WEBHOOK_URL = "https://example.com/hook"
 
 CSRF_HEADERS = {CSRF_HEADER: "1"}
+
+# A second user, for the tests of what one user can reach of another's.
+USER_NAME = "user@example.com"
+USER_PASSWORD = "another-long-password"
 
 NOTIFIERS_PATH = f"{CONSOLE_API_PREFIX}/notifiers"
 
@@ -61,6 +67,36 @@ def make_relay(
         notifiers=[], owner_id=owner_id, poller_configs=[config])
     relay.poll_locks = [asyncio.Lock()]
     return relay
+
+
+_TestMethod = TypeVar("_TestMethod", bound=Callable[..., Any])
+
+# An endpoint: its method and its path, with the parameters in braces.
+Route = tuple[str, str]
+
+
+class RoutesTriedWithTwoUsers:
+    """The routes that a test module tries with two users."""
+
+    def __init__(self) -> None:
+        self.routes: set[Route] = set()
+
+    def covers(self, method: str, path: str) -> Callable[[_TestMethod], _TestMethod]:
+        """Declare that a test tries the route *method* *path* with two users."""
+        def register(test_method: _TestMethod) -> _TestMethod:
+            self.routes.add((method, path))
+            return test_method
+        return register
+
+
+def find_routes(app: web.Application) -> set[Route]:
+    """Return every endpoint *app* serves."""
+    return {
+        (route.method, route.resource.canonical)
+        for route in app.router.routes()
+        # aiohttp adds a HEAD route to every GET route.
+        if route.resource is not None and route.method != "HEAD"
+    }
 
 
 def login_body(password: str = PASSWORD, sign_in_name: str = ADMIN_SIGN_IN_NAME) -> dict[str, str]:
@@ -134,7 +170,14 @@ class ConsoleTestCase(AioHTTPTestCase):
         return owner_id_of_user(user_id)
 
     async def get_application(self) -> web.Application:
-        return create_app(list(self.relays.values()))
+        return create_app(list(self.relays.values()), self.make_integrations())
+
+    def make_integrations(self) -> list[Integration]:
+        """The external services the application uses. Override to add some.
+
+        Called with ``extra_env`` in place.
+        """
+        return []
 
     async def _login(
         self, password: str = PASSWORD, sign_in_name: str = ADMIN_SIGN_IN_NAME,

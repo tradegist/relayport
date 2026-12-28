@@ -323,6 +323,114 @@ class RelayListResponse(BaseModel):
     relays: list[RelaySummary]
 
 
+# ── Google account endpoints ─────────────────────────────────────────
+
+# ``choose_spreadsheet``: sign in and pick a Google Sheet, which connects the
+# account if it is not yet. ``reconnect``: repair a connection that ended.
+GoogleSignInPurpose = Literal["choose_spreadsheet", "reconnect"]
+
+_ConnectionId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
+
+# From the browser, where Google put it. The relay checks the file itself.
+_GoogleFileId = Annotated[str, StringConstraints(min_length=1, max_length=200)]
+
+
+class GoogleSignInRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    purpose: GoogleSignInPurpose
+    # The connection to reconnect: required then. With ``choose_spreadsheet``,
+    # the account Google's page proposes first.
+    connectionId: _ConnectionId | None = None
+
+    @model_validator(mode="after")
+    def _require_connection_to_reconnect(self) -> Self:
+        if self.purpose == "reconnect" and self.connectionId is None:
+            raise ValueError("connectionId is required to reconnect a Google account")
+        return self
+
+
+class GoogleSignInStarted(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Google's sign-in page, to open in a popup.
+    address: str = Field(repr=False)
+    # ISO-8601 UTC. The sign-in must be completed before.
+    expiresAt: str
+
+
+class GoogleSignInComplete(BaseModel):
+    """What Google put in the address of the return page."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: Annotated[str, StringConstraints(min_length=1, max_length=200)] = Field(repr=False)
+    code: Annotated[str, StringConstraints(min_length=1, max_length=2048)] = Field(repr=False)
+    # The picked file. Absent when none was picked, and when reconnecting.
+    fileId: _GoogleFileId | None = Field(default=None, repr=False)
+
+
+class GoogleConnectionView(BaseModel):
+    """A Google account the user connected. Never holds a token."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    email: str = Field(repr=False)
+    # ISO-8601 UTC, all three.
+    createdAt: str
+    # The last sign-in.
+    connectedAt: str
+    # When Google ended RelayPort's access: the account must be reconnected.
+    # Null while it works.
+    endedAt: str | None
+
+
+class GoogleConnectionListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connections: list[GoogleConnectionView]
+
+
+class GoogleSpreadsheet(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(repr=False)
+    name: str = Field(repr=False)
+
+
+class GoogleSignInResult(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    connection: GoogleConnectionView
+    # The chosen file, checked. Null after reconnecting.
+    spreadsheet: GoogleSpreadsheet | None
+
+
+class GoogleTabsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fileId: _GoogleFileId = Field(repr=False)
+
+
+class GoogleTab(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Google's id of the tab, which renaming does not change.
+    id: int
+    title: str = Field(repr=False)
+    isHidden: bool
+    # The whole tab is protected against this Google account.
+    isProtected: bool
+
+
+class GoogleTabsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    spreadsheet: GoogleSpreadsheet
+    tabs: list[GoogleTab]
+
+
 # ── Errors ───────────────────────────────────────────────────────────
 
 

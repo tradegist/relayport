@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from relay_core.console_db.connection import SCHEMA_VERSION
 from relay_core.console_db.connection import connect as connect_console_db
+from relay_core.console_db.google_connections import OwnedGoogleConnections, SignedInAccount
 from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
 from relay_core.console_db.users import get_admin, owner_id_of_user
 from relay_core.console_dbs import prepare_console_dbs
@@ -34,6 +36,8 @@ _DELIVERY = DeliveryKey(relay_id=_IBKR, delivery_id="d2", notifier_id="n1")
 
 _SECRET = "0123456789abcdef-signing-key"
 _ACCOUNT = "UXXXXXXX"
+_GOOGLE_EMAIL = "person@google.example.com"
+_GOOGLE_TOKEN = "1//refresh-token-value"
 _BOOK_TRADE_KEY = f"{_ACCOUNT}:AAPL:BUY:100"
 
 
@@ -66,6 +70,9 @@ class _StartTestCase(unittest.TestCase):
         alert_patcher = patch("relay_core.deliveries.retries.send_alert")
         self.mock_alert = alert_patcher.start()
         self.addCleanup(alert_patcher.stop)
+        google_alert_patcher = patch("relay_core.console_dbs.send_alert")
+        self.mock_google_alert = google_alert_patcher.start()
+        self.addCleanup(google_alert_patcher.stop)
         # The start loads the key itself, from the file.
         loaded_key._reset()
 
@@ -85,7 +92,7 @@ class _StartTestCase(unittest.TestCase):
         for directory in (self.dir, self.dedup_db_path.parent):
             for path in directory.iterdir() if directory.exists() else ():
                 content = path.read_bytes()
-                for value in (_SECRET, "example.com", _ACCOUNT):
+                for value in (_SECRET, "example.com", _ACCOUNT, _GOOGLE_TOKEN):
                     self.assertNotIn(value.encode(), content, path.name)
 
     def _snapshot(self) -> dict[str, bytes]:
@@ -150,7 +157,8 @@ class TestPrepareConsoleDbs(_StartTestCase):
 
 
 class _FilledTestCase(_StartTestCase):
-    """A deployment that already ran, with one notifier and one queued retry."""
+    """A deployment that already ran, with one notifier, one Google account
+    and one queued retry."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -162,6 +170,10 @@ class _FilledTestCase(_StartTestCase):
                 secrets_json=f'{{"secret":"{_SECRET}"}}',
                 created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
             ))
+            OwnedGoogleConnections(conn, self.admin).save_connection(
+                SignedInAccount("permission-1", _GOOGLE_EMAIL, _GOOGLE_TOKEN),
+                id_if_new="g1", max_connections=3, now=100,
+            )
         with connect_deliveries_db() as conn:
             OwnedDeliveries(conn, self.admin).record_send_outcome(
                 _DELIVERY, notifier_name="Prod hook", state="retrying", attempts=1,
@@ -177,6 +189,14 @@ class _FilledTestCase(_StartTestCase):
     def _assert_everything_reads(self) -> None:
         self.assertEqual(self._notifier_ids_of(self.admin), ["n1"])
         self.assertEqual(self._retry_payload(self.admin), f'{{"account":"{_ACCOUNT}"}}')
+        with connect_console_db() as conn:
+            connections = OwnedGoogleConnections(conn, self.admin)
+            self.assertEqual(
+                [(row.id, row.email) for row in connections.list_connections()],
+                [("g1", _GOOGLE_EMAIL)],
+            )
+            token = connections.get_refresh_token("g1")
+        self.assertEqual(None if token is None else token.value, _GOOGLE_TOKEN)
 
     def _assert_nothing_names(self, key_id: str) -> None:
         for path in self.dir.iterdir():
@@ -190,7 +210,7 @@ class TestLaterStart(_FilledTestCase):
 
     def test_plaintext_put_into_a_file_is_refused_whatever_its_version(self) -> None:
         """Nothing authenticates the version a file says it has."""
-        for version in (1, 2):
+        for version in (SCHEMA_VERSION - 1, SCHEMA_VERSION):
             with self.subTest(version=version):
                 conn = sqlite3.connect(str(self.console_db_path))
                 conn.execute("UPDATE notifiers SET settings = '{}'")
@@ -242,6 +262,7 @@ class TestWrongKey(_FilledTestCase):
         """The console db names its key, so secrets stored later match earlier ones."""
         with connect_console_db() as conn:
             conn.execute("DELETE FROM notifiers")
+            conn.execute("DELETE FROM google_connections")
             conn.commit()
         self.deliveries_db_path.unlink()
         write_key_file(self.key_path, OTHER_SECRET)
@@ -288,6 +309,27 @@ class TestDamagedValues(_FilledTestCase):
             conn.commit()
         with self.assertLogs("deliveries.retries", level="ERROR"):
             self.assertEqual(prepare_console_dbs(now=200), self.admin)
+
+
+    def test_damaged_google_connection_is_deleted_with_an_alert_and_the_start_goes_on(
+        self,
+    ) -> None:
+        with connect_console_db() as conn:
+            conn.execute("UPDATE google_connections SET email = 'junk'")
+            conn.commit()
+        with self.assertLogs("relays", level="ERROR") as logs:
+            prepare_console_dbs(now=200)
+        self.assertIn("g1", logs.output[0])
+        self.assertEqual(self._notifier_ids_of(self.admin), ["n1"])
+        with connect_console_db() as conn:
+            self.assertEqual(
+                OwnedGoogleConnections(conn, self.admin).list_connections(), [],
+            )
+        self.mock_google_alert.assert_called_once()
+        self.assertIn("g1", self.mock_google_alert.call_args.kwargs["body"])
+        # Told once, not at every start.
+        prepare_console_dbs(now=300)
+        self.mock_google_alert.assert_called_once()
 
 
 class TestKeyChange(_FilledTestCase):
@@ -350,6 +392,7 @@ class TestKeyChange(_FilledTestCase):
     def test_check_answers_used_while_the_relay_still_runs_with_the_old_key(self) -> None:
         with connect_console_db() as conn:
             conn.execute("DELETE FROM notifiers")
+            conn.execute("DELETE FROM google_connections")
             conn.commit()
         self.deliveries_db_path.unlink()
         self._change_key()

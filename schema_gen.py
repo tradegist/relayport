@@ -215,6 +215,13 @@ SCHEMA_MODELS: dict[str, list[str]] = {
         "LoginRequest",
         "SessionResponse",
         "RelayListResponse",
+        "GoogleSignInRequest",
+        "GoogleSignInStarted",
+        "GoogleSignInComplete",
+        "GoogleSignInResult",
+        "GoogleConnectionListResponse",
+        "GoogleTabsRequest",
+        "GoogleTabsResponse",
         "ConsoleErrorResponse",
     ],
 }

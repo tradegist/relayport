@@ -484,6 +484,238 @@
       "title": "RelayListResponse",
       "type": "object"
     },
+    "GoogleSignInRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "purpose": {
+          "$ref": "#/$defs/GoogleSignInPurpose"
+        },
+        "connectionId": {
+          "anyOf": [
+            {
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "purpose"
+      ],
+      "title": "GoogleSignInRequest",
+      "type": "object"
+    },
+    "GoogleSignInStarted": {
+      "additionalProperties": false,
+      "properties": {
+        "address": {
+          "type": "string"
+        },
+        "expiresAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "address",
+        "expiresAt"
+      ],
+      "title": "GoogleSignInStarted",
+      "type": "object"
+    },
+    "GoogleSignInComplete": {
+      "additionalProperties": false,
+      "description": "What Google put in the address of the return page.",
+      "properties": {
+        "state": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "code": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "type": "string"
+        },
+        "fileId": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "state",
+        "code"
+      ],
+      "title": "GoogleSignInComplete",
+      "type": "object"
+    },
+    "GoogleConnectionView": {
+      "additionalProperties": false,
+      "description": "A Google account the user connected. Never holds a token.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "connectedAt": {
+          "type": "string"
+        },
+        "endedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "email",
+        "createdAt",
+        "connectedAt",
+        "endedAt"
+      ],
+      "title": "GoogleConnectionView",
+      "type": "object"
+    },
+    "GoogleSpreadsheet": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "GoogleSpreadsheet",
+      "type": "object"
+    },
+    "GoogleSignInResult": {
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/GoogleConnectionView"
+        },
+        "spreadsheet": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GoogleSpreadsheet"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "connection",
+        "spreadsheet"
+      ],
+      "title": "GoogleSignInResult",
+      "type": "object"
+    },
+    "GoogleConnectionListResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "connections": {
+          "items": {
+            "$ref": "#/$defs/GoogleConnectionView"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "connections"
+      ],
+      "title": "GoogleConnectionListResponse",
+      "type": "object"
+    },
+    "GoogleTabsRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "fileId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "fileId"
+      ],
+      "title": "GoogleTabsRequest",
+      "type": "object"
+    },
+    "GoogleTab": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "isHidden": {
+          "type": "boolean"
+        },
+        "isProtected": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "isHidden",
+        "isProtected"
+      ],
+      "title": "GoogleTab",
+      "type": "object"
+    },
+    "GoogleTabsResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "spreadsheet": {
+          "$ref": "#/$defs/GoogleSpreadsheet"
+        },
+        "tabs": {
+          "items": {
+            "$ref": "#/$defs/GoogleTab"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "spreadsheet",
+        "tabs"
+      ],
+      "title": "GoogleTabsResponse",
+      "type": "object"
+    },
     "ConsoleErrorResponse": {
       "additionalProperties": false,
       "description": "Body of every non-2xx console API response.",
@@ -522,6 +754,13 @@
     "NotifierType": {
       "enum": [
         "webhook"
+      ],
+      "type": "string"
+    },
+    "GoogleSignInPurpose": {
+      "enum": [
+        "choose_spreadsheet",
+        "reconnect"
       ],
       "type": "string"
     }
@@ -564,7 +803,31 @@
       "$ref": "#/$defs/RelayListResponse"
     },
     {
+      "$ref": "#/$defs/GoogleSignInRequest"
+    },
+    {
+      "$ref": "#/$defs/GoogleSignInStarted"
+    },
+    {
+      "$ref": "#/$defs/GoogleSignInComplete"
+    },
+    {
+      "$ref": "#/$defs/GoogleSignInResult"
+    },
+    {
+      "$ref": "#/$defs/GoogleConnectionListResponse"
+    },
+    {
+      "$ref": "#/$defs/GoogleTabsRequest"
+    },
+    {
+      "$ref": "#/$defs/GoogleTabsResponse"
+    },
+    {
       "$ref": "#/$defs/ConsoleErrorResponse"
+    },
+    {
+      "$ref": "#/$defs/GoogleSignInPurpose"
     },
     {
       "$ref": "#/$defs/NotifierType"

@@ -26,6 +26,7 @@ services:
     volumes:
       - ./services/relay_core:/app/relay_core
       - ./services/relays:/app/relays
+      - ./services/integrations:/app/integrations
       - ./services/shared:/app/shared
       - ./.secrets.test/:/run/relayport-secrets:ro
     healthcheck:

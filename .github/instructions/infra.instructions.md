@@ -39,6 +39,14 @@ The Caddyfile composes routing from snippet files via `import` directives. Each 
 - **A directive outside a `handle` block is not checked by `_validate_site_snippet_routes`** (it only reads `handle` paths). `console.caddy` has one — `redir /console /console/` — and it must stay scoped to the project's own prefix.
 - **Verify a snippet change with a real Caddy**: the E2E stack has none. Mount `infra/caddy/Caddyfile` and `sites/` into `caddy:2-alpine` with `SITE_DOMAIN=http://localhost:<port>` and read the route order from `caddy adapt --config /etc/caddy/Caddyfile`.
 
+## Logs hold no query and no referrer
+
+Google sends people back to `/console/google/return` with a code in the address. The global `log` block of `infra/caddy/Caddyfile`, and the same block in `services/console_ui/Caddyfile`, replace the query of every logged address and drop the `Referer` header. Caddy logs both for a request that fails, even without an access log.
+
+- **Keep the two blocks the same**, and keep the filter on any log added later: a `log` block inside a site has a format of its own and does not take the filter from the global one.
+- **In shared mode the host project's Caddy handles the requests**, and a snippet cannot hold a global block: the filter must be copied into the host's Caddyfile by hand (README, "Google accounts").
+- No unit test covers this: after a change, make a request with a query fail in a real Caddy (stop the upstream) and read its log.
+
 ## Shared mode deploys
 
 Shared projects deploy snippets to `/opt/caddy-shared/sites/` on the droplet (not into the host project's directory). The host Caddy mounts both:

@@ -12,8 +12,12 @@ import sqlite3
 from pathlib import Path
 
 from . import dedup
+from .alerter import send_alert
 from .console.auth.users import sync_admin_from_env
-from .console_db.all_owners import encrypt_notifiers_of_all_owners
+from .console_db.all_owners import (
+    encrypt_google_connections_of_all_owners,
+    encrypt_notifiers_of_all_owners,
+)
 from .console_db.connection import FILE_DESCRIPTION as CONSOLE_DB_DESCRIPTION
 from .console_db.connection import KEY_ID_MARKER
 from .console_db.connection import MARKERS_TABLE as CONSOLE_MARKERS_TABLE
@@ -55,10 +59,35 @@ def _name_key(conn: sqlite3.Connection, key_id: str) -> None:
         conn.commit()
 
 
-def _encrypt_notifiers(
+def _alert_deleted_google_connections(connection_ids: list[str]) -> None:
+    """Tell the host that damaged Google connections were deleted."""
+    if not connection_ids:
+        return
+    log.error(
+        "Google connection(s) %s cannot be read and were deleted — their users must "
+        "connect Google again",
+        ", ".join(connection_ids),
+    )
+    send_alert(
+        subject=f"[relayport] {len(connection_ids)} stored Google connection(s) deleted",
+        body=(
+            f"Connection ids: {', '.join(connection_ids)}\n"
+            "\n"
+            "What was stored for them was changed or damaged in the console db, so it "
+            "cannot be decrypted. They were deleted: their users must connect their "
+            "Google account again. RelayPort's access was not ended at Google.\n"
+        ),
+        key="google-connections-deleted",
+    )
+
+
+def _encrypt_console_db(
     conn: sqlite3.Connection, keys: EncryptionKeys, *, is_key_changing: bool,
 ) -> None:
-    """Bring every notifier to the current key, and check that each can be read.
+    """Bring the console db to the current key, and check that all of it can be read.
+
+    A notifier that cannot be read stops the start. A Google connection that
+    cannot be read is deleted, and the host is told.
 
     During a key change the file is cleaned even when nothing was left to
     write: an earlier start may have stopped before its cleanup.
@@ -67,11 +96,17 @@ def _encrypt_notifiers(
     conn.execute("BEGIN IMMEDIATE")
     try:
         written_count = encrypt_notifiers_of_all_owners(conn, keys)
+        google_connections = encrypt_google_connections_of_all_owners(conn, keys)
     except BaseException:
         conn.rollback()
         raise
     conn.commit()
-    if written_count or is_key_changing:
+    # Before the cleanup, which can stop the start: the rows are gone already.
+    _alert_deleted_google_connections(google_connections.deleted_ids)
+    if (
+        written_count or google_connections.written_count or google_connections.deleted_ids
+        or is_key_changing
+    ):
         remove_deleted_content(conn, file_description=CONSOLE_DB_DESCRIPTION)
 
 
@@ -127,7 +162,7 @@ def _prepare(keys: EncryptionKeys, *, is_key_changing: bool, now: int) -> OwnerI
             conn,
             keys.previous.key_id if is_key_changing and keys.previous else keys.current.key_id,
         )
-        _encrypt_notifiers(conn, keys, is_key_changing=is_key_changing)
+        _encrypt_console_db(conn, keys, is_key_changing=is_key_changing)
 
     owner_id = owner_id_of_user(sync_admin_from_env(now=now))
     with connect_deliveries_db() as deliveries_conn, connect_console_db() as console_conn:
@@ -186,8 +221,9 @@ def prepare_console_dbs(*, now: int) -> OwnerId:
             "is not set), and the deliveries db is the file DELIVERIES_DB_PATH names "
             "(deliveries.sqlite on the same volume when it is not set). Deleting the "
             "console db loses the notifiers set up in the web console (those defined "
-            "in env are imported again); the retries that were waiting are then not "
-            "sent, and the web console no longer shows the earlier delivery records. "
+            "in env are imported again) and the connected Google accounts; the retries "
+            "that were waiting are then not sent, and the web console no longer shows the "
+            "earlier delivery records. "
             "Deleting the deliveries db loses the delivery records and the retries "
             "that were waiting"
         ) from exc

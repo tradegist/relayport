@@ -44,7 +44,13 @@ _SECRET_ENV = {
     "VITE_API_TOKEN": "vite-value",
 }
 
-_GOOGLE_CLIENT_ENV = {"GOOGLE_OAUTH_CLIENT_ID": "id", "GOOGLE_OAUTH_CLIENT_SECRET": "secret"}
+_GOOGLE_CLIENT_ENV = {"GOOGLE_OAUTH_CLIENT_ID": "id", "GOOGLE_OAUTH_CLIENT_SECRET": "client-secret"}
+_GOOGLE_ENV = {**_GOOGLE_CLIENT_ENV, "CONSOLE_PUBLIC_URL": "https://trade.example.com"}
+# Each makes the relay refuse to start.
+_BAD_GOOGLE_ENVS = {
+    **{name: {**_GOOGLE_ENV, name: "  "} for name in _GOOGLE_ENV},
+    "a localhost address": {**_GOOGLE_ENV, "CONSOLE_PUBLIC_URL": "http://localhost:5173"},
+}
 
 
 class TestBuildEnv(unittest.TestCase):
@@ -107,18 +113,24 @@ class TestComposeProfiles(unittest.TestCase):
 
     def test_console_and_user_code_sandbox_with_a_google_client(self) -> None:
         self.assertEqual(
-            self._profiles(WEB_CONSOLE_ENABLED="true", **_GOOGLE_CLIENT_ENV), "console,user-code-sandbox",
+            self._profiles(WEB_CONSOLE_ENABLED="true", **_GOOGLE_ENV), "console,user-code-sandbox",
         )
 
-    def test_half_a_google_client_does_not_start_the_user_code_sandbox(self) -> None:
-        for name in _GOOGLE_CLIENT_ENV:
-            half = {**_GOOGLE_CLIENT_ENV, name: "  "}
-            self.assertEqual(self._profiles(WEB_CONSOLE_ENABLED="true", **half), "console")
+    def test_incomplete_google_settings_stop_the_command(self) -> None:
+        """Every command that starts services reads the profiles first, ``resume`` included."""
+        for name, google_env in _BAD_GOOGLE_ENVS.items():
+            with self.subTest(name=name), \
+                 unittest.mock.patch("cli.die", side_effect=SystemExit) as die, \
+                 self.assertRaises(SystemExit):
+                self._profiles(WEB_CONSOLE_ENABLED="true", **google_env)
+            self.assertNotIn("client-secret", die.call_args.args[0])
 
     def test_google_client_is_read_from_env_relays(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             project_dir = Path(tmp)
-            (project_dir / ".env").write_text("WEB_CONSOLE_ENABLED=true\n")
+            (project_dir / ".env").write_text(
+                "WEB_CONSOLE_ENABLED=true\nCONSOLE_PUBLIC_URL=https://trade.example.com\n"
+            )
             (project_dir / ".env.relays").write_text(
                 "".join(f"{name}={value}\n" for name, value in _GOOGLE_CLIENT_ENV.items())
             )
@@ -169,9 +181,35 @@ class TestPreSyncHookWithTheWebConsoleOn(unittest.TestCase):
         die.assert_called_once()
         self.assertIn("CONSOLE_USER", die.call_args.args[0])
 
+    def _warnings(self, **env_vars: str) -> list[str]:
+        env = {
+            "WEB_CONSOLE_ENABLED": "true", "CONSOLE_PASSWORD": "a-long-enough-password",
+            **env_vars,
+        }
+        with unittest.mock.patch.dict(os.environ, env, clear=True), \
+             unittest.mock.patch("cli._env_notifier_import_warnings", return_value=[]):
+            return _pre_sync_hook()
+
+    def test_incomplete_google_settings_stop_the_sync(self) -> None:
+        for name, google_env in _BAD_GOOGLE_ENVS.items():
+            with self.subTest(name=name):
+                die = self._run(CONSOLE_PASSWORD="a-long-enough-password", **google_env)
+                die.assert_called_once()
+                self.assertNotIn("client-secret", die.call_args.args[0])
+
+    def test_google_settings_on_the_sites_domain_pass(self) -> None:
+        self.assertEqual(self._warnings(SITE_DOMAIN="Trade.example.com", **_GOOGLE_ENV), [])
+        self.assertEqual(self._warnings(**_GOOGLE_ENV), [])
+        self.assertEqual(self._warnings(SITE_DOMAIN="trade.example.com"), [])
+
+    def test_console_on_another_domain_is_a_warning(self) -> None:
+        (warning,) = self._warnings(SITE_DOMAIN="other.example.com", **_GOOGLE_ENV)
+        self.assertIn("CONSOLE_PUBLIC_URL is not on SITE_DOMAIN", warning)
+
     def test_login_is_not_checked_with_the_web_console_off(self) -> None:
         with unittest.mock.patch.dict(
-            os.environ, {"CONSOLE_USER": "admin@example.com"}, clear=True,
+            os.environ, {"CONSOLE_USER": "admin@example.com", "GOOGLE_OAUTH_CLIENT_ID": "id"},
+            clear=True,
         ), unittest.mock.patch("cli.die", side_effect=SystemExit) as die, \
              unittest.mock.patch("cli.validate_notifier_env"):
             _pre_sync_hook()

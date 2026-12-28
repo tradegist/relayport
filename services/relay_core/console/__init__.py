@@ -16,10 +16,11 @@ One package per feature, each holding its logic, routes and tests:
 
 Shared by the features:
 
-    settings   — env getter: the flag
+    settings   — env getters: the flag and the console's public address
     models     — the console API contract (exported to TypeScript)
     api        — what every handler is built with (errors, parsing, responses)
     state      — per-application state the handlers share
+    attempt_limit — how often someone may do something
     relays     — the /relays endpoint
     app        — registers every feature's routes
 """

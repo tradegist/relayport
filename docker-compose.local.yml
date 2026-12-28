@@ -17,6 +17,7 @@ services:
     volumes:
       - ./services/relay_core:/app/relay_core:ro
       - ./services/relays:/app/relays:ro
+      - ./services/integrations:/app/integrations:ro
       - ./services/shared:/app/shared:ro
       # Its own key, never the droplet's.
       - ./.secrets.local/:/run/relayport-secrets:ro
@@ -30,6 +31,9 @@ services:
             - "**/__pycache__/"
         - action: restart
           path: ./services/relays
+          ignore: *not_runtime
+        - action: restart
+          path: ./services/integrations
           ignore: *not_runtime
         - action: restart
           path: ./services/shared

@@ -7,7 +7,7 @@ and ``previous_key_check`` to tell when a previous key can be deleted.
 
 from pathlib import Path
 
-from relay_core.console_db.all_owners import find_notifier_key_ids_of_all_owners
+from relay_core.console_db.all_owners import find_key_ids_of_all_owners
 from relay_core.console_db.connection import KEY_ID_MARKER
 from relay_core.console_db.connection import MARKERS_TABLE as CONSOLE_MARKERS_TABLE
 from relay_core.console_db.settings import get_console_db_path
@@ -22,14 +22,14 @@ def find_stored_key_ids() -> set[str]:
     """Return the id of every key that something stored names.
 
     The encrypted values of both files, and the marker of the console db,
-    which names the key even when no notifier is stored. A file that does
+    which names the key even when nothing encrypted is stored. A file that does
     not exist names none.
     """
     key_ids: set[str] = set()
     console_db_path = Path(get_console_db_path())
     if console_db_path.exists():
         with open_read_only(console_db_path) as conn:
-            key_ids |= find_notifier_key_ids_of_all_owners(conn)
+            key_ids |= find_key_ids_of_all_owners(conn)
             if column_names(conn, CONSOLE_MARKERS_TABLE):
                 marker = read_marker(conn, CONSOLE_MARKERS_TABLE, KEY_ID_MARKER)
                 if marker is not None:

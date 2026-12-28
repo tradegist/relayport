@@ -12,12 +12,16 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from cli.core import CoreConfig, die, env, set_config
 from cli.encryption_key_files import KEY_DIRS, check_droplet_key, find_key_files_to_push
+from integrations.google.console.settings import (
+    GoogleSignInSettings,
+    get_google_sign_in_settings,
+)
 from relay_core.console.auth.settings import get_admin_sign_in_name, get_console_password
-from relay_core.console.settings import is_web_console_enabled
-from relay_core.google_settings import is_google_client_set
+from relay_core.console.settings import LOCAL_HOST, PUBLIC_URL_VAR, is_web_console_enabled
 from relay_core.notifier import validate_notifier_env
 from relay_core.notifier.env_import import records_from_env
 from relay_core.notifier.records import now_iso
@@ -64,6 +68,24 @@ def _compose_env():
     return env_vars
 
 
+def _get_droplet_google_settings() -> GoogleSignInSettings | None:
+    """Return what Google sign-in needs on the droplet, or None without a client.
+
+    Google sends people back to CONSOLE_PUBLIC_URL, so a local address there
+    is refused.
+
+    Raises:
+        SystemExit: When a setting is missing or invalid.
+    """
+    settings = get_google_sign_in_settings()
+    if settings is not None and urlsplit(settings.console_url).hostname == LOCAL_HOST:
+        raise SystemExit(
+            f"{PUBLIC_URL_VAR} is a {LOCAL_HOST} address — set the droplet's own in .env, such "
+            "as https://trade.example.com, and the local one in .env.local"
+        )
+    return settings
+
+
 def _compose_profiles() -> str:
     """COMPOSE_PROFILES for the droplet, comma-separated.
 
@@ -75,10 +97,11 @@ def _compose_profiles() -> str:
     try:
         if not is_web_console_enabled():
             return ""
+        google_settings = _get_droplet_google_settings()
     except SystemExit as exc:
-        die(f"{exc} — check .env")
+        die(f"{exc} — check .env and .env.relays")
     profiles = [CONSOLE_PROFILE]
-    if is_google_client_set():
+    if google_settings is not None:
         profiles.append(USER_CODE_SANDBOX_PROFILE)
     return ",".join(profiles)
 
@@ -152,21 +175,41 @@ def _env_notifier_import_warnings() -> list[str]:
     return []
 
 
+def _console_public_url_warnings(google_settings: GoogleSignInSettings | None) -> list[str]:
+    """Warn about a console address on another domain than SITE_DOMAIN.
+
+    It can be right, but with a wrong one every sign-in fails after people
+    gave Google their consent.
+    """
+    if google_settings is None:
+        return []
+    host = urlsplit(google_settings.console_url).hostname
+    site_domain = os.environ.get("SITE_DOMAIN", "").strip().lower()
+    if site_domain and host != site_domain:
+        return [
+            f"{PUBLIC_URL_VAR} is not on SITE_DOMAIN. Google sends people back to "
+            f"{PUBLIC_URL_VAR}: check that the web console is really opened there."
+        ]
+    return []
+
+
 def _pre_sync_hook() -> list[str]:
     # Web console on: notifiers live in the console db, so the
     # env notifier vars are only read by the one-time first-boot import —
     # checked as a warning, which sync prints at the end. The admin's login
-    # (CONSOLE_USER, CONSOLE_PASSWORD) is validated: the relay refuses to
-    # boot with an invalid one.
+    # (CONSOLE_USER, CONSOLE_PASSWORD) and the Google sign-in settings are
+    # validated: the relay refuses to boot with an invalid one.
+    google_settings: GoogleSignInSettings | None = None
     try:
         console_enabled = is_web_console_enabled()
         if console_enabled:
             get_admin_sign_in_name()
             get_console_password()
+            google_settings = _get_droplet_google_settings()
     except SystemExit as exc:
-        die(f"{exc} — check .env")
+        die(f"{exc} — check .env and .env.relays")
     if console_enabled:
-        return _env_notifier_import_warnings()
+        return _console_public_url_warnings(google_settings) + _env_notifier_import_warnings()
 
     # Validate notifiers for each configured relay (prefix fallback to generic)
     relays_raw = os.environ.get("RELAYS", "").strip()

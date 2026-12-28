@@ -18,7 +18,15 @@ export type TypesSchema =
   | LoginRequest
   | SessionResponse
   | RelayListResponse
+  | GoogleSignInRequest
+  | GoogleSignInStarted
+  | GoogleSignInComplete
+  | GoogleSignInResult
+  | GoogleConnectionListResponse
+  | GoogleTabsRequest
+  | GoogleTabsResponse
   | ConsoleErrorResponse
+  | GoogleSignInPurpose
   | NotifierType
   | RelayName;
 export type NotifierCreate = WebhookNotifierCreate;
@@ -26,6 +34,7 @@ export type NotifierType = "webhook";
 export type NotifierPatch = WebhookNotifierPatch;
 export type NotifierView = WebhookNotifierView;
 export type RelayName = "ibkr" | "kraken";
+export type GoogleSignInPurpose = "choose_spreadsheet" | "reconnect";
 
 export interface WebhookNotifierCreate {
   type: NotifierType;
@@ -136,6 +145,56 @@ export interface RelaySummary {
   id: string;
   broker: RelayName;
   name: string;
+}
+export interface GoogleSignInRequest {
+  purpose: GoogleSignInPurpose;
+  connectionId?: string | null;
+}
+export interface GoogleSignInStarted {
+  address: string;
+  expiresAt: string;
+}
+/**
+ * What Google put in the address of the return page.
+ */
+export interface GoogleSignInComplete {
+  state: string;
+  code: string;
+  fileId?: string | null;
+}
+export interface GoogleSignInResult {
+  connection: GoogleConnectionView;
+  spreadsheet: GoogleSpreadsheet | null;
+}
+/**
+ * A Google account the user connected. Never holds a token.
+ */
+export interface GoogleConnectionView {
+  id: string;
+  email: string;
+  createdAt: string;
+  connectedAt: string;
+  endedAt: string | null;
+}
+export interface GoogleSpreadsheet {
+  id: string;
+  name: string;
+}
+export interface GoogleConnectionListResponse {
+  connections: GoogleConnectionView[];
+}
+export interface GoogleTabsRequest {
+  fileId: string;
+}
+export interface GoogleTabsResponse {
+  spreadsheet: GoogleSpreadsheet;
+  tabs: GoogleTab[];
+}
+export interface GoogleTab {
+  id: number;
+  title: string;
+  isHidden: boolean;
+  isProtected: boolean;
 }
 /**
  * Body of every non-2xx console API response.

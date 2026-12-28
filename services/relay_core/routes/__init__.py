@@ -14,6 +14,7 @@ under ``/console/api`` with its own session auth — see ``relay_core.console``.
 import asyncio
 import logging
 import os
+from collections.abc import Sequence
 
 from aiohttp import web
 
@@ -21,10 +22,12 @@ from .. import BrokerRelay
 from ..console.app import setup_console
 from ..console.auth.middleware import console_auth_middleware
 from ..console.settings import is_web_console_enabled
+from ..integration import Integration
 from ..notifier.debug_inbox import debug_webhook_url
 from ..poller_engine import FetchError, poll_once
 from ..relay_id import RelayId
 from ..relay_models import HealthResponse, RunPollResponse
+from .access_log import PathOnlyAccessLogger
 from .fake_fill import setup_fake_fill
 from .middlewares import AUTH_PREFIX, auth_middleware
 
@@ -151,8 +154,13 @@ def get_api_port() -> int:
         ) from None
 
 
-def create_app(relays: list[BrokerRelay]) -> web.Application:
-    """Build the aiohttp Application with all routes wired."""
+def create_app(
+    relays: list[BrokerRelay], integrations: Sequence[Integration] = (),
+) -> web.Application:
+    """Build the aiohttp Application with all routes wired.
+
+    The endpoints of *integrations* are part of the web console API.
+    """
     # With the flag off the console's middleware and routes are not installed
     # at all, so the application is exactly what it was before the console.
     console_enabled = is_web_console_enabled()
@@ -169,7 +177,7 @@ def create_app(relays: list[BrokerRelay]) -> web.Application:
     app.router.add_post(f"{AUTH_PREFIX}/{{relay_id}}/poll/{{poll_idx}}", handle_poll)
 
     if console_enabled:
-        setup_console(app, relay_map)
+        setup_console(app, relay_map, integrations)
 
     # Development only: exists while every webhook is routed to the debug
     # inbox, so a made-up trade can never reach a real destination.
@@ -179,10 +187,18 @@ def create_app(relays: list[BrokerRelay]) -> web.Application:
     return app
 
 
-async def start_api_server(relays: list[BrokerRelay]) -> None:
-    """Start the HTTP server (non-blocking)."""
-    app = create_app(relays)
-    runner = web.AppRunner(app)
+async def start_api_server(
+    relays: list[BrokerRelay], integrations: Sequence[Integration] = (),
+) -> None:
+    """Start the HTTP server (non-blocking).
+
+    With the web console on, the access log holds no query and no referrer.
+    """
+    app = create_app(relays, integrations)
+    runner = (
+        web.AppRunner(app, access_log_class=PathOnlyAccessLogger)
+        if is_web_console_enabled() else web.AppRunner(app)
+    )
     await runner.setup()
     port = get_api_port()
     site = web.TCPSite(runner, "0.0.0.0", port)

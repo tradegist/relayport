@@ -1,10 +1,22 @@
-"""Unit tests for the jobs that go through every owner's notifiers."""
+"""Unit tests for the jobs that go through every owner's rows."""
 
-from relay_core.console_db.all_owners import encrypt_notifiers_of_all_owners
+from relay_core.console_db.all_owners import (
+    encrypt_google_connections_of_all_owners,
+    encrypt_notifiers_of_all_owners,
+    find_key_ids_of_all_owners,
+    list_quiet_google_connections_of_all_owners,
+)
 from relay_core.console_db.connection import connect
+from relay_core.console_db.google_connections import ENCRYPTED_COLUMNS, OwnedGoogleConnections
 from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers, StoreCorruptError
+from relay_core.console_db.test_google_connections import (
+    GoogleConnectionStoreTestCase,
+    make_account,
+    save,
+)
 from relay_core.console_db.test_support import ADMIN_OWNER_ID, USER_OWNER_ID, StoreTestCase
-from relay_core.encryption.keys import EncryptionKeys
+from relay_core.encryption.keys import EncryptionKey, EncryptionKeys
+from relay_core.encryption.loaded_key import set_loaded_key
 from relay_core.encryption.test_support import OTHER_KEY, TEST_KEY
 from relay_core.owner_id import OwnerId
 
@@ -32,3 +44,67 @@ class TestEncryptNotifiersOfAllOwners(StoreTestCase):
             conn.execute("UPDATE notifiers SET settings = '{}'")
             with self.assertRaisesRegex(StoreCorruptError, "Notifier n1: stored settings"):
                 encrypt_notifiers_of_all_owners(conn, EncryptionKeys(TEST_KEY))
+
+
+class TestEncryptGoogleConnectionsOfAllOwners(GoogleConnectionStoreTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        save(self.conn, "c1", make_account())
+        save(self.conn, "u1", make_account(), owner_id=USER_OWNER_ID)
+
+    def _use_key(self, key: EncryptionKey) -> None:
+        set_loaded_key(key)
+        self.admins = OwnedGoogleConnections(self.conn, ADMIN_OWNER_ID)
+
+    def test_key_change_brings_every_row_and_its_hash_to_the_new_key(self) -> None:
+        changing = EncryptionKeys(OTHER_KEY, TEST_KEY)
+        result = encrypt_google_connections_of_all_owners(self.conn, changing)
+        self.conn.commit()
+        self.assertEqual((result.written_count, result.deleted_ids), (2, []))
+        self.assertEqual(find_key_ids_of_all_owners(self.conn), {OTHER_KEY.key_id})
+        self._use_key(OTHER_KEY)
+        self.assertEqual(self.refresh_token("c1").value, "token-1")
+        # The same account is still found: signing in again adds no row, and
+        # the other owner's connection still counts.
+        self.assertEqual(save(self.conn, "c2", make_account(refresh_token="token-2")), "c1")
+        deleted = self.admins.delete_connection("c1")
+        assert deleted is not None
+        self.assertTrue(deleted.is_account_still_connected)
+
+    def test_nothing_is_written_with_the_key_in_use(self) -> None:
+        before = self.conn.execute("SELECT * FROM google_connections").fetchall()
+        result = encrypt_google_connections_of_all_owners(self.conn, EncryptionKeys(TEST_KEY))
+        self.assertEqual((result.written_count, result.deleted_ids), (0, []))
+        self.assertEqual(self.conn.execute("SELECT * FROM google_connections").fetchall(), before)
+
+    def test_a_row_that_cannot_be_read_is_deleted_and_the_others_stay(self) -> None:
+        for column in ENCRYPTED_COLUMNS:
+            with self.subTest(column=column):
+                save(self.conn, "c1", make_account())
+                (connection_id,) = self.conn.execute(
+                    "SELECT id FROM google_connections WHERE owner_id = ?", (ADMIN_OWNER_ID,),
+                ).fetchone()
+                self.conn.execute(
+                    f"UPDATE google_connections SET {column} = substr({column}, 1, 30)"
+                    " WHERE id = ?", (connection_id,),
+                )
+                result = encrypt_google_connections_of_all_owners(
+                    self.conn, EncryptionKeys(TEST_KEY),
+                )
+                self.conn.commit()
+                self.assertEqual(result.deleted_ids, [connection_id])
+                self.assertEqual(self.admins.list_connections(), [])
+                self.assertEqual(len(self.users.list_connections()), 1)
+
+
+class TestListQuietGoogleConnections(GoogleConnectionStoreTestCase):
+    def test_working_connections_of_every_owner_not_used_since(self) -> None:
+        save(self.conn, "c1", make_account("p1"), now=300)
+        save(self.conn, "u1", make_account("p1"), owner_id=USER_OWNER_ID, now=100)
+        save(self.conn, "c2", make_account("p2"), now=500)
+        save(self.conn, "c3", make_account("p3"), now=200)
+        self.admins.record_ended("c3", self.refresh_token("c3"), now=250)
+        self.assertEqual(
+            list_quiet_google_connections_of_all_owners(self.conn, refreshed_before=500),
+            [(USER_OWNER_ID, "u1"), (ADMIN_OWNER_ID, "c1")],
+        )

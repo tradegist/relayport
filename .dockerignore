@@ -11,6 +11,10 @@ services/relay_core/**/__pycache__/
 services/relays/**/test_*.py
 services/relays/**/__pycache__/
 
+!services/integrations/**
+services/integrations/**/test_*.py
+services/integrations/**/__pycache__/
+
 !services/shared/**
 services/shared/**/test_*.py
 services/shared/**/__pycache__/

@@ -129,6 +129,13 @@ POLL_INTERVAL=600
 # Hours a console login stays valid (default: 24, max: 720).
 #CONSOLE_SESSION_HOURS=24
 
+# The address people open the web console at: scheme and host, without a path.
+# Required when a Google client is set in .env.relays, because Google sends
+# people back to it; not read otherwise. https only, and a domain name, not an
+# IP address. With a shared droplet it is the domain of the project that runs
+# Caddy.
+#CONSOLE_PUBLIC_URL=https://trade.example.com
+
 # Web console only. When one notifier fails while another succeeds, the
 # failed one is retried after each of these delays (seconds). Default:
 # 1 min, 5 min, 15 min, 1 h, 6 h. "none" disables these retries.

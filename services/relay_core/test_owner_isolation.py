@@ -26,7 +26,14 @@ import pytest
 
 from relay_core import BrokerRelay, PollerConfig
 from relay_core.console_db.connection import connect as connect_console_db
+from relay_core.console_db.google_connections import (
+    OwnedGoogleConnections,
+    SignedInAccount,
+    StoredRefreshToken,
+)
 from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
+from relay_core.console_db.test_support import insert_user
+from relay_core.console_db.users import UserId
 from relay_core.context import _reset, get_relay, init_relays
 from relay_core.dedup import get_processed_ids, init_db
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
@@ -113,6 +120,34 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 "insert_notifier": lambda: notifiers.insert_notifier(_ROW),
             })
         _assert_every_statement_names_the_owner(OwnedNotifiers, statements)
+
+    def test_owned_google_connections(self, tmp_path: Path) -> None:
+        account = SignedInAccount("permission-1", "person@example.com", "token")
+        with connect_console_db(str(tmp_path / "console.sqlite")) as conn:
+            insert_user(conn, UserId(_OWNER))
+            connections = OwnedGoogleConnections(conn, _OWNER)
+
+            def save_connection() -> None:
+                # Inserts, then updates.
+                for _ in range(2):
+                    connections.save_connection(
+                        account, id_if_new="g1", max_connections=3, now=_NOW,
+                    )
+
+            statements = _record_statements(conn, {
+                "save_connection": save_connection,
+                "list_connections": connections.list_connections,
+                "get_connection": lambda: connections.get_connection("g1"),
+                "find_account_hash": lambda: connections.find_account_hash("g1"),
+                "get_refresh_token": lambda: connections.get_refresh_token("g1"),
+                "renew_connection": lambda: connections.renew_connection("g1", account, now=_NOW),
+                "record_refreshed": lambda: connections.record_refreshed("g1", now=_NOW),
+                "record_ended": lambda: connections.record_ended(
+                    "g1", StoredRefreshToken("token", "stored"), now=_NOW,
+                ),
+                "delete_connection": lambda: connections.delete_connection("g1"),
+            })
+        _assert_every_statement_names_the_owner(OwnedGoogleConnections, statements)
 
     def test_owned_deliveries(self, tmp_path: Path) -> None:
         with connect_deliveries_db(str(tmp_path / "deliveries.sqlite")) as conn:

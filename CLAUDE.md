@@ -14,6 +14,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 | `services/relays/` | [services/relays/CLAUDE.md](services/relays/CLAUDE.md) — fee + timestamp normalisation |
 | `services/relays/ibkr/` | [services/relays/ibkr/CLAUDE.md](services/relays/ibkr/CLAUDE.md) |
 | `services/relays/kraken/` | [services/relays/kraken/CLAUDE.md](services/relays/kraken/CLAUDE.md) |
+| `services/integrations/` | [services/integrations/CLAUDE.md](services/integrations/CLAUDE.md) — external services that are not brokers (Google accounts) |
 | `services/market_data/` | [services/market_data/CLAUDE.md](services/market_data/CLAUDE.md) — Yahoo client, error hierarchy |
 | `services/debug/` | [services/debug/CLAUDE.md](services/debug/CLAUDE.md) |
 | `services/console_ui/` | [services/console_ui/CLAUDE.md](services/console_ui/CLAUDE.md) — web console UI (React): generated API types, write-only secrets, tests, image |

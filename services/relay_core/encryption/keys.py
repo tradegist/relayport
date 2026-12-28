@@ -27,6 +27,8 @@ class EncryptionKey:
     value_key: bytes = field(repr=False)
     # HMAC-SHA256 key of the book-trade dedup keys.
     dedup_key: bytes = field(repr=False)
+    # HMAC-SHA256 key of the hashes that stand for Google account ids.
+    google_account_key: bytes = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +58,7 @@ def derive_encryption_key(secret: bytes) -> EncryptionKey:
         key_id=_derive(secret, "key id", _KEY_ID_LENGTH_BYTES).hex(),
         value_key=_derive(secret, "stored values", 32),
         dedup_key=_derive(secret, "book-trade dedup keys", 32),
+        google_account_key=_derive(secret, "google account ids", 32),
     )
 
 

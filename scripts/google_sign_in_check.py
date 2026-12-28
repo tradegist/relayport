@@ -1,0 +1,996 @@
+"""Asks the real Google what its documentation leaves open, for the Google Sheet notifier.
+
+Run by hand on a developer's machine, with the OAuth client of a development
+project. It is not part of the product: no image holds it and nothing imports
+it. Why each question matters is in docs/console-plan.md.
+
+    .venv/bin/python scripts/google_sign_in_check.py
+    .venv/bin/python scripts/google_sign_in_check.py --only-refused-files
+
+It answers:
+
+1. Does PKCE work with the file picker inside the sign-in, and is a wrong
+   verifier refused?
+2. Can the token append a row to a picked file?
+3. After a revoke and a new sign-in, are the earlier files still reachable?
+4. What does Google answer for a deleted tab, a protected tab and a file it
+   refuses?
+5. Where does a row land in a tab that holds a table?
+
+**Its output is safe to share.** Everything goes through ``SafeOutput``, which
+withholds a line that holds a credential, the account or a file id. Google's
+messages are printed with their ids, addresses, names and quoted parts blanked. It
+stores nothing, and asks for the client's id and secret with hidden prompts.
+
+What it changes: tabs whose name starts with ``relayport check`` in the file
+you pick, and one spreadsheet of its own. It deletes both. It ends by revoking
+the access it was given, which also ends every other grant of that Google
+account to the same Google Cloud project.
+"""
+
+import argparse
+import base64
+import contextlib
+import getpass
+import hashlib
+import hmac
+import http.server
+import json
+import queue
+import re
+import secrets
+import select
+import socket
+import sys
+import threading
+import time
+import traceback
+import urllib.parse
+import warnings
+import webbrowser
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from typing import Any
+
+import httpx
+
+AUTHORIZATION_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+TOKEN_URL = "https://oauth2.googleapis.com/token"
+REVOCATION_URL = "https://oauth2.googleapis.com/revoke"
+DRIVE_URL = "https://www.googleapis.com/drive/v3"
+SHEETS_URL = "https://sheets.googleapis.com/v4/spreadsheets"
+
+SCOPE = "https://www.googleapis.com/auth/drive.file"
+SPREADSHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet"
+
+# The address the console will use in development, so that the client needs it
+# registered once.
+PORT = 5173
+RETURN_PATH = "/console/google/return"
+REDIRECT_URI = f"http://localhost:{PORT}{RETURN_PATH}"
+
+# The public spreadsheet of Google's own quickstart: a file that exists and
+# that the user never picked.
+NEVER_PICKED_FILE_ID = "1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms"
+
+SIGN_IN_TIMEOUT_S = 5 * 60
+REVOCATION_WATCH_S = 40
+FILE_FIELDS = (
+    "id,mimeType,trashed,ownedByMe,capabilities(canEdit,canModifyContent),owners(displayName)"
+)
+TAB_FIELDS = (
+    "sheets(properties(sheetId,title,sheetType,hidden),"
+    "protectedRanges(range,warningOnly,requestingUserCanEdit))"
+)
+
+TAB_PREFIX = "relayport check"
+PROTECTED_TAB_NAME = "protected"
+
+_HOW_TO_CLEAN_UP = (
+    f"If you had signed in: delete any tab named '{TAB_PREFIX} …', and remove the app's "
+    "access at https://myaccount.google.com/connections"
+)
+
+_RETURN_PAGE = """<!doctype html><meta charset="utf-8"><title>RelayPort check</title>
+<p id="text">Reading Google's answer…</p>
+<script>
+const query = new URLSearchParams(location.search);
+const fragment = new URLSearchParams(location.hash.slice(1));
+const isInQuery = query.has("code") || query.has("error");
+history.replaceState(null, "", location.pathname);
+fetch("/answer", {
+  method: "POST",
+  headers: {"X-RelayPort-Check": "1"},
+  body: JSON.stringify({
+    place: isInQuery ? "query" : "fragment",
+    values: Object.fromEntries(isInQuery ? query : fragment),
+  }),
+}).then(() => {
+  document.getElementById("text").textContent = "Done. Go back to the terminal.";
+});
+</script>
+"""
+
+
+class CheckStoppedError(Exception):
+    """The check cannot go on. The message is safe to print."""
+
+
+# ── Output ───────────────────────────────────────────────────────────
+
+
+# The words of the names of the people this check meets: no pattern finds those.
+_names_to_blank: set[str] = set()
+
+
+def blank_names_of(person: dict[str, Any]) -> None:
+    """Have ``blank_out_identifiers`` blank the name of a user that Google described."""
+    name = str(person.get("displayName", ""))
+    _names_to_blank.update(word for word in re.split(r"\W+", name) if len(word) >= 2)
+
+
+def blank_out_identifiers(message: str) -> str:
+    """Return one of Google's messages without what could name a file or a person."""
+    message = re.sub(r"https?://\S+", "<url>", message)
+    message = re.sub(r"\S+@\S+", "<email>", message)
+    message = re.sub(r"'[^']*'|\"[^\"]*\"", "<quoted>", message)
+    message = re.sub(r"[A-Za-z0-9_-]{20,}", "<id>", message)
+    for name in _names_to_blank:
+        message = re.sub(rf"\b{re.escape(name)}\b", "<name>", message, flags=re.IGNORECASE)
+    return re.sub(r"\d+", "#", message)[:300]
+
+
+class SafeOutput:
+    """Prints lines, and withholds any that holds a value it was told to keep."""
+
+    def __init__(self) -> None:
+        self._kept_values: set[str] = set()
+
+    def keep_secret(self, *values: str | None) -> None:
+        for value in values:
+            # A shorter value would withhold lines by coincidence.
+            if value and len(value) >= 6:
+                self._kept_values.add(value.lower())
+                self._kept_values.add(urllib.parse.quote(value, safe="").lower())
+
+    def line(self, text: str = "") -> None:
+        lowered = text.lower()
+        if any(value in lowered for value in self._kept_values):
+            text = "  [line withheld: it held a value that must not be shared]"
+        print(text, flush=True)
+
+    def title(self, text: str) -> None:
+        self.line()
+        self.line(f"== {text}")
+
+    def result(self, question: str, answer: str) -> None:
+        self.line(f"  {question}: {answer}")
+
+
+OUTPUT = SafeOutput()
+
+
+def _read_object(response: httpx.Response) -> dict[str, Any]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def describe_answer(response: httpx.Response) -> str:
+    """Describe Google's answer: the status and, for an error, its codes and message."""
+    if response.is_success:
+        return f"HTTP {response.status_code}, accepted"
+    body = _read_object(response)
+    error = body.get("error")
+    parts = [f"HTTP {response.status_code}"]
+    if isinstance(error, dict):
+        reasons = [
+            str(item.get("reason"))
+            for key in ("errors", "details")
+            for item in error.get(key, [])
+            if isinstance(item, dict) and item.get("reason")
+        ]
+        parts.append(f"status={error.get('status')}")
+        parts.append(f"reasons={reasons}")
+        parts.append(f"message={blank_out_identifiers(str(error.get('message', '')))!r}")
+        parts.append(f"fields={sorted(error)}")
+    elif isinstance(error, str):
+        parts.append(f"error={blank_out_identifiers(error)}")
+        description = str(body.get("error_description", ""))
+        parts.append(f"description={blank_out_identifiers(description)!r}")
+        parts.append(f"fields={sorted(body)}")
+    else:
+        kind = response.headers.get("content-type", "no content type").split(";")[0]
+        parts.append(f"no error object ({kind})")
+    return ", ".join(parts)
+
+
+# ── The page Google returns to ───────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class GoogleReturn:
+    """What Google added to the return address."""
+
+    # Where it was: "query" or "fragment".
+    place: str
+    values: dict[str, str] = field(repr=False)
+
+
+_returns: "queue.Queue[GoogleReturn]" = queue.Queue()
+
+
+class _ReturnPageHandler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path.partition("?")[0] != RETURN_PATH:
+            self.send_error(404)
+            return
+        self._answer(_RETURN_PAGE.encode(), "text/html; charset=utf-8")
+
+    def do_POST(self) -> None:
+        # The header keeps other sites out: a browser asks before sending it
+        # across origins, and this server never allows it.
+        if self.path != "/answer" or "X-RelayPort-Check" not in self.headers:
+            self.send_error(404)
+            return
+        length = min(int(self.headers.get("Content-Length", "0")), 64 * 1024)
+        body = json.loads(self.rfile.read(length))
+        _returns.put(GoogleReturn(
+            place=str(body["place"]),
+            values={str(key): str(value) for key, value in body["values"].items()},
+        ))
+        self._answer(b"{}", "application/json")
+
+    def _answer(self, body: bytes, content_type: str) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Log nothing: the request line holds the authorization code."""
+
+
+class _IPv6Server(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+@contextlib.contextmanager
+def serve_return_page() -> Iterator[None]:
+    """Serve the return page on localhost, for both kinds of address."""
+    for host in ("127.0.0.1", "::1"):
+        with contextlib.suppress(OSError), socket.create_connection((host, PORT), timeout=1):
+            raise CheckStoppedError(f"Port {PORT} is in use. Stop `make dev`, then try again")
+    servers: list[http.server.ThreadingHTTPServer] = [
+        http.server.ThreadingHTTPServer(("127.0.0.1", PORT), _ReturnPageHandler),
+    ]
+    # A machine without IPv6 needs the first one only.
+    with contextlib.suppress(OSError):
+        servers.append(_IPv6Server(("::1", PORT), _ReturnPageHandler))
+    for server in servers:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield
+    finally:
+        for server in servers:
+            server.shutdown()
+            server.server_close()
+
+
+# ── Signing in ───────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class GoogleClient:
+    client_id: str = field(repr=False)
+    client_secret: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class FinishedSignIn:
+    """A sign-in that came back with a code, not exchanged yet."""
+
+    code: str = field(repr=False)
+    verifier: str = field(repr=False)
+    place: str
+    picked_file_ids: list[str] = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
+class Tokens:
+    access_token: str = field(repr=False)
+    refresh_token: str = field(repr=False)
+
+
+def _wait_for_return(state: str) -> GoogleReturn | None:
+    """Wait for Google's answer. None when the user gives up or time runs out."""
+    deadline = time.monotonic() + SIGN_IN_TIMEOUT_S
+    while time.monotonic() < deadline:
+        with contextlib.suppress(queue.Empty):
+            answer = _returns.get(timeout=0.2)
+            if hmac.compare_digest(
+                answer.values.get("state", "").encode(), state.encode(),
+            ):
+                return answer
+            OUTPUT.line("  An answer with another state came in, and was ignored")
+        if select.select([sys.stdin], [], [], 0)[0]:
+            sys.stdin.readline()
+            return None
+    return None
+
+
+def sign_in(
+    client: GoogleClient,
+    what_to_do: str,
+    *,
+    picker: dict[str, str] | None,
+    login_hint: str | None = None,
+    uses_fragment: bool = False,
+) -> FinishedSignIn | None:
+    """Send the user to Google and wait for the code.
+
+    *picker* holds the parameters of the file picker, None to sign in without
+    it. Returns None when no code came back; the reason is printed.
+    """
+    state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
+    OUTPUT.keep_secret(state, verifier)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode()).digest(),
+    ).decode().rstrip("=")
+    parameters = {
+        "client_id": client.client_id,
+        "redirect_uri": REDIRECT_URI,
+        "response_type": "code",
+        "scope": SCOPE,
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": state,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    }
+    if picker is not None:
+        parameters |= {"trigger_onepick": "true", **picker}
+    if login_hint:
+        parameters["login_hint"] = login_hint
+    if uses_fragment:
+        parameters["response_mode"] = "fragment"
+
+    OUTPUT.line()
+    OUTPUT.line(f"  YOU: {what_to_do}")
+    OUTPUT.line("  If Google shows an error page instead, press Enter here.")
+    input("  Press Enter to open the browser. ")
+    webbrowser.open(f"{AUTHORIZATION_URL}?{urllib.parse.urlencode(parameters)}")
+
+    answer = _wait_for_return(state)
+    if answer is None:
+        OUTPUT.result("Return from Google", "none (error page, or no answer in time)")
+        return None
+    OUTPUT.keep_secret(answer.values.get("code"))
+    file_ids = [
+        file_id for file_id in answer.values.get("picked_file_ids", "").split(",") if file_id
+    ]
+    OUTPUT.keep_secret(*file_ids)
+    OUTPUT.result(
+        "Return from Google",
+        f"in the {answer.place}, with {sorted(answer.values)}, {len(file_ids)} file(s) picked",
+    )
+    if "code" not in answer.values:
+        OUTPUT.result("No code", blank_out_identifiers(answer.values.get("error", "no reason")))
+        return None
+    return FinishedSignIn(
+        code=answer.values["code"], verifier=verifier, place=answer.place,
+        picked_file_ids=file_ids,
+    )
+
+
+class Google:
+    """The calls the notifier will make, with one user's token."""
+
+    def __init__(self, http_client: httpx.Client, client: GoogleClient) -> None:
+        self._http = http_client
+        self.client = client
+
+    # Tokens
+
+    def exchange(self, code: str, verifier: str) -> httpx.Response:
+        return self._http.post(TOKEN_URL, data={
+            "grant_type": "authorization_code",
+            "code": code,
+            "code_verifier": verifier,
+            "redirect_uri": REDIRECT_URI,
+            "client_id": self.client.client_id,
+            "client_secret": self.client.client_secret,
+        })
+
+    def refresh(self, refresh_token: str, *, client_secret: str | None = None) -> httpx.Response:
+        return self._http.post(TOKEN_URL, data={
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+            "client_id": self.client.client_id,
+            "client_secret": client_secret or self.client.client_secret,
+        })
+
+    def revoke(self, token: str) -> httpx.Response:
+        return self._http.post(REVOCATION_URL, data={"token": token})
+
+    # Drive
+
+    def _headers(self, access_token: str) -> dict[str, str]:
+        return {"Authorization": f"Bearer {access_token}"}
+
+    def get_account(self, access_token: str) -> httpx.Response:
+        return self._http.get(
+            f"{DRIVE_URL}/about", headers=self._headers(access_token),
+            params={"fields": "user(permissionId,emailAddress,displayName)"},
+        )
+
+    def get_file(self, access_token: str, file_id: str) -> httpx.Response:
+        response = self._http.get(
+            f"{DRIVE_URL}/files/{file_id}", headers=self._headers(access_token),
+            params={"fields": FILE_FIELDS, "supportsAllDrives": "true"},
+        )
+        for owner in _read_object(response).get("owners", []):
+            blank_names_of(owner)
+        return response
+
+    def create_spreadsheet(self, access_token: str) -> httpx.Response:
+        return self._http.post(
+            f"{DRIVE_URL}/files", headers=self._headers(access_token), params={"fields": "id"},
+            json={"name": f"{TAB_PREFIX} (delete me)", "mimeType": SPREADSHEET_MIME_TYPE},
+        )
+
+    def put_in_bin(self, access_token: str, file_id: str) -> httpx.Response:
+        return self._http.patch(
+            f"{DRIVE_URL}/files/{file_id}", headers=self._headers(access_token),
+            json={"trashed": True},
+        )
+
+    def delete_file(self, access_token: str, file_id: str) -> httpx.Response:
+        return self._http.delete(
+            f"{DRIVE_URL}/files/{file_id}", headers=self._headers(access_token),
+        )
+
+    # Sheets
+
+    def get_spreadsheet(self, access_token: str, file_id: str, fields: str) -> httpx.Response:
+        return self._http.get(
+            f"{SHEETS_URL}/{file_id}", headers=self._headers(access_token),
+            params={"fields": fields},
+        )
+
+    def update_spreadsheet(
+        self, access_token: str, file_id: str, requests: list[dict[str, Any]],
+    ) -> httpx.Response:
+        return self._http.post(
+            f"{SHEETS_URL}/{file_id}:batchUpdate", headers=self._headers(access_token),
+            json={"requests": requests},
+        )
+
+    def append_row(
+        self, access_token: str, file_id: str, tab_id: int, text: str,
+        *, table_id: str | None = None,
+    ) -> httpx.Response:
+        """Append one row, as the notifier will: by tab id, or by table id."""
+        request: dict[str, Any] = {
+            "rows": [_to_row([text, "second cell"])], "fields": "userEnteredValue",
+        }
+        if table_id is None:
+            request["sheetId"] = tab_id
+        else:
+            request["tableId"] = table_id
+        return self.update_spreadsheet(access_token, file_id, [{"appendCells": request}])
+
+
+def _to_row(texts: list[str]) -> dict[str, Any]:
+    return {"values": [{"userEnteredValue": {"stringValue": text}} for text in texts]}
+
+
+def read_tokens(response: httpx.Response) -> Tokens | None:
+    """Return the tokens of an accepted exchange. Prints what came with them."""
+    body = _read_object(response)
+    OUTPUT.keep_secret(body.get("access_token"), body.get("refresh_token"))
+    if not response.is_success:
+        return None
+    OUTPUT.result("  fields of the token answer", str(sorted(body)))
+    OUTPUT.result("  scope granted", "drive.file" if SCOPE in str(body.get("scope", "")).split()
+                  else "NOT drive.file")
+    if not body.get("access_token") or not body.get("refresh_token"):
+        OUTPUT.result("  tokens", "one of the two is missing")
+        return None
+    return Tokens(access_token=body["access_token"], refresh_token=body["refresh_token"])
+
+
+def _describe_file(response: httpx.Response) -> str:
+    if not response.is_success:
+        return describe_answer(response)
+    file = _read_object(response)
+    capabilities = file.get("capabilities", {})
+    return (
+        f"HTTP {response.status_code}, mimeType={file.get('mimeType')}, "
+        f"trashed={file.get('trashed')}, ownedByMe={file.get('ownedByMe')}, "
+        f"canEdit={capabilities.get('canEdit')}, "
+        f"canModifyContent={capabilities.get('canModifyContent')}"
+    )
+
+
+# ── Where a row lands with a table ───────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class TableLayout:
+    """A tab with one table. Rows and columns count from 0."""
+
+    description: str
+    first_column: int
+    # Header included.
+    row_count: int
+    empty_row_count: int
+    note_row: int | None = None
+
+
+_TABLE_LAYOUTS = (
+    TableLayout("table that is full", 0, 3, 0),
+    TableLayout("table with 2 empty rows", 0, 5, 2),
+    TableLayout("full table, a note 4 rows below", 0, 3, 0, note_row=7),
+    TableLayout("full table that starts in column C", 2, 3, 0),
+)
+
+
+def _new_tab_id() -> int:
+    return secrets.randbelow(2**30) + 1
+
+
+def _build_table_tab(
+    layout: TableLayout, tab_id: int, number: int,
+) -> list[dict[str, Any]]:
+    """Return the requests that make one tab with its table."""
+    def write(row: int, column: int, rows: list[dict[str, Any]]) -> dict[str, Any]:
+        return {"updateCells": {
+            "start": {"sheetId": tab_id, "rowIndex": row, "columnIndex": column},
+            "rows": rows, "fields": "userEnteredValue",
+        }}
+
+    filled_count = layout.row_count - layout.empty_row_count
+    rows = [_to_row(["First", "Second"])]
+    rows += [_to_row([f"old {row}", "old"]) for row in range(1, filled_count)]
+    requests = [
+        {"addSheet": {"properties": {
+            "sheetId": tab_id, "title": f"{TAB_PREFIX} table {number}",
+        }}},
+        write(0, layout.first_column, rows),
+        {"addTable": {"table": {
+            "name": f"RelayportCheck{number}",
+            "range": {
+                "sheetId": tab_id, "startRowIndex": 0, "endRowIndex": layout.row_count,
+                "startColumnIndex": layout.first_column,
+                "endColumnIndex": layout.first_column + 2,
+            },
+            "columnProperties": [
+                {"columnIndex": 0, "columnName": "First", "columnType": "TEXT"},
+                {"columnIndex": 1, "columnName": "Second", "columnType": "TEXT"},
+            ],
+        }}},
+    ]
+    if layout.note_row is not None:
+        requests.append(write(layout.note_row, 0, [_to_row(["note"])]))
+    return requests
+
+
+def _find_cell(sheet: dict[str, Any], text: str) -> tuple[int, int] | None:
+    """Return the row and column of the cell that holds *text*, counted from 1."""
+    for block in sheet.get("data", []):
+        for row_index, row in enumerate(block.get("rowData", [])):
+            for column_index, cell in enumerate(row.get("values", [])):
+                if cell.get("formattedValue") == text:
+                    return (
+                        block.get("startRow", 0) + row_index + 1,
+                        block.get("startColumn", 0) + column_index + 1,
+                    )
+    return None
+
+
+def check_tables(google: Google, access_token: str, file_id: str) -> list[int]:
+    """Append to tabs that hold a table. Returns the ids of the tabs it made."""
+    OUTPUT.title("Where a row lands in a tab that holds a table")
+    cases = [
+        (layout, uses_table_id, _new_tab_id())
+        for layout in _TABLE_LAYOUTS for uses_table_id in (False, True)
+    ]
+    requests = [
+        request
+        for number, (layout, _, tab_id) in enumerate(cases, start=1)
+        for request in _build_table_tab(layout, tab_id, number)
+    ]
+    made = google.update_spreadsheet(access_token, file_id, requests)
+    if not made.is_success:
+        OUTPUT.result("Making the tables", describe_answer(made))
+        return []
+    tab_ids = [tab_id for _, _, tab_id in cases]
+    table_ids = {
+        reply["addTable"]["table"]["range"]["sheetId"]: reply["addTable"]["table"]["tableId"]
+        for reply in _read_object(made).get("replies", []) if "addTable" in reply
+    }
+    appended = {
+        tab_id: google.append_row(
+            access_token, file_id, tab_id, "NEW ROW",
+            table_id=table_ids.get(tab_id) if uses_table_id else None,
+        )
+        for _, uses_table_id, tab_id in cases
+    }
+    read = google.get_spreadsheet(
+        access_token, file_id,
+        "sheets(properties(sheetId),tables(range),"
+        "data(startRow,startColumn,rowData(values(formattedValue))))",
+    )
+    sheets = {
+        sheet["properties"].get("sheetId", 0): sheet
+        for sheet in _read_object(read).get("sheets", [])
+    }
+    for layout, uses_table_id, tab_id in cases:
+        name = f"{layout.description}, by {'table' if uses_table_id else 'tab'} id"
+        if not appended[tab_id].is_success:
+            OUTPUT.result(name, describe_answer(appended[tab_id]))
+            continue
+        sheet = sheets.get(tab_id, {})
+        cell = _find_cell(sheet, "NEW ROW")
+        tables = sheet.get("tables", [])
+        last_row = tables[0]["range"].get("endRowIndex") if tables else "?"
+        note = _find_cell(sheet, "note")
+        OUTPUT.result(name, (
+            f"{f'row {cell[0]}, column {cell[1]}' if cell else 'not found'}; the table ended at "
+            f"row {layout.row_count} and now ends at row {last_row}"
+            + (f"; the note went from row {(layout.note_row or 0) + 1} to {note[0]}" if note else "")
+        ))
+    return tab_ids
+
+
+# ── The checks ───────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class PickedFile:
+    file_id: str = field(repr=False)
+    # A tab of its own that the later sign-ins append to.
+    plain_tab_id: int
+    email: str = field(repr=False)
+
+
+def _delete_tabs(google: Google, access_token: str, file_id: str, tab_ids: list[int]) -> None:
+    if not tab_ids:
+        return
+    deleted = google.update_spreadsheet(
+        access_token, file_id, [{"deleteSheet": {"sheetId": tab_id}} for tab_id in tab_ids],
+    )
+    if not deleted.is_success:
+        OUTPUT.line(f"  Could not delete the tabs named '{TAB_PREFIX} …': delete them by hand")
+
+
+def _add_tab(google: Google, access_token: str, file_id: str, name: str) -> tuple[int, httpx.Response]:
+    tab_id = _new_tab_id()
+    return tab_id, google.update_spreadsheet(access_token, file_id, [
+        {"addSheet": {"properties": {"sheetId": tab_id, "title": f"{TAB_PREFIX} {name}"}}},
+    ])
+
+
+def _check_deleted_tab(google: Google, access_token: str, file_id: str) -> None:
+    tab_id, added = _add_tab(google, access_token, file_id, "deleted")
+    if not added.is_success:
+        OUTPUT.result("Append to a deleted tab", f"not tested: {describe_answer(added)}")
+        return
+    _delete_tabs(google, access_token, file_id, [tab_id])
+    OUTPUT.result("Append to a deleted tab", describe_answer(
+        google.append_row(access_token, file_id, tab_id, "to a deleted tab"),
+    ))
+
+
+def _check_protected_tab(google: Google, access_token: str, file_id: str) -> None:
+    read = google.get_spreadsheet(access_token, file_id, TAB_FIELDS)
+    if not read.is_success:
+        OUTPUT.result("List of tabs", describe_answer(read))
+        return
+    sheets = _read_object(read).get("sheets", [])
+    OUTPUT.result("List of tabs", f"{len(sheets)} tab(s), sheetType "
+                  f"{sorted({str(s['properties'].get('sheetType')) for s in sheets})}")
+    found = [
+        sheet for sheet in sheets
+        if sheet["properties"].get("title", "").strip().lower() == PROTECTED_TAB_NAME
+    ]
+    if not found:
+        OUTPUT.result("Append to a protected tab", f"not tested: no tab named '{PROTECTED_TAB_NAME}'")
+        return
+    protected_ranges = found[0].get("protectedRanges", [])
+    OUTPUT.result("What Google says of the protected tab", str([
+        {
+            "requestingUserCanEdit": item.get("requestingUserCanEdit", "absent"),
+            "warningOnly": item.get("warningOnly", "absent"),
+            "range fields": sorted(item.get("range", {})),
+        }
+        for item in protected_ranges
+    ]))
+    if not protected_ranges or any(item.get("requestingUserCanEdit") for item in protected_ranges):
+        OUTPUT.result(
+            "Append to a protected tab",
+            "not tested: this account may edit it. Protect it as the file's owner, for the "
+            "owner only",
+        )
+        return
+    OUTPUT.result("Append to a protected tab", describe_answer(google.append_row(
+        access_token, file_id, found[0]["properties"].get("sheetId", 0), "to a protected tab",
+    )))
+
+
+def _check_binned_file(google: Google, access_token: str) -> None:
+    created = google.create_spreadsheet(access_token)
+    if not created.is_success:
+        OUTPUT.result("File in the bin", f"not tested: {describe_answer(created)}")
+        return
+    file_id = _read_object(created)["id"]
+    OUTPUT.keep_secret(file_id)
+    try:
+        google.put_in_bin(access_token, file_id)
+        OUTPUT.result("File in the bin, Drive", _describe_file(
+            google.get_file(access_token, file_id)))
+        OUTPUT.result("File in the bin, append", describe_answer(
+            google.append_row(access_token, file_id, 0, "to a file in the bin")))
+    finally:
+        deleted = google.delete_file(access_token, file_id)
+        if not deleted.is_success:
+            OUTPUT.line("  Could not delete the spreadsheet it made: empty your Drive's bin")
+    OUTPUT.result("Deleted file, Drive", _describe_file(google.get_file(access_token, file_id)))
+
+
+def _check_refusals(google: Google, access_token: str, tokens: Tokens) -> None:
+    OUTPUT.title("What Google answers when it refuses")
+    OUTPUT.result("File never picked, Drive", _describe_file(
+        google.get_file(access_token, NEVER_PICKED_FILE_ID)))
+    OUTPUT.result("File never picked, list of tabs", describe_answer(
+        google.get_spreadsheet(access_token, NEVER_PICKED_FILE_ID, TAB_FIELDS)))
+    OUTPUT.result("Wrong access token, Drive", _describe_file(
+        google.get_file("not-a-token", NEVER_PICKED_FILE_ID)))
+    OUTPUT.result("Wrong access token, Sheets", describe_answer(
+        google.get_spreadsheet("not-a-token", NEVER_PICKED_FILE_ID, TAB_FIELDS)))
+    OUTPUT.result("Wrong refresh token", describe_answer(google.refresh("1//not-a-token")))
+    OUTPUT.result("Wrong client secret", describe_answer(
+        google.refresh(tokens.refresh_token, client_secret="not-the-secret")))
+    _check_binned_file(google, access_token)
+
+
+def check_picker_and_writing(google: Google) -> tuple[PickedFile, Tokens]:
+    """Sign-in 1. Stops everything when PKCE or writing does not work."""
+    OUTPUT.title("Sign-in 1: PKCE with the picker, and writing")
+    finished = sign_in(
+        google.client, "sign in with account A and pick the shared spreadsheet",
+        picker={"mimetypes": SPREADSHEET_MIME_TYPE},
+    )
+    if finished is None or len(finished.picked_file_ids) != 1:
+        raise CheckStoppedError("Sign-in 1 must return one file. Start again")
+    exchanged = google.exchange(finished.code, finished.verifier)
+    OUTPUT.result("PKCE with the picker", describe_answer(exchanged))
+    tokens = read_tokens(exchanged)
+    if tokens is None:
+        raise CheckStoppedError("STOP: no tokens with PKCE and the picker. Decide again")
+    access_token, file_id = tokens.access_token, finished.picked_file_ids[0]
+
+    account = _read_object(google.get_account(access_token)).get("user", {})
+    OUTPUT.keep_secret(account.get("emailAddress"), account.get("permissionId"))
+    blank_names_of(account)
+    OUTPUT.result("Account", f"permissionId {'yes' if account.get('permissionId') else 'NO'}, "
+                  f"email {'yes' if account.get('emailAddress') else 'NO'}")
+    OUTPUT.result("The picked file", _describe_file(google.get_file(access_token, file_id)))
+
+    plain_tab_id, added = _add_tab(google, access_token, file_id, "plain")
+    appended = google.append_row(access_token, file_id, plain_tab_id, "first row")
+    OUTPUT.result("Add a tab", describe_answer(added))
+    OUTPUT.result("Append a row to a picked file", describe_answer(appended))
+    if not appended.is_success:
+        raise CheckStoppedError("STOP: the token cannot write to a picked file. Decide again")
+
+    _check_deleted_tab(google, access_token, file_id)
+    _check_protected_tab(google, access_token, file_id)
+    _delete_tabs(google, access_token, file_id, check_tables(google, access_token, file_id))
+    _check_refusals(google, access_token, tokens)
+
+    # Last, because it may end the tokens.
+    OUTPUT.title("The same code a second time")
+    OUTPUT.result("Second exchange", describe_answer(
+        google.exchange(finished.code, finished.verifier)))
+    OUTPUT.result("Refresh afterwards", describe_answer(google.refresh(tokens.refresh_token)))
+    return PickedFile(file_id, plain_tab_id, str(account.get("emailAddress", ""))), tokens
+
+
+def _watch_revocation(google: Google, tokens: Tokens, file_id: str) -> None:
+    """Report how long the old tokens keep working after a revoke."""
+    started_at = time.monotonic()
+    is_access_ended = is_refresh_ended = False
+    while time.monotonic() - started_at < REVOCATION_WATCH_S:
+        elapsed_s = round(time.monotonic() - started_at)
+        if not is_access_ended:
+            read = google.get_file(tokens.access_token, file_id)
+            if not read.is_success:
+                is_access_ended = True
+                OUTPUT.result(f"Old access token refused after {elapsed_s} s", describe_answer(read))
+        if not is_refresh_ended:
+            refreshed = google.refresh(tokens.refresh_token)
+            OUTPUT.keep_secret(_read_object(refreshed).get("access_token"))
+            if not refreshed.is_success:
+                is_refresh_ended = True
+                OUTPUT.result(
+                    f"Old refresh token refused after {elapsed_s} s", describe_answer(refreshed))
+        if is_access_ended and is_refresh_ended:
+            return
+        time.sleep(2)
+    OUTPUT.result(
+        f"Still working after {REVOCATION_WATCH_S} s",
+        f"access token {not is_access_ended}, refresh token {not is_refresh_ended}",
+    )
+
+
+def _report_reach(google: Google, tokens: Tokens, picked: PickedFile) -> None:
+    OUTPUT.result("The earlier file, Drive", _describe_file(
+        google.get_file(tokens.access_token, picked.file_id)))
+    OUTPUT.result("The earlier file, append", describe_answer(google.append_row(
+        tokens.access_token, picked.file_id, picked.plain_tab_id, "after the revoke")))
+
+
+def check_reconnect(google: Google, picked: PickedFile, old_tokens: Tokens) -> Tokens | None:
+    """Sign-in 2, after a revoke and without the picker."""
+    OUTPUT.title("Revoke")
+    OUTPUT.result("Revoke", describe_answer(google.revoke(old_tokens.refresh_token)))
+    _watch_revocation(google, old_tokens, picked.file_id)
+
+    OUTPUT.title("Sign-in 2: reconnect without picking anything")
+    finished = sign_in(
+        google.client, "sign in with account A. No file picker should appear",
+        picker=None, login_hint=picked.email,
+    )
+    if finished is None:
+        return None
+    exchanged = google.exchange(finished.code, finished.verifier)
+    OUTPUT.result("Exchange", describe_answer(exchanged))
+    tokens = read_tokens(exchanged)
+    if tokens is not None:
+        _report_reach(google, tokens, picked)
+    return tokens
+
+
+def check_asking_for_files_again(google: Google, picked: PickedFile) -> Tokens | None:
+    """Sign-in 3: the file offered alone, the fragment, and a wrong verifier."""
+    OUTPUT.title("Sign-in 3: ask for the same file, answer in the fragment, wrong verifier")
+    picker = {"file_ids": picked.file_id, "allow_multiple": "true"}
+    what_to_do = "sign in with account A and pick the file it offers (it should be alone)"
+    finished = sign_in(
+        google.client, what_to_do, picker=picker, login_hint=picked.email, uses_fragment=True,
+    )
+    if finished is None:
+        OUTPUT.result("Fragment with the picker", "no code came back. Trying without it")
+        finished = sign_in(google.client, what_to_do, picker=picker, login_hint=picked.email)
+        if finished is None:
+            return None
+    else:
+        OUTPUT.result("Fragment with the picker",
+                      "works" if finished.place == "fragment" else "IGNORED, it used the query")
+
+    wrong = google.exchange(finished.code, secrets.token_urlsafe(48))
+    OUTPUT.result("Wrong verifier", describe_answer(wrong))
+    if wrong.is_success:
+        OUTPUT.result("PKCE", "NOT ENFORCED: a wrong verifier got tokens")
+        return read_tokens(wrong)
+    right = google.exchange(finished.code, finished.verifier)
+    OUTPUT.result("Right verifier, same code, after the wrong one", describe_answer(right))
+    tokens = read_tokens(right)
+    if tokens is None:
+        OUTPUT.line("  The failed exchange used up the code. One more sign-in, with the answer in the query.")
+        finished = sign_in(google.client, what_to_do, picker=picker, login_hint=picked.email)
+        if finished is None:
+            return None
+        exchanged = google.exchange(finished.code, finished.verifier)
+        OUTPUT.result("Exchange", describe_answer(exchanged))
+        tokens = read_tokens(exchanged)
+    if tokens is not None:
+        _report_reach(google, tokens, picked)
+    return tokens
+
+
+def check_refused_files(google: Google) -> Tokens | None:
+    """Sign-in 4: files the notifier must refuse, picked on purpose."""
+    OUTPUT.title("Sign-in 4: a file you can only view, and one that is not a spreadsheet")
+    finished = sign_in(
+        google.client,
+        "sign in with account A and pick BOTH the view-only spreadsheet and the other file "
+        "(hold Cmd or Ctrl)",
+        picker={"allow_multiple": "true"},
+    )
+    if finished is None:
+        return None
+    exchanged = google.exchange(finished.code, finished.verifier)
+    OUTPUT.result("Exchange", describe_answer(exchanged))
+    tokens = read_tokens(exchanged)
+    if tokens is None:
+        return None
+    for number, file_id in enumerate(finished.picked_file_ids, start=1):
+        read = google.get_file(tokens.access_token, file_id)
+        file = _read_object(read)
+        OUTPUT.result(f"File {number}, Drive", _describe_file(read))
+        listed = google.get_spreadsheet(tokens.access_token, file_id, TAB_FIELDS)
+        OUTPUT.result(f"File {number}, list of tabs", describe_answer(listed))
+        is_spreadsheet = file.get("mimeType") == SPREADSHEET_MIME_TYPE
+        if not read.is_success:
+            OUTPUT.result(f"File {number}, append", "not tested: Drive refused the file")
+            continue
+        if is_spreadsheet and file["capabilities"].get("canEdit"):
+            OUTPUT.result(f"File {number}, append", "not tested: this account may edit it")
+            continue
+        sheets = _read_object(listed).get("sheets", [])
+        tab_id = sheets[0]["properties"].get("sheetId", 0) if sheets else 0
+        OUTPUT.result(f"File {number}, append", describe_answer(
+            google.append_row(tokens.access_token, file_id, tab_id, "to a refused file")))
+    return tokens
+
+
+def _run_every_check(google: Google) -> Tokens | None:
+    """Run the four sign-ins. Returns the last tokens that were given."""
+    picked, tokens = check_picker_and_writing(google)
+    last_tokens = check_reconnect(google, picked, tokens)
+    asked_again = check_asking_for_files_again(google, picked)
+    last_tokens = asked_again or last_tokens
+    if last_tokens is not None:
+        _delete_tabs(google, last_tokens.access_token, picked.file_id, [picked.plain_tab_id])
+    else:
+        OUTPUT.line(f"  No token left: delete the tab '{TAB_PREFIX} plain' by hand")
+    return check_refused_files(google) or last_tokens
+
+
+def _ask_for_client() -> GoogleClient:
+    with warnings.catch_warnings():
+        # Without this, getpass shows what is typed when it cannot hide it.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        client_id = getpass.getpass("Client id (hidden): ").strip()
+        client_secret = getpass.getpass("Client secret (hidden): ").strip()
+    if not client_id or not client_secret:
+        raise CheckStoppedError("Both the client id and the client secret are needed")
+    OUTPUT.keep_secret(client_id, client_secret, client_id.partition("-")[0])
+    return GoogleClient(client_id, client_secret)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Ask Google what its documentation leaves open.")
+    parser.add_argument(
+        "--only-refused-files", action="store_true", help="run sign-in 4 only",
+    )
+    only_refused_files: bool = parser.parse_args().only_refused_files
+    try:
+        client = _ask_for_client()
+        with serve_return_page(), httpx.Client(timeout=60) as http_client:
+            google = Google(http_client, client)
+            tokens = (
+                check_refused_files(google) if only_refused_files else _run_every_check(google)
+            )
+            if tokens is not None:
+                OUTPUT.title("End")
+                OUTPUT.result("Revoke", describe_answer(google.revoke(tokens.refresh_token)))
+    except CheckStoppedError as exc:
+        OUTPUT.line(f"\n{exc}")
+        OUTPUT.line(_HOW_TO_CLEAN_UP)
+        return 1
+    except KeyboardInterrupt:
+        OUTPUT.line("\nStopped")
+        OUTPUT.line(_HOW_TO_CLEAN_UP)
+        return 1
+    except Exception as exc:
+        # Never the message: it can hold an address with a file id.
+        line_numbers = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__)
+                        if frame.filename == __file__]
+        OUTPUT.line(f"\nUnexpected {type(exc).__name__}, at lines {line_numbers} of this script")
+        OUTPUT.line(_HOW_TO_CLEAN_UP)
+        return 1
+    OUTPUT.line("\nDone. Everything printed above can be shared.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

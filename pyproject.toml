@@ -21,14 +21,14 @@ disallow_untyped_defs = false
 disallow_untyped_calls = false
 
 [tool.pytest.ini_options]
-testpaths = ["services/shared", "services/debug", "services/relay_core", "services/relays", "services/market_data", "cli"]
+testpaths = ["services/shared", "services/debug", "services/relay_core", "services/relays", "services/integrations", "services/market_data", "cli"]
 norecursedirs = ["tests/e2e"]
 addopts = "--import-mode=importlib"
 
 [tool.ruff]
 target-version = "py311"
 line-length = 100
-src = ["services/shared", "services/debug", "services/relay_core", "services/relays", "services/market_data", "services/user_code_sandbox/tests", "cli", "types/python"]
+src = ["services/shared", "services/debug", "services/relay_core", "services/relays", "services/integrations", "services/market_data", "services/user_code_sandbox/tests", "cli", "types/python"]
 
 [tool.ruff.lint]
 preview = true
@@ -63,6 +63,6 @@ ignore = [
 [tool.ruff.lint.isort]
 known-first-party = [
     "shared", "debug",
-    "relay_core", "relay_models", "relays", "relayport_types",
+    "relay_core", "relay_models", "relays", "integrations", "relayport_types",
     "market_data", "user_code_sandbox",
 ]

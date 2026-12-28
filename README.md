@@ -390,6 +390,7 @@ Configuration is split across three environment files, plus an optional fourth f
 | `CONSOLE_USER`                      | No       | `admin`                 | Web console admin's user name. No `@`, no spaces; not case-sensitive                                                           |
 | `CONSOLE_PASSWORD`                  | No\*     | —                       | Web console admin's password, 15 to 256 characters (required when `WEB_CONSOLE_ENABLED=true`). Only a hash of it is stored     |
 | `CONSOLE_SESSION_HOURS`             | No       | `24`                    | Hours a web console login stays valid (1–720)                                                                                  |
+| `CONSOLE_PUBLIC_URL`                | No\*     | —                       | The address the web console is opened at, such as `https://trade.example.com`: scheme and host, no path. Required when a [Google client](#google-accounts) is set, not read otherwise. `https` only (except for `localhost`), and a domain name |
 | `DELIVERY_RETRY_DELAYS_S`           | No       | `60,300,900,3600,21600` | Web console only. Seconds to wait before each retry of a delivery that reached some notifiers but not this one (see [Delivery records and retries](#delivery-records-and-retries)); up to 20 entries, `none` disables these retries |
 | `DELIVERY_RETENTION_DAYS`           | No       | `30`                    | Web console only. Days a delivery record is kept                                                                               |
 
@@ -413,6 +414,8 @@ The template (`env_examples/env.local`) sets:
 | --------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
 | `WEB_CONSOLE_ENABLED` | `true`                   | Web console on locally                                                                           |
 | `CONSOLE_PASSWORD`    | `local-console-password` | Local login password, for the user name `admin` — change it on a network you do not trust (the local ports are reachable) |
+| `CONSOLE_PUBLIC_URL`  | `http://localhost:5173`  | Where `make dev` serves the console. Google sends people back there                              |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | empty | No Google sign-in locally, even when `.env.relays` has a client. Set a client made for development to try it |
 | `RELAYS`              | empty                    | No relay is loaded: no broker account is polled, no listener connects. Remove the line to connect  |
 | `DEBUG_WEBHOOK_PATH`  | `local-dev`              | Routes every webhook to the local debug inbox, so a local run never re-sends fills to real targets |
 | `FAKE_FILL_RELAYS`    | `ibkr`                   | Loads the relay without its broker adapter, so `make fake-fill` has a relay to send through |
@@ -452,8 +455,8 @@ The local stack keeps its data (console notifiers and sessions, dedup, watermark
 | `KRAKEN_WEBHOOK_SECRET`        | No       | Override `WEBHOOK_SECRET` for Kraken relay only                                                                                                                                                                                                                                                      |
 | `KRAKEN_NOTIFY_RETRIES`        | No       | Override `NOTIFY_RETRIES` for Kraken relay only                                                                                                                                                                                                                                                      |
 | `KRAKEN_NOTIFY_RETRY_DELAY_MS` | No       | Override `NOTIFY_RETRY_DELAY_MS` for Kraken relay only                                                                                                                                                                                                                                               |
-| `GOOGLE_OAUTH_CLIENT_ID`       | No       | Id of the Google OAuth client, for the Google Sheet notifier. That notifier is not available yet: today, setting both only starts the `user_code_sandbox` container                                                                                                                                      |
-| `GOOGLE_OAUTH_CLIENT_SECRET`   | No       | Secret of the same client                                                                                                                                                                                                                                                                            |
+| `GOOGLE_OAUTH_CLIENT_ID`       | No       | Web console only. Id of the OAuth client people connect their [Google account](#google-accounts) with. Set it with the secret, or neither: with only one the relay does not start. Needs `CONSOLE_PUBLIC_URL`. It also starts the `user_code_sandbox` container |
+| `GOOGLE_OAUTH_CLIENT_SECRET`   | No       | Secret of the same client |
 
 Adding a new relay's vars requires no compose changes — just add prefixed vars to `.env.relays`.
 
@@ -897,9 +900,9 @@ From then on **the console db wins on every boot**. The notifier env vars are ig
 
 The console db is a SQLite file (`console.sqlite`) on the `relay-config` Docker volume, so it survives deploys. The settings and secrets of every notifier are [encrypted](#encryption-of-stored-secrets) in it. The admin's password is stored as an Argon2id hash.
 
-Every notifier and every delivery record belongs to a user. The admin is the only user today and owns all of them.
+Every notifier, every connected Google account and every delivery record belongs to a user. The admin is the only user today and owns all of them.
 
-**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again); the retries that were waiting are then not sent, and the console no longer shows the earlier delivery records. Deleting the deliveries db loses the delivery records and the retries that were waiting.
+**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again) and the connected Google accounts; the retries that were waiting are then not sent, and the console no longer shows the earlier delivery records. Deleting the deliveries db loses the delivery records and the retries that were waiting.
 
 ### Using it
 
@@ -924,9 +927,10 @@ Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASS
 With the console enabled, the relay encrypts these before it stores them (AES-256-GCM):
 
 - the settings and secrets of every notifier: URL, signing secret, header name and value;
+- of every connected Google account: the token Google gave, the email address and Google's id of the account;
 - the payload of a delivery that waits for a retry.
 
-It also replaces the dedup keys of option assignments, exercises and expiries, which contain the account id and the price, with a keyed hash. Names, states, dates and short failure reasons stay readable, so **do not put a secret in a notifier's name**.
+It also replaces the dedup keys of option assignments, exercises and expiries, which contain the account id and the price, with a keyed hash. A Google account is recognised by a keyed hash of its id as well. Names, states, dates and short failure reasons stay readable, so **do not put a secret in a notifier's name**.
 
 **The key** is a file, `.secrets/encryption_key`, that you create on your machine with `make encryption-key`. `make sync`, `make deploy` and `make resume` send it to the droplet, where only the `relays` container can read it. It is in no env var, image or commit. The local stack and the E2E stack have their own keys (`.secrets.local/`, `.secrets.test/`), which `make dev` and `make e2e-up` create and which are never sent anywhere. For `make local-up` with the console on, create it with `make encryption-key ENV=local`. With the console off, no key is needed and none is sent.
 
@@ -1020,6 +1024,38 @@ If the deliveries db itself cannot be written, deliveries still go out. The one 
 - Sessions last `CONSOLE_SESSION_HOURS` (default 24) and survive relay restarts. A start with a changed `CONSOLE_PASSWORD` signs the admin out everywhere; changing only `CONSOLE_USER` does not.
 - Logins are throttled: 5 attempts per client in 15 minutes, then `429` with `Retry-After`. The relay also checks at most 2 passwords at a time; a burst beyond a short queue gets `429` too.
 
+### Google accounts
+
+> **Not usable from the console yet.** The Google Sheet notifier is being built ([plan](docs/console-plan.md)). The API below is there; the screens and the notifier are not.
+
+A user connects a Google account by signing in at Google and choosing one Google Sheet there. RelayPort then has write access to that file and to no other file of the account. It cannot see the rest of the user's Drive.
+
+**What the host sets up once.** In [Google Cloud](https://console.cloud.google.com/), in a project of its own:
+
+1. Enable the **Google Drive**, **Google Sheets** and **Google Picker** APIs.
+2. Configure the consent screen: audience "External", published ("In production"), with the scope `drive.file`. While it is in "Testing", only listed test users can sign in, and Google ends their access after 7 days.
+3. Create an OAuth client of type **Web application**, with the authorised redirect URI `https://trade.example.com/console/google/return`. It must be exactly `CONSOLE_PUBLIC_URL` followed by `/console/google/return`.
+4. Set the client, then `make sync`:
+
+```bash
+# .env
+CONSOLE_PUBLIC_URL=https://trade.example.com
+
+# .env.relays
+GOOGLE_OAUTH_CLIENT_ID=...
+GOOGLE_OAUTH_CLIENT_SECRET=...
+```
+
+`make sync` stops when one of the three is missing or wrong, and warns when `CONSOLE_PUBLIC_URL` is on another domain than `SITE_DOMAIN`. For local development use a second Google Cloud project, whose client lists `http://localhost:5173/console/google/return`, and set it in `.env.local`.
+
+What to know:
+
+- **A user can connect 3 Google accounts**, start 10 sign-ins per hour, and list the tabs of a file 5 times per minute. A sign-in must be finished within 10 minutes, in the session that started it.
+- **Each connection is refreshed about once a week**, because Google ends one that is not used for six months. A connection that Google ended shows `endedAt` in the API, and must be reconnected with the same account.
+- **Disconnecting deletes what is stored**, and ends RelayPort's access at Google when no other user of this deployment connected the same Google account.
+- **When Google refuses the client itself** (deleted, a wrong secret, an API that is not enabled), users get a `502` and one [alert email](#operational-alerts) goes to the host.
+- **Google's code never reaches the logs.** Google returns people to an address that holds a short-lived code. Caddy and the relay leave the query of every address, and the referrer, out of their logs. **On a shared droplet the Caddy of the host project handles these requests: copy the `log` block at the top of [`infra/caddy/Caddyfile`](infra/caddy/Caddyfile) into its Caddyfile.** A code that is read in a log cannot be used without the sign-in it belongs to, but it does not belong there.
+
 ### API
 
 The UI is a client of this API; you can call it directly. All routes are under `/console/api`. Errors are `{"error": "..."}`; validation errors add `"fields": {"settings.url": "..."}` keyed by field path.
@@ -1037,12 +1073,19 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | `POST`   | `/notifiers/test`       | Test delivery with the submitted, unsaved values                        |
 | `POST`   | `/notifiers/{id}/test`  | Test delivery with the saved values; an optional body is applied as a patch for the test only |
 | `GET`    | `/relays`               | Relays this instance runs, each with its `id`, `broker` and `name`      |
+| `POST`   | `/google/sign-in`       | Start a Google sign-in: returns the `address` to open and its `expiresAt` |
+| `POST`   | `/google/sign-in/complete` | Finish it with the `state`, `code` and `fileId` Google returned      |
+| `GET`    | `/google/connections`   | The Google accounts you connected                                       |
+| `DELETE` | `/google/connections/{id}` | Disconnect one                                                       |
+| `POST`   | `/google/connections/{id}/sheets/get-tabs` | Check a Google Sheet (`{"fileId": "..."}`) and list its tabs |
 
 **A patch names the notifier's type.** The body of `PATCH /notifiers/{id}`, and the optional body of `POST /notifiers/{id}/test`, must hold `"type": "webhook"`: it says which fields the patch can have. It must be the stored type, which cannot change; a missing or different one is a `400` with a `type` field error.
 
 **Secrets are write-only.** Responses never contain a secret — only `{"isSet": true, "hint": "ab12"}` (the last four characters, and only for secrets of 16+ characters). On `PATCH`, an omitted secret is kept, a string replaces it, and an explicit `null` clears it (the signing secret is required and cannot be cleared).
 
 **`deliverySummaries`** maps a notifier id to `{"lastState": "delivered"|"retrying"|"failed"|null, "lastAt": "<ISO-8601 UTC>"|null, "retryingCount": 0, "notDeliveredLast24hCount": 0}`. `notDeliveredLast24hCount` counts the deliveries the relay gave up on (the trades are marked processed and the notifier never accepted them); a failure the relay is still going to send again is not counted. A notifier with no recorded delivery has no entry. The whole field is `null` when the deliveries db could not be read.
+
+**A Google sign-in** starts with `{"purpose": "choose_spreadsheet"}`, optionally with the `connectionId` of the account to propose first, or with `{"purpose": "reconnect", "connectionId": "..."}`. Reconnecting takes no file. An answer about Google is never cached, and never holds a token.
 
 **A test delivery** is a real, signed request to the destination, sent once with no retries and no alert email. Its payload has the normal shape with `"data": []` and one entry in `errors` saying it is a test, so a receiver that books trades has nothing to book. The response is always `200` with `{"ok": true|false, "detail": "...", "durationMs": 21}`.
 

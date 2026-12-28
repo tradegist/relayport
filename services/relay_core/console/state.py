@@ -9,7 +9,8 @@ from aiohttp import web
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
-from .auth.sign_in_limits import LoginThrottle, PasswordCheckQueue
+from .attempt_limit import AttemptLimit
+from .auth.sign_in_limits import PasswordCheckQueue
 
 if TYPE_CHECKING:
     from relay_core import BrokerRelay
@@ -27,7 +28,8 @@ class ConsoleState:
     # two overlapping changes could apply their snapshots in the opposite
     # order to their writes and leave the relays on a stale notifier set.
     mutation_lock: asyncio.Lock
-    throttle: LoginThrottle
+    # Login attempts, by client.
+    login_limit: AttemptLimit
     password_checks: PasswordCheckQueue
 
     def relays_of(self, owner_id: OwnerId) -> dict[RelayId, "BrokerRelay"]:

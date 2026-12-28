@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir --root-user-action=ignore -r requirements.txt
 
 COPY services/relay_core/ ./relay_core/
 COPY services/relays/ ./relays/
+COPY services/integrations/ ./integrations/
 COPY services/shared/ ./shared/
 
 CMD ["python", "-u", "-m", "relay_core.main"]
