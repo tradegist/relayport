@@ -37,6 +37,9 @@ class PausedNotifier:
 
     id: str
     name: str
+    # True for a notifier that uses the trade queue: it is given no payload
+    # without trades, so it is not recorded as having skipped one.
+    is_queued: bool = False
 
 
 class RetryNotQueuedError(Exception):

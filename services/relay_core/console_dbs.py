@@ -38,6 +38,7 @@ from .deliveries.latest_trades import OwnedLatestTrades
 from .deliveries.retries import end_unreadable_retries
 from .deliveries.store import FILE_DESCRIPTION as DELIVERIES_DB_DESCRIPTION
 from .deliveries.store import connect as connect_deliveries_db
+from .deliveries.trade_queue.all_owners import encrypt_trade_queue_of_all_owners
 from .encryption.keys import EncryptionKeys, load_encryption_keys
 from .encryption.loaded_key import set_loaded_key
 from .encryption.stored_value import StoredValueError
@@ -124,6 +125,8 @@ def _encrypt_deliveries_db(
 
     A latest trade that cannot be read is deleted, without an alert: the next
     trade takes its place. Made-up ones never outlive the run that made them.
+    A waiting part of the trade queue that cannot be read is deleted and its
+    trades are counted as lost: the queue's upkeep tells their owner.
     """
     overwrite_deleted_content(conn)
     conn.execute("BEGIN IMMEDIATE")
@@ -131,6 +134,7 @@ def _encrypt_deliveries_db(
         payloads = encrypt_payloads_of_all_owners(conn, keys)
         delete_made_up_latest_trades_of_all_owners(conn)
         emptied_slots = encrypt_latest_trades_of_all_owners(conn, keys)
+        trade_queue = encrypt_trade_queue_of_all_owners(conn, keys, now=now)
     except BaseException:
         conn.rollback()
         raise
@@ -141,7 +145,16 @@ def _encrypt_deliveries_db(
             "[%s] The latest trade from %s could not be read and was deleted",
             slot.relay_id, slot.source,
         )
-    if payloads.written_count or payloads.unreadable or is_key_changing:
+    if trade_queue.unreadable_part_count:
+        log.error(
+            "%d waiting part(s) of the trade queue could not be read and were deleted — "
+            "their trades are recorded as not delivered",
+            trade_queue.unreadable_part_count,
+        )
+    if (
+        payloads.written_count or payloads.unreadable or is_key_changing
+        or trade_queue.written_count or trade_queue.unreadable_part_count
+    ):
         remove_deleted_content(conn, file_description=DELIVERIES_DB_DESCRIPTION)
 
 
@@ -242,8 +255,9 @@ def prepare_console_dbs(*, now: int) -> OwnerId:
             "in env are imported again) and the connected Google accounts; the retries "
             "that were waiting are then not sent, and the web console no longer shows the "
             "earlier delivery records. "
-            "Deleting the deliveries db loses the delivery records and the retries "
-            "that were waiting, and turns the latest trade of every relay back on"
+            "Deleting the deliveries db loses the delivery records, the retries "
+            "that were waiting and the trades that were waiting to be written by a "
+            "notifier that keeps them, and turns the latest trade of every relay back on"
         ) from exc
     except StoreCorruptError as exc:
         raise SystemExit(

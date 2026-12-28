@@ -24,6 +24,7 @@ from shared import BuySell, Fill, RelayName, Source
 
 from .. import BrokerRelay
 from ..deliveries.recorder import RetryNotQueuedError
+from ..deliveries.trade_queue.queueing import TradesNotQueuedError
 from ..listener_engine import send_made_up_fills_and_mark
 from ..notifier import NotificationError
 from ..relay_id import RelayId
@@ -157,6 +158,13 @@ async def handle_fake_fill(request: web.Request) -> web.Response:
         return web.json_response({
             **ids,
             "error": "A notifier failed and its retry could not be stored in the "
+                     "deliveries db — the fill is NOT marked processed",
+        }, status=500)
+    except TradesNotQueuedError:
+        log.exception("Fake fill for relay %s: the trade could not be queued", relay_id)
+        return web.json_response({
+            **ids,
+            "error": "The trade could not be stored in the trade queue of the "
                      "deliveries db — the fill is NOT marked processed",
         }, status=500)
     except Exception:

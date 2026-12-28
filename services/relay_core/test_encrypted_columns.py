@@ -25,8 +25,9 @@ from relay_core.test_console_dbs import _FilledTestCase
 _ENCRYPTED = {
     "notifiers": {"settings", "secrets"},
     "google_connections": {"google_account_id", "email", "refresh_token"},
-    "deliveries": {"payload"},
+    "deliveries": {"payload", "error_detail"},
     "latest_trades": {"trade"},
+    "trade_queue_parts": {"trades"},
 }
 
 _READABLE = {
@@ -48,7 +49,24 @@ _READABLE = {
     "deliveries": {
         "owner_id", "relay_id", "delivery_id", "notifier_id", "notifier_name", "state",
         "attempts", "retry_count", "is_resent_by_engine", "has_debug_override", "last_error",
-        "created_at", "updated_at", "next_attempt_at",
+        "created_at", "updated_at", "next_attempt_at", "replay_id", "trade_count",
+        "written_trade_count", "lost_trade_count", "stored_bytes", "queued_at", "keep_until",
+        "failure_count", "unanswered_send_count", "is_loss_reported",
+    },
+    "trade_queue_parts": {
+        "owner_id", "relay_id", "delivery_id", "notifier_id", "replay_id", "part_number",
+        "trade_count", "stored_bytes", "unanswered_send_count", "sending_since",
+    },
+    # A hash of the identifiers a broker gave a trade, as the delivery id is.
+    "trade_queue_seen_trades": {"owner_id", "relay_id", "notifier_id", "trade_hash", "seen_at"},
+    "trade_queue_notifiers": {
+        "owner_id", "notifier_id", "try_round", "held_until", "hold_cause",
+        "hold_failure_count", "first_failure_at", "last_failure_at", "last_success_at",
+    },
+    "trade_queue_emails": {"owner_id", "notifier_id", "kind", "sent_at"},
+    "user_code_runs": {
+        "owner_id", "notifier_id", "ran_at", "trade_count", "request_bytes", "waited_ms",
+        "ran_ms", "outcome",
     },
     "latest_trades": {"owner_id", "relay_id", "source", "executed_at", "is_made_up"},
     "latest_trade_settings": {"owner_id", "relay_id", "keeps_latest_trade"},
@@ -79,7 +97,12 @@ def _columns_by_table(conn: sqlite3.Connection) -> dict[str, set[str]]:
 class TestEncryptedColumns(_FilledTestCase):
     def _key_ids_in(self, table: str, column: str) -> set[str | None]:
         with _open_db_of(table) as conn:
-            return {find_key_id(row[0]) for row in conn.execute(f"SELECT {column} FROM {table}")}
+            # A column that some rows leave empty must still hold a value in one.
+            return {
+                find_key_id(row[0]) for row in conn.execute(
+                    f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL",
+                )
+            }
 
     def test_every_column_is_listed_as_readable_or_encrypted(self) -> None:
         with connect_console_db() as console_conn, connect_deliveries_db() as deliveries_conn:
@@ -106,14 +129,21 @@ class TestEncryptedColumns(_FilledTestCase):
                     if (table, column) == (only_table, only_column):
                         continue
                     with _open_db_of(table) as conn:
-                        (value,) = conn.execute(f"SELECT {column} FROM {table}").fetchone()
+                        (value,) = conn.execute(
+                            f"SELECT {column} FROM {table} WHERE {column} IS NOT NULL",
+                        ).fetchone()
                         kept.append((table, column, value))
-                        conn.execute(f"UPDATE {table} SET {column} = 'nothing'")
+                        conn.execute(
+                            f"UPDATE {table} SET {column} = 'nothing' WHERE {column} IS NOT NULL",
+                        )
                         conn.commit()
                 self.assertEqual(find_stored_key_ids(), {TEST_KEY.key_id})
                 for table, column, value in kept:
                     with _open_db_of(table) as conn:
-                        conn.execute(f"UPDATE {table} SET {column} = ?", (value,))
+                        conn.execute(
+                            f"UPDATE {table} SET {column} = ? WHERE {column} = 'nothing'",
+                            (value,),
+                        )
                         conn.commit()
 
     def test_key_change_reaches_each_encrypted_column(self) -> None:

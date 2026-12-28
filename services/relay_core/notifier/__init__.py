@@ -2,6 +2,7 @@
 
 import logging
 import time
+import uuid
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
@@ -18,6 +19,17 @@ from relay_core.deliveries.recorder import (
     PausedNotifier,
     open_delivery_recorder,
 )
+from relay_core.deliveries.trade_queue.alerts import tell_host_trades_were_not_queued
+from relay_core.deliveries.trade_queue.queueing import (
+    OWNER_DIRECT_SENDS,
+    DirectSendTurnNotTakenError,
+    DispatchedTrades,
+    NotifierToQueue,
+    TradeQueueDispatch,
+    TradesNotQueuedError,
+    open_trade_queue_dispatch,
+)
+from relay_core.deliveries.trade_queue.wake import wake_trade_queue
 from relay_core.env import get_env, get_env_int
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
@@ -26,6 +38,13 @@ from .audit import log_payload
 from .base import BaseNotifier, EnvBuildableNotifier, NotifierSendError, describe_notifier
 from .debug_inbox import debug_webhook_url
 from .models import WebhookPayloadTrades
+from .queued_notifier import (
+    DIRECT_SEND_LIMIT_S,
+    QueuedNotifier,
+    QueuedSendError,
+    QueuedTrade,
+    SendKind,
+)
 from .webhook.notifier import WebhookNotifier
 
 log = logging.getLogger("notifier")
@@ -400,6 +419,7 @@ def notify(
     record_deliveries: bool = False,
     paused_notifiers: Sequence[PausedNotifier] = (),
     latest_trade_kind: LatestTradeKind | None = "real",
+    send_kind: SendKind = "regular",
 ) -> None:
     """Dispatch payload to all configured notifiers.
 
@@ -435,22 +455,74 @@ def notify(
     delivery (replay, preliminary fills, test deliveries) must not record.
     ``paused_notifiers`` get a ``skipped`` row and are never sent.
 
+    A ``QueuedNotifier`` is not sent the payload here. After every other
+    notifier was sent it, its trades are committed to the trade queue, which
+    counts as a success even when it is the only notifier: returning
+    normally then means "delivered, or durably queued", and the queue's
+    worker writes the trades. Two exceptions, sent directly instead: a
+    notifier that keeps unsent trades for 0 days, and an owner whose queue
+    is full. *send_kind* says what the dispatch is: a queued notifier takes
+    the trades of a ``replay`` once more, and is not given a ``preliminary``
+    send, nor a payload without trades.
+
     Raises:
         NotifierOwnerMismatchError: A notifier has another owner than the
             relay. Nothing was sent. The caller must NOT mark fills.
         NotificationError: Every backend failed.
         RetryNotQueuedError: ``record_deliveries`` only — a retry could not
             be queued. The caller must NOT mark fills.
+        TradesNotQueuedError: The trade queue could not be read or written.
+            The other notifiers were sent the payload, and get it again
+            when the engine re-sends. The caller must NOT mark fills.
     """
     _refuse_notifiers_of_another_owner(notifiers, relay_id=relay_id, owner_id=owner_id)
     log_payload(relay_id, payload)
 
+    queued_notifiers = [n for n in notifiers if isinstance(n, QueuedNotifier)]
+    # What the trade queue is given: None when no queued notifier takes this payload.
+    trades_to_queue: DispatchedTrades | None = None
+    if queued_notifiers:
+        notifiers = [n for n in notifiers if not isinstance(n, QueuedNotifier)]
+        if send_kind == "regular" and not record_deliveries:
+            raise RuntimeError(
+                "notify() was given a queued notifier without record_deliveries: say "
+                "that the send is a replay or preliminary, or record it"
+            )
+        if not isinstance(payload, WebhookPayloadTrades):
+            raise RuntimeError(
+                f"A queued notifier cannot be given a {type(payload).__name__}"
+            )
+        if relay_id is None or owner_id is None:
+            raise RuntimeError(
+                f"Cannot queue delivery {payload.deliveryId}: notify() was called "
+                "with a queued notifier but without the relay id or its owner"
+            )
+        if send_kind == "preliminary" or not payload.data:
+            queued_notifiers = []
+        else:
+            trades_to_queue = DispatchedTrades(
+                owner_id=owner_id, relay_id=relay_id, delivery_id=payload.deliveryId,
+                broker=payload.broker, trades=payload.data,
+                # A replay's rows have an id of their own, so they never meet
+                # those of the delivery it repeats.
+                replay_id=uuid.uuid4().hex if send_kind == "replay" else "",
+            )
+
     if not record_deliveries:
-        _dispatch(
-            notifiers, payload,
-            retries=retries, retry_delay_ms=retry_delay_ms, relay_id=relay_id,
-            recorder=None, delivered_or_queued_ids=frozenset(),
-        )
+        if trades_to_queue is None:
+            _dispatch(
+                notifiers, payload,
+                retries=retries, retry_delay_ms=retry_delay_ms, relay_id=relay_id,
+                recorder=None, delivered_or_queued_ids=frozenset(),
+            )
+            return
+        with open_trade_queue_dispatch(trades_to_queue) as trade_queue:
+            _dispatch(
+                notifiers, payload,
+                retries=retries, retry_delay_ms=retry_delay_ms, relay_id=relay_id,
+                recorder=None, delivered_or_queued_ids=frozenset(),
+                queued_notifiers=queued_notifiers, trade_queue=trade_queue,
+            )
         return
 
     if not isinstance(payload, WebhookPayloadTrades):
@@ -471,6 +543,8 @@ def notify(
         owner_id=owner_id, relay_id=relay_id, delivery_id=payload.deliveryId,
     ) as recorder:
         for paused in paused_notifiers:
+            if paused.is_queued and not payload.data:
+                continue
             recorder.record_skipped(paused)
         # Only a payload with trades has an id derived from broker
         # identifiers. An errors-only payload hashes its error text, and
@@ -478,11 +552,138 @@ def notify(
         delivered_or_queued_ids = (
             recorder.find_delivered_or_queued_notifier_ids() if payload.data else set()
         )
-        _dispatch(
-            notifiers, payload,
-            retries=retries, retry_delay_ms=retry_delay_ms, relay_id=relay_id,
-            recorder=recorder, delivered_or_queued_ids=delivered_or_queued_ids,
+        if trades_to_queue is None:
+            _dispatch(
+                notifiers, payload,
+                retries=retries, retry_delay_ms=retry_delay_ms, relay_id=relay_id,
+                recorder=recorder, delivered_or_queued_ids=delivered_or_queued_ids,
+            )
+            return
+        with open_trade_queue_dispatch(trades_to_queue) as trade_queue:
+            _dispatch(
+                notifiers, payload,
+                retries=retries, retry_delay_ms=retry_delay_ms, relay_id=relay_id,
+                recorder=recorder, delivered_or_queued_ids=delivered_or_queued_ids,
+                queued_notifiers=queued_notifiers, trade_queue=trade_queue,
+            )
+
+
+def _send_directly(
+    notifier: QueuedNotifier[object],
+    payload: WebhookPayloadTrades,
+    trade_queue: TradeQueueDispatch,
+    *,
+    owner_id: OwnerId,
+) -> Exception | None:
+    """Write the trades of *payload* with *notifier* now. Returns the error, or None.
+
+    One direct send per owner at a time. The trades the notifier was given
+    before are left out, which is checked while holding the owner's turn: a
+    second dispatch of the same trades waits, then finds them written.
+
+    Raises:
+        TradesNotQueuedError: When that check cannot be made. Nothing was
+            sent by this notifier.
+    """
+    try:
+        with OWNER_DIRECT_SENDS.take_turn(owner_id, wait_limit_s=DIRECT_SEND_LIMIT_S) as waited_s:
+            trades = trade_queue.find_trades_not_handled(notifier.instance_label)
+            if not trades:
+                log.info(
+                    "Notifier %s already has the trades of this delivery — not sent again",
+                    describe_notifier(notifier),
+                )
+                return None
+            notifier.send_directly(
+                [
+                    QueuedTrade(
+                        trade=trade, broker=payload.broker, relay_id=RelayId(payload.relayId),
+                    )
+                    for trade in trades
+                ],
+                limit_s=max(DIRECT_SEND_LIMIT_S - waited_s, 0.0),
+            )
+            trade_queue.remember_trades_sent_directly(notifier.instance_label, trades)
+    except DirectSendTurnNotTakenError as exc:
+        return QueuedSendError(
+            str(exc), reason="Another direct send was going on",
+            outcome="not_sent", cause="trade",
         )
+    except TradesNotQueuedError:
+        raise
+    except Exception as exc:
+        return exc
+    return None
+
+
+def _send_or_queue(
+    queued_notifiers: Sequence[QueuedNotifier[object]],
+    payload: BaseModel,
+    trade_queue: TradeQueueDispatch | None,
+    *,
+    relay_id: RelayId | None,
+    recorder: DeliveryRecorder | None,
+    failed: list[tuple[BaseNotifier, Exception, int]],
+) -> int:
+    """Handle the queued notifiers of a dispatch. Returns how many count as a success.
+
+    Direct sends first (0 days, or the owner's queue is full), then one
+    commit that stores the trades for all the others. A direct send that
+    fails is appended to *failed*, also when this function then raises.
+
+    Raises:
+        TradesNotQueuedError: The queue could not be read or written.
+    """
+    if trade_queue is None or not isinstance(payload, WebhookPayloadTrades):
+        raise RuntimeError("Queued notifiers were dispatched without the trade queue")
+    succeeded = 0
+    is_full = trade_queue.is_full()
+    to_queue: list[QueuedNotifier[object]] = []
+    for notifier in queued_notifiers:
+        if notifier.keep_unsent_days > 0 and not is_full:
+            to_queue.append(notifier)
+            continue
+        if notifier.owner_id is None:
+            raise RuntimeError(f"Queued notifier {notifier.instance_label} has no owner")
+        if is_full and notifier.keep_unsent_days > 0:
+            log.warning(
+                "The trade queue of notifier %s's owner is full — sent directly, not kept",
+                describe_notifier(notifier),
+            )
+        exc = _send_directly(notifier, payload, trade_queue, owner_id=notifier.owner_id)
+        if exc is None:
+            succeeded += 1
+            if recorder is not None:
+                recorder.record_delivered(
+                    notifier.instance_label, _recorded_name(notifier), attempts=1,
+                )
+            continue
+        log.error(
+            "Notifier %s failed a direct send: %s",
+            describe_notifier(notifier), _describe_failure(notifier, exc),
+        )
+        failed.append((notifier, exc, 1))
+        _alert_failure(notifier, exc, relay_id=relay_id, attempts=1)
+    if to_queue:
+        queued_counts = trade_queue.queue_trades(
+            [
+                NotifierToQueue(
+                    notifier_id=notifier.instance_label,
+                    notifier_name=_recorded_name(notifier),
+                    keep_unsent_days=notifier.keep_unsent_days,
+                )
+                for notifier in to_queue
+            ],
+            has_debug_override=bool(debug_webhook_url()),
+        )
+        succeeded += len(to_queue)
+        for notifier in to_queue:
+            log.info(
+                "Notifier %s: %d trade(s) queued",
+                describe_notifier(notifier), queued_counts.get(notifier.instance_label, 0),
+            )
+        wake_trade_queue()
+    return succeeded
 
 
 def _dispatch(
@@ -494,9 +695,15 @@ def _dispatch(
     relay_id: RelayId | None,
     recorder: DeliveryRecorder | None,
     delivered_or_queued_ids: AbstractSet[str],
+    queued_notifiers: Sequence[QueuedNotifier[object]] = (),
+    trade_queue: TradeQueueDispatch | None = None,
 ) -> None:
-    """Send *payload* to each notifier and settle the outcome (see ``notify``)."""
-    if not notifiers:
+    """Send *payload* to each notifier and settle the outcome (see ``notify``).
+
+    *queued_notifiers* come last, with *trade_queue*: the commit that stores
+    their trades is the step closest to the caller's mark.
+    """
+    if not notifiers and not queued_notifiers:
         log.info("No notifiers configured — skipping notification")
         return
 
@@ -540,6 +747,28 @@ def _dispatch(
             notifier, last_exc, relay_id=relay_id, attempts=attempts_made,
         )
 
+    if queued_notifiers:
+        try:
+            succeeded += _send_or_queue(
+                queued_notifiers, payload, trade_queue,
+                relay_id=relay_id, recorder=recorder, failed=failed,
+            )
+        except TradesNotQueuedError as not_queued:
+            # Nothing is marked, so the engine sends these fills again.
+            if recorder is not None:
+                for notifier, failure, attempts_made in failed:
+                    recorder.record_failed(
+                        notifier.instance_label, _recorded_name(notifier),
+                        attempts=attempts_made, error=short_failure_reason(failure),
+                        is_resent_by_engine=True,
+                    )
+            log.error("%s — the fills stay unmarked and are sent again", not_queued)
+            if relay_id is not None:
+                tell_host_trades_were_not_queued(
+                    relay_id, type(not_queued.__cause__ or not_queued).__name__,
+                )
+            raise
+
     failures = [(describe_notifier(notifier), exc) for notifier, exc, _ in failed]
 
     if succeeded == 0:
@@ -576,7 +805,9 @@ def _dispatch(
     has_debug_override = bool(debug_webhook_url())
     for notifier, exc, attempts_made in failed:
         notifier_id = notifier.instance_label
-        if not can_retry_later(exc):
+        # A direct send that failed is never kept for a retry: its notifier
+        # keeps no unsent trade, or its owner's queue is full.
+        if isinstance(notifier, QueuedNotifier) or not can_retry_later(exc):
             recorder.record_failed(
                 notifier_id, _recorded_name(notifier),
                 attempts=attempts_made, error=short_failure_reason(exc),

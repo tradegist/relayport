@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 
-import { createSupervisor } from "./supervisor.ts";
+import { createSupervisor, withWaitedMs } from "./supervisor.ts";
 
 type Run = NonNullable<Parameters<typeof createSupervisor>[0]>;
 
@@ -43,8 +43,38 @@ const answer: Run = () => Promise.resolve('{"results":[]}\n');
 
 describe("the supervisor", () => {
   it("answers with the reply of the run", async (test) => {
-    assert.equal(await send(await start(test, answer), request()), '{"results":[]}\n');
+    assert.equal(await send(await start(test, answer), request()), '0 {"results":[]}\n');
   });
+
+  it("puts the time a request waited for its turn in front of its reply", async (test) => {
+    const path = await start(test, async () => {
+      await wait(120);
+      return '{"results":[]}\n';
+    });
+    const first = send(path, request());
+    await wait(20);
+    const second = await send(path, request());
+    assert.equal(await first, '0 {"results":[]}\n');
+    const [waitedMs, reply] = second.split(" ");
+    assert.equal(reply, '{"results":[]}\n');
+    assert.ok(Number(waitedMs) >= 60 && Number(waitedMs) <= 500, waitedMs);
+  });
+
+  it("does not let a run choose the waiting time", async (test) => {
+    const path = await start(test, () => Promise.resolve('999 {"results":[]}\n'));
+    assert.equal(await send(path, request()), '0 999 {"results":[]}\n');
+  });
+
+  for (const [waitedMs, written] of [
+    [-5, "0"],
+    [12.6, "13"],
+    [Number.NaN, "0"],
+    [1e12, "9999999"],
+  ] as const) {
+    it(`writes a waiting time of ${waitedMs} ms as ${written}`, () => {
+      assert.equal(withWaitedMs(waitedMs, "{}\n"), `${written} {}\n`);
+    });
+  }
 
   for (const [name, text, message] of [
     ["a request without a kind", "{}\n", /must start with/],
@@ -52,7 +82,7 @@ describe("the supervisor", () => {
     ["a request that is too long", request("preview", ["x".repeat(1024 * 1024)]), /longer than/],
   ] as const) {
     it(`refuses ${name}`, async (test) => {
-      const reply = JSON.parse(await send(await start(test, answer), text)) as {
+      const reply = JSON.parse((await send(await start(test, answer), text)).slice(2)) as {
         error: { code: string; message: string };
       };
       assert.equal(reply.error.code, "invalid_request");
@@ -62,7 +92,7 @@ describe("the supervisor", () => {
 
   it("passes a request on without reading it", async (test) => {
     const path = await start(test, (line) => Promise.resolve(line.toString()));
-    assert.equal(await send(path, "preview not JSON\n"), "preview not JSON");
+    assert.equal(await send(path, "preview not JSON\n"), "0 preview not JSON");
   });
 
   it("does not wait for a request that never comes", async (test) => {

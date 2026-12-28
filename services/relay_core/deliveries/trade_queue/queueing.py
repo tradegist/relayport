@@ -1,0 +1,241 @@
+"""What ``notify()`` does with the trade queue while it dispatches one payload.
+
+``TradeQueueDispatch`` is the queue as one dispatch sees it: is the owner's
+queue full, which trades a notifier was not given yet, and the commit that
+stores them. Every read and write it cannot do raises
+``TradesNotQueuedError``: unlike a delivery record, the queue decides
+whether a trade is written twice, so "could not check" never means "go on".
+
+This module must not import ``relay_core.notifier`` at runtime: the notifier
+package imports it.
+"""
+
+import contextlib
+import logging
+import sqlite3
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
+
+from relay_core.encryption.stored_value import StoredValueError
+from relay_core.owner_id import OwnerId
+from relay_core.relay_id import RelayId
+from relay_core.versioned_db import SchemaVersionError
+from shared import RelayName, Trade
+
+from ..store import DeliveryKey, init_db
+from .limits import MAX_WAITING_BYTES, MAX_WAITING_TRADES
+from .store import OwnedTradeQueue, TradesToQueue
+
+log = logging.getLogger("deliveries.trade_queue")
+
+
+class TradesNotQueuedError(Exception):
+    """The trade queue could not be read or written for a dispatch.
+
+    Nothing was stored for any queued notifier. The caller must NOT mark the
+    fills: the engine sends them again. The message names ids and the type
+    of the failure only.
+    """
+
+
+class DirectSendTurnNotTakenError(Exception):
+    """Another direct send of the same owner did not end in time."""
+
+
+@dataclass(frozen=True, slots=True)
+class NotifierToQueue:
+    """A queued notifier that the trades of a dispatch are stored for."""
+
+    notifier_id: str
+    notifier_name: str
+    keep_unsent_days: int
+
+
+@dataclass(frozen=True, slots=True)
+class DispatchedTrades:
+    """The trades of one payload, and the relay that dispatches them."""
+
+    owner_id: OwnerId
+    relay_id: RelayId
+    delivery_id: str
+    broker: RelayName
+    trades: Sequence[Trade] = field(repr=False)
+    # Empty, or the id of the replay that sends these trades again.
+    replay_id: str = ""
+
+
+class TradeQueueDispatch:
+    """The trade queue for one dispatch. Built by ``open_trade_queue_dispatch``.
+
+    *conn* is None when the deliveries db could not be opened: every method
+    then raises ``TradesNotQueuedError``.
+    """
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection | None,
+        dispatched: DispatchedTrades,
+        *,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self._queue = None if conn is None else OwnedTradeQueue(conn, dispatched.owner_id)
+        self._dispatched = dispatched
+        self._clock = clock
+
+    def _key(self, notifier_id: str) -> DeliveryKey:
+        return DeliveryKey(
+            relay_id=self._dispatched.relay_id, delivery_id=self._dispatched.delivery_id,
+            notifier_id=notifier_id, replay_id=self._dispatched.replay_id,
+        )
+
+    def _not_queued(self, action: str, exc: Exception | None) -> TradesNotQueuedError:
+        cause = "the deliveries db is unavailable" if exc is None else type(exc).__name__
+        return TradesNotQueuedError(
+            f"Delivery {self._dispatched.delivery_id}: cannot {action} ({cause})"
+        )
+
+    def is_full(self) -> bool:
+        """True when the owner's queue takes no more: new trades are sent directly.
+
+        A payload is taken whole while the owner is below both limits, so
+        either can be passed by one payload.
+        """
+        if self._queue is None:
+            raise self._not_queued("read the trade queue", None)
+        try:
+            usage = self._queue.get_usage()
+        except sqlite3.Error as exc:
+            raise self._not_queued("read the trade queue", exc) from exc
+        return usage.trade_count >= MAX_WAITING_TRADES or usage.stored_bytes >= MAX_WAITING_BYTES
+
+    def find_trades_not_handled(self, notifier_id: str) -> list[Trade]:
+        """Return the trades of this dispatch that the notifier was not given yet.
+
+        All of them for a replay.
+        """
+        if self._dispatched.replay_id:
+            return list(self._dispatched.trades)
+        if self._queue is None:
+            raise self._not_queued("read the trade queue", None)
+        try:
+            return self._queue.find_trades_not_handled(
+                self._key(notifier_id), self._dispatched.broker, self._dispatched.trades,
+            )
+        except sqlite3.Error as exc:
+            raise self._not_queued("read the trade queue", exc) from exc
+
+    def remember_trades_sent_directly(self, notifier_id: str, trades: Sequence[Trade]) -> None:
+        """Record that a direct send wrote *trades*. Logs when it cannot.
+
+        Not for a replay, whose trades may be sent again any number of times.
+        """
+        if self._dispatched.replay_id:
+            return
+        try:
+            if self._queue is None:
+                raise self._not_queued("write the trade queue", None)
+            self._queue.remember_trades_sent_directly(
+                self._key(notifier_id), self._dispatched.broker, trades, now=int(self._clock()),
+            )
+        except (sqlite3.Error, TradesNotQueuedError) as exc:
+            # The trades are written. If the fills are not marked, the
+            # engine sends them again and they are written once more.
+            log.error(
+                "Delivery %s: written directly by notifier %s, but that could not "
+                "be recorded (%s)",
+                self._dispatched.delivery_id, notifier_id, type(exc).__name__,
+            )
+
+    def queue_trades(
+        self, notifiers: Sequence[NotifierToQueue], *, has_debug_override: bool,
+    ) -> dict[str, int]:
+        """Commit the trades of this dispatch for each of *notifiers*.
+
+        Returns ``{notifier id: trades stored}``: 0 for a notifier that was
+        queued all of them before.
+
+        Raises:
+            TradesNotQueuedError: Nothing was stored for any of them.
+        """
+        if self._queue is None:
+            raise self._not_queued("write the trade queue", None)
+        now = int(self._clock())
+        entries = [
+            TradesToQueue(
+                key=self._key(notifier.notifier_id),
+                notifier_name=notifier.notifier_name,
+                broker=self._dispatched.broker,
+                trades=self._dispatched.trades,
+                keep_until=now + notifier.keep_unsent_days * 86400,
+                has_debug_override=has_debug_override,
+            )
+            for notifier in notifiers
+        ]
+        try:
+            return self._queue.queue_trades(entries, now=now)
+        except (sqlite3.Error, StoredValueError) as exc:
+            raise self._not_queued("write the trade queue", exc) from exc
+
+
+@contextlib.contextmanager
+def open_trade_queue_dispatch(dispatched: DispatchedTrades) -> Iterator[TradeQueueDispatch]:
+    """Open the trade queue for one dispatch, in the calling thread.
+
+    Never raises on a deliveries db that cannot be opened: see
+    ``TradeQueueDispatch``.
+    """
+    conn: sqlite3.Connection | None
+    try:
+        conn = init_db()
+    except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+        # The type only: the message can hold a file path.
+        log.error(
+            "Delivery %s: cannot open the deliveries db for the trade queue (%s)",
+            dispatched.delivery_id, type(exc).__name__,
+        )
+        conn = None
+    try:
+        yield TradeQueueDispatch(conn, dispatched)
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+class OwnerDirectSends:
+    """One direct send per owner at a time.
+
+    A direct send runs in the thread that polls or listens, and can take 15
+    seconds. An owner with many orders at once, a notifier that keeps
+    nothing and slow code would otherwise hold every such thread.
+    """
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: dict[OwnerId, threading.Lock] = {}
+
+    @contextlib.contextmanager
+    def take_turn(self, owner_id: OwnerId, *, wait_limit_s: float) -> Iterator[float]:
+        """Hold the owner's turn for the length of the block. Yields the seconds it waited.
+
+        Raises:
+            DirectSendTurnNotTakenError: When the turn did not come within
+                *wait_limit_s*.
+        """
+        with self._guard:
+            lock = self._locks.setdefault(owner_id, threading.Lock())
+        started_at = time.monotonic()
+        # The acquisition is the check: no look at the lock before it.
+        if not lock.acquire(timeout=wait_limit_s):
+            raise DirectSendTurnNotTakenError(
+                f"Another direct send of this owner did not end within {wait_limit_s:g} s"
+            )
+        try:
+            yield time.monotonic() - started_at
+        finally:
+            lock.release()
+
+
+# The direct sends of every dispatch in this process.
+OWNER_DIRECT_SENDS = OwnerDirectSends()

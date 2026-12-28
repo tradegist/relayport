@@ -210,3 +210,40 @@ class TestConcurrency:
                 t.join()
 
         assert len(post_calls) == 1
+
+
+class TestWhatBecameOfTheAlert:
+    """Callers that must not forget an alert that was not sent read the result."""
+
+    def _send(self, key: str = "k") -> str:
+        return send_alert(subject="s", body="b", key=key)
+
+    def test_not_configured(self) -> None:
+        with patch.dict("os.environ", {"RESEND_API_KEY": "re_x"}, clear=True), \
+             patch("relay_core.alerter.httpx.post"):
+            assert self._send() == "not_configured"
+
+    def test_sent_then_suppressed_by_the_cooldown(self) -> None:
+        with patch.dict("os.environ", _ENABLED_ENV, clear=True), \
+             patch("relay_core.alerter.httpx.post") as mock_post:
+            mock_post.return_value = MagicMock(status_code=200)
+            assert [self._send(), self._send(), self._send("other")] == [
+                "sent", "suppressed", "sent",
+            ]
+
+    def test_refused_by_the_email_service(self) -> None:
+        with patch.dict("os.environ", _ENABLED_ENV, clear=True), \
+             patch("relay_core.alerter.httpx.post") as mock_post:
+            mock_post.return_value = MagicMock(status_code=500, text="boom")
+            assert self._send() == "failed"
+
+    def test_network_error(self) -> None:
+        with patch.dict("os.environ", _ENABLED_ENV, clear=True), \
+             patch("relay_core.alerter.httpx.post", side_effect=httpx.ConnectError("refused")):
+            assert self._send() == "failed"
+
+    def test_invalid_setting(self) -> None:
+        env = {**_ENABLED_ENV, "ALERT_COOLDOWN_MINUTES": "soon"}
+        with patch.dict("os.environ", env, clear=True), \
+             patch("relay_core.alerter.httpx.post"):
+            assert self._send() == "failed"

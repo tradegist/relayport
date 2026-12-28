@@ -16,6 +16,7 @@ from relay_core.deliveries.all_owners import (
     find_payload_key_ids_of_all_owners,
 )
 from relay_core.deliveries.settings import get_deliveries_db_path
+from relay_core.deliveries.trade_queue.all_owners import find_trade_queue_key_ids_of_all_owners
 from relay_core.encryption.keys import EncryptionKeys
 from relay_core.markers import read_marker
 from relay_core.versioned_db import column_names, open_read_only
@@ -42,6 +43,7 @@ def find_stored_key_ids() -> set[str]:
         with open_read_only(deliveries_db_path) as conn:
             key_ids |= find_payload_key_ids_of_all_owners(conn)
             key_ids |= find_latest_trade_key_ids_of_all_owners(conn)
+            key_ids |= find_trade_queue_key_ids_of_all_owners(conn)
     return key_ids
 
 

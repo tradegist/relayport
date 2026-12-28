@@ -43,6 +43,8 @@ from .all_owners import (
 )
 from .settings import get_delivery_retention_days, get_delivery_retry_delays_s
 from .store import DeliveryKey, OwnedDeliveries, connect
+from .trade_queue.all_owners import prune_trade_queue_of_all_owners
+from .trade_queue.limits import CODE_RUN_RETENTION_DAYS
 
 log = logging.getLogger("deliveries.retries")
 
@@ -303,10 +305,18 @@ def retry_due_deliveries(clock: Callable[[], float] = time.time) -> int:
 
 
 def prune_old_deliveries(clock: Callable[[], float] = time.time) -> int:
-    """Delete deliveries db rows past ``DELIVERY_RETENTION_DAYS``. Blocking."""
+    """Delete deliveries db rows past ``DELIVERY_RETENTION_DAYS``. Blocking.
+
+    The trade queue's memory of the trades it saw is kept as long, and the
+    numbers of the runs of users' code for ``CODE_RUN_RETENTION_DAYS``.
+    """
     days = get_delivery_retention_days()
     with connect() as conn:
         deleted = prune_deliveries_of_all_owners(conn, days=days, now=int(clock()))
+        prune_trade_queue_of_all_owners(
+            conn, seen_trade_days=days, code_run_days=CODE_RUN_RETENTION_DAYS,
+            now=int(clock()),
+        )
     if deleted:
         log.info("Deliveries db: pruned %d row(s) older than %d days", deleted, days)
     return deleted

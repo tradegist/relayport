@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import signal
 import unittest
 from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, call, patch
@@ -14,6 +15,7 @@ from relay_core.integration import Integration
 from relay_core.main import (
     NEEDS_ACTION_PAUSE_S,
     _poll_loop,
+    _stop_trade_queue_on_signal,
     amain,
     hide_request_urls_in_logs,
 )
@@ -190,6 +192,7 @@ class _StartupMocks:
     integration_job: AsyncMock
     delete_latest_trades: MagicMock
     start_latest_trade_recorder: MagicMock
+    start_trade_queue: MagicMock
 
 
 async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _StartupMocks:
@@ -205,6 +208,7 @@ async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _St
              "relay_core.main.delete_latest_trades_of_relays_not_loaded",
          ) as delete_latest_trades, \
          patch("relay_core.main.start_latest_trade_recorder") as start_recorder, \
+         patch("relay_core.main.start_trade_queue") as start_trade_queue, \
          patch("relay_core.main.init_relays"), \
          patch("relay_core.main.start_api_server", new_callable=AsyncMock) as start_api, \
          patch(
@@ -224,6 +228,7 @@ async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _St
     return _StartupMocks(
         hide_urls, prepare, load_relays, validate, worker, start_api, build_integration,
         integration, integration_job, delete_latest_trades, start_recorder,
+        start_trade_queue,
     )
 
 
@@ -256,6 +261,48 @@ class TestLatestTradesAtStartup(unittest.IsolatedAsyncioTestCase):
         mocks = await _start_amain(self, "false")
         mocks.start_latest_trade_recorder.assert_not_called()
         mocks.delete_latest_trades.assert_not_called()
+
+
+class TestTradeQueueAtStartup(unittest.IsolatedAsyncioTestCase):
+    """The trade queue lives in the deliveries db, so it runs only with the web console on."""
+
+    async def test_starts_with_the_web_console_on(self) -> None:
+        mocks = await _start_amain(self, "true")
+        mocks.start_trade_queue.assert_called_once_with()
+
+    async def test_does_not_start_with_the_web_console_off(self) -> None:
+        mocks = await _start_amain(self, "false")
+        mocks.start_trade_queue.assert_not_called()
+
+
+class TestStopSignal(unittest.IsolatedAsyncioTestCase):
+    async def test_trade_queue_ends_its_writes_before_the_process_ends(self) -> None:
+        events: list[str] = []
+
+        def stop(wait_s: float) -> bool:
+            events.append(f"stop {wait_s:g}")
+            return True
+
+        def end_the_process(code: int) -> None:
+            events.append(f"exit {code}")
+
+        trade_queue = MagicMock()
+        trade_queue.stop.side_effect = stop
+        with patch("relay_core.main.os._exit", side_effect=end_the_process):
+            task = asyncio.get_running_loop().create_task(
+                _stop_trade_queue_on_signal(trade_queue),
+            )
+            await asyncio.sleep(0)
+            self.assertEqual(events, [])
+            os.kill(os.getpid(), signal.SIGTERM)
+            await asyncio.wait_for(task, timeout=5)
+        self.assertEqual(events, ["stop 8", "exit 0"])
+
+    async def test_no_handler_with_the_web_console_off(self) -> None:
+        """Without the trade queue the relay stops exactly as it did: by being killed."""
+        before = signal.getsignal(signal.SIGTERM)
+        await _start_amain(self, "false")
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
 
 class TestIntegrationsAtStartup(unittest.IsolatedAsyncioTestCase):

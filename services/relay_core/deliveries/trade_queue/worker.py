@@ -1,0 +1,528 @@
+"""The threads that write the waiting trades, one part at a time per owner.
+
+Each thread repeats: claim an owner that has something due and that no
+other thread works for, write one part for one of that owner's notifiers,
+release the owner. Of the owners that are due, the one served longest ago is
+next, and an owner's notifiers take turns in the same way. So an owner with
+thousands of trades waiting, slow code or a slow destination holds up one
+thread for one part, and never another owner's turn for longer than that.
+
+The threads are the worker's own. A write can wait a minute for an answer,
+and the threads of ``asyncio.to_thread`` are the ones polls and the API use.
+
+Writing a part:
+
+    1. The notifier is read as it is stored now.
+    2. ``prepare_part`` builds what will be sent. Nothing leaves the relay.
+    3. ``begin_send`` commits that the part is about to be sent.
+    4. ``write_part`` sends it: the only step with an effect outside.
+    5. The outcome is committed: the part deleted and its trades counted, or
+       the failure recorded.
+
+A crash between 3 and 5 leaves a part that says "a send got no answer".
+Nobody can know whether it was written, so it is sent again, and after
+``MAX_UNANSWERED_SENDS`` in a row it is given up. A commit of step 5 that
+fails is repeated until it succeeds, while the owner stays claimed: sending
+that owner's next part first could write this one twice.
+"""
+
+import logging
+import math
+import sqlite3
+import threading
+import time
+from collections.abc import Callable
+from typing import TypeVar
+
+from relay_core.encryption.stored_value import StoredValueError
+from relay_core.notifier.debug_inbox import debug_webhook_url
+from relay_core.notifier.queued_notifier import (
+    PartMustWaitError,
+    PreparedPartT,
+    QueuedNotifier,
+    QueuedSendError,
+    QueuedTrade,
+)
+from relay_core.owner_id import OwnerId
+from relay_core.relay_id import RelayId
+from relay_core.versioned_db import SchemaVersionError
+
+from ..store import DeliveryKey, connect
+from .alerts import first_failure_email, send_owner_email_if_due, tell_host_of_deployment_failure
+from .all_owners import UNREADABLE_ERROR, DueNotifier, list_due_notifiers_of_all_owners
+from .limits import (
+    DEPLOYMENT_RETRY_DELAY_S,
+    FIRST_FAILURE_EMAIL_INTERVAL_S,
+    MAX_UNANSWERED_SENDS,
+    NOT_SENDABLE_RETRY_DELAY_S,
+    WORKER_LOOK_INTERVAL_S,
+    WORKER_THREAD_COUNT,
+    retry_delay_s,
+)
+from .notifier_lookup import LoadNotifier, StoredNotifier, load_stored_notifier
+from .store import (
+    DELETED_NOTIFIER_ERROR,
+    HoldCause,
+    OwnedTradeQueue,
+    SendEnd,
+    StoredPart,
+    UnreadablePartError,
+    WaitingDelivery,
+)
+
+log = logging.getLogger("deliveries.trade_queue")
+
+NO_ANSWER_ERROR = f"{MAX_UNANSWERED_SENDS} sends in a row got no answer"
+NOT_QUEUED_NOTIFIER_ERROR = "Notifier does not use the trade queue"
+DEBUG_INBOX_OFF_ERROR = "Queued for the debug inbox; DEBUG_WEBHOOK_PATH is now unset"
+
+# The due deliveries of a notifier that are looked at to find one to write.
+_DUE_DELIVERIES_PER_LOOK = 200
+_COMMIT_RETRY_DELAY_S = 2.0
+
+_ResultT = TypeVar("_ResultT")
+
+
+class OwnerTurnLog:
+    """When each owner last had a turn that got an answer about a trade.
+
+    The upkeep thread reads it to tell a trade that waits behind its own
+    owner's backlog from one that nobody serves. In memory: after a start,
+    every owner counts as served at that moment.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._lock = threading.Lock()
+        self._started_at = int(clock())
+        self._last_answer_at: dict[OwnerId, int] = {}
+
+    def record_answer(self, owner_id: OwnerId, now: int) -> None:
+        with self._lock:
+            self._last_answer_at[owner_id] = now
+
+    def last_answer_at(self, owner_id: OwnerId) -> int:
+        with self._lock:
+            return self._last_answer_at.get(owner_id, self._started_at)
+
+
+class TradeQueueWorker:
+    """Writes the waiting trades (see the module docstring)."""
+
+    def __init__(
+        self,
+        *,
+        load_notifier: LoadNotifier = load_stored_notifier,
+        clock: Callable[[], float] = time.time,
+        turn_log: OwnerTurnLog | None = None,
+        thread_count: int = WORKER_THREAD_COUNT,
+        look_interval_s: float = WORKER_LOOK_INTERVAL_S,
+        commit_retry_delay_s: float = _COMMIT_RETRY_DELAY_S,
+    ) -> None:
+        self._load_notifier = load_notifier
+        self._clock = clock
+        self.turn_log = turn_log or OwnerTurnLog(clock)
+        self._thread_count = thread_count
+        self._look_interval_s = look_interval_s
+        self._commit_retry_delay_s = commit_retry_delay_s
+        self._claim_lock = threading.Lock()
+        self._busy_owner_ids: set[OwnerId] = set()
+        # Counters, not times: two turns never compare equal.
+        self._turn_count = 0
+        self._last_turn_of_owner: dict[OwnerId, int] = {}
+        self._last_turn_of_notifier: dict[tuple[OwnerId, str], int] = {}
+        self._wake = threading.Event()
+        self._is_stopping = threading.Event()
+        self._threads: list[threading.Thread] = []
+
+    # ── Threads ──────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        """Start the threads. Once per worker."""
+        if self._threads:
+            raise RuntimeError("The trade queue's worker already runs")
+        for number in range(self._thread_count):
+            # Daemon: a kill is handled like a crash, and an orderly stop
+            # goes through ``stop``.
+            thread = threading.Thread(
+                target=self._work_until_stopped, name=f"trade-queue-{number}", daemon=True,
+            )
+            self._threads.append(thread)
+            thread.start()
+
+    def wake(self) -> None:
+        """Have a thread look for due trades now."""
+        self._wake.set()
+
+    def stop(self, wait_s: float) -> bool:
+        """Begin no new write, and wait up to *wait_s* for those going on.
+
+        Returns True when every thread ended in time. A write that is still
+        going on when the process ends is handled like a crash.
+        """
+        self._is_stopping.set()
+        self._wake.set()
+        ends_at = time.monotonic() + wait_s
+        for thread in self._threads:
+            thread.join(max(ends_at - time.monotonic(), 0))
+        return not any(thread.is_alive() for thread in self._threads)
+
+    def _work_until_stopped(self) -> None:
+        while not self._is_stopping.is_set():
+            try:
+                did_work = self.work_once()
+            except Exception as exc:
+                # The type only: a message can quote a stored value.
+                log.error("Trade queue: a look for due trades failed (%s)", type(exc).__name__)
+                did_work = False
+            if not did_work:
+                self._wake.wait(self._look_interval_s)
+                self._wake.clear()
+
+    # ── One turn ─────────────────────────────────────────────────────
+
+    def work_once(self) -> bool:
+        """Give one owner a turn: at most one part. False when nobody was due.
+
+        Blocking (SQLite, the user's code, the destination).
+        """
+        due = self._claim_owner()
+        if due is None:
+            return False
+        # Another thread can serve another owner meanwhile.
+        self._wake.set()
+        try:
+            self._serve(due)
+        except Exception as exc:
+            log.error(
+                "Trade queue: the turn of notifier %s failed unexpectedly (%s) — "
+                "tried again in %d s",
+                due.notifier_id, type(exc).__name__, DEPLOYMENT_RETRY_DELAY_S,
+            )
+            self._hold_after_unexpected_error(due)
+        finally:
+            with self._claim_lock:
+                self._busy_owner_ids.discard(due.owner_id)
+        return True
+
+    def _claim_owner(self) -> DueNotifier | None:
+        """Pick the due notifier whose owner was served longest ago, and claim that owner.
+
+        The claim is in memory, and only keeps two threads from working for
+        one owner. What keeps a part from being sent twice is ``begin_send``.
+        """
+        with self._claim_lock:
+            with connect() as conn:
+                due = list_due_notifiers_of_all_owners(conn, int(self._clock()))
+            candidates = [
+                notifier for notifier in due if notifier.owner_id not in self._busy_owner_ids
+            ]
+            if not candidates:
+                return None
+            chosen = min(candidates, key=lambda notifier: (
+                self._last_turn_of_owner.get(notifier.owner_id, 0),
+                self._last_turn_of_notifier.get((notifier.owner_id, notifier.notifier_id), 0),
+                notifier.oldest_due_at,
+            ))
+            self._busy_owner_ids.add(chosen.owner_id)
+            self._turn_count += 1
+            self._last_turn_of_owner[chosen.owner_id] = self._turn_count
+            self._last_turn_of_notifier[(chosen.owner_id, chosen.notifier_id)] = self._turn_count
+            return chosen
+
+    def _hold_after_unexpected_error(self, due: DueNotifier) -> None:
+        """Keep a notifier whose turn failed from being claimed again at once."""
+        try:
+            with connect() as conn:
+                queue = OwnedTradeQueue(conn, due.owner_id)
+                queue.record_notifier_failure(
+                    due.notifier_id, hold_cause="deployment",
+                    try_round=queue.get_notifier_state(due.notifier_id).try_round,
+                    now=int(self._clock()),
+                )
+        except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+            log.error(
+                "Trade queue: notifier %s could not be held back (%s)",
+                due.notifier_id, type(exc).__name__,
+            )
+            self._is_stopping.wait(self._commit_retry_delay_s)
+
+    def _serve(self, due: DueNotifier) -> None:
+        owner_id, notifier_id = due.owner_id, due.notifier_id
+        now = int(self._clock())
+        with connect() as conn:
+            queue = OwnedTradeQueue(conn, owner_id)
+            try_round = queue.get_notifier_state(notifier_id).try_round
+            stored = self._load_notifier(owner_id, notifier_id)
+            if stored is None:
+                ended_count = queue.end_deliveries_of_notifier(
+                    notifier_id, error=DELETED_NOTIFIER_ERROR, reports_loss=False, now=now,
+                )
+                queue.forget_notifier(notifier_id)
+                log.warning(
+                    "Trade queue: notifier %s was deleted — %d waiting delivery(ies) ended",
+                    notifier_id, ended_count,
+                )
+                return
+            notifier = stored.notifier
+            if not isinstance(notifier, QueuedNotifier):
+                queue.end_deliveries_of_notifier(
+                    notifier_id, error=NOT_QUEUED_NOTIFIER_ERROR, reports_loss=False, now=now,
+                )
+                log.error(
+                    "Trade queue: notifier %s does not use the queue — its waiting "
+                    "deliveries were ended", notifier_id,
+                )
+                return
+            if not stored.is_enabled:
+                # Paused: its trades stay until their time is up.
+                queue.postpone_deliveries(
+                    notifier_id, relay_id=None, until=now + NOT_SENDABLE_RETRY_DELAY_S,
+                    try_round=try_round, now=now,
+                )
+                return
+            delivery = self._find_delivery_to_write(queue, stored, notifier_id, try_round, now)
+            if delivery is not None:
+                self._write_one_part(queue, notifier, delivery, try_round)
+
+    def _find_delivery_to_write(
+        self,
+        queue: OwnedTradeQueue,
+        stored: StoredNotifier,
+        notifier_id: str,
+        try_round: int,
+        now: int,
+    ) -> WaitingDelivery | None:
+        """Return the oldest due delivery that can be written now.
+
+        Those that cannot are put off for a minute, or ended when they were
+        queued for the debug inbox and it is now off.
+        """
+        sends_to_debug_inbox = bool(debug_webhook_url())
+        postponed_relay_ids: set[RelayId] = set()
+        for delivery in queue.list_due_deliveries(
+            notifier_id, now=now, limit=_DUE_DELIVERIES_PER_LOOK,
+        ):
+            key = delivery.key
+            if key.relay_id in postponed_relay_ids:
+                continue
+            if delivery.has_debug_override and not sends_to_debug_inbox:
+                # It may hold a made-up fill (make fake-fill): the
+                # notifier's own destination must never receive it.
+                queue.end_delivery(key, error=DEBUG_INBOX_OFF_ERROR, reports_loss=False, now=now)
+                log.warning(
+                    "Delivery %s: queued for the debug inbox and DEBUG_WEBHOOK_PATH is "
+                    "now unset — dropped, not written by notifier %s",
+                    key.delivery_id, notifier_id,
+                )
+                continue
+            if not delivery.has_debug_override and sends_to_debug_inbox:
+                # A real trade: it waits for the notifier's own destination.
+                queue.postpone_delivery(
+                    key, until=now + NOT_SENDABLE_RETRY_DELAY_S, try_round=try_round,
+                )
+                continue
+            if not stored.sends_for(key.relay_id):
+                queue.postpone_deliveries(
+                    notifier_id, relay_id=key.relay_id,
+                    until=now + NOT_SENDABLE_RETRY_DELAY_S, try_round=try_round, now=now,
+                )
+                postponed_relay_ids.add(key.relay_id)
+                continue
+            return delivery
+        return None
+
+    # ── One part ─────────────────────────────────────────────────────
+
+    def _write_one_part(
+        self,
+        queue: OwnedTradeQueue,
+        notifier: QueuedNotifier[PreparedPartT],
+        delivery: WaitingDelivery,
+        try_round: int,
+    ) -> None:
+        key = delivery.key
+        owner_id = notifier.owner_id
+        if owner_id is None:
+            raise RuntimeError(f"Notifier {key.notifier_id} has no owner")
+        part = self._read_first_part(queue, key)
+        if part is None:
+            return
+        if part.unanswered_send_count >= MAX_UNANSWERED_SENDS:
+            # The relay stopped after the last of them began.
+            self._give_up_part(owner_id, key, part.part_number)
+            return
+        trades = [
+            QueuedTrade(trade=trade, broker=part.broker, relay_id=key.relay_id)
+            for trade in part.trades
+        ]
+        try:
+            prepared = notifier.prepare_part(trades)
+        except PartMustWaitError as wait:
+            queue.postpone_delivery(
+                key, until=int(self._clock()) + math.ceil(wait.wait_s), try_round=try_round,
+            )
+            return
+        except QueuedSendError as error:
+            self._record_failure(queue, owner_id, delivery, error, try_round)
+            return
+        except Exception as exc:
+            self._record_failure(queue, owner_id, delivery, QueuedSendError(
+                "prepare_part raised unexpectedly", reason=type(exc).__name__,
+                outcome="not_sent", cause="trade",
+            ), try_round)
+            return
+
+        if self._is_stopping.is_set():
+            return
+        if not queue.begin_send(
+            key, part.part_number,
+            seen_unanswered_send_count=part.unanswered_send_count, now=int(self._clock()),
+        ):
+            # Ended, expired or begun by another process since it was read.
+            return
+        try:
+            notifier.write_part(prepared)
+        except QueuedSendError as error:
+            self._end_failed_send(queue, owner_id, delivery, part, error, try_round)
+            return
+        except Exception as exc:
+            # Nothing says that the request did not leave.
+            self._end_failed_send(queue, owner_id, delivery, part, QueuedSendError(
+                "write_part raised unexpectedly", reason=type(exc).__name__,
+                outcome="no_answer", cause="destination",
+            ), try_round)
+            return
+
+        now = int(self._clock())
+        self._commit_until_done(
+            owner_id, lambda own: own.record_part_written(key, part.part_number, now=now),
+        )
+        self.turn_log.record_answer(owner_id, now)
+        queue.record_notifier_success(key.notifier_id, now=now)
+        log.info(
+            "Delivery %s: part %d written by notifier %s (%d trade(s))",
+            key.delivery_id, part.part_number, key.notifier_id, len(part.trades),
+        )
+
+    def _read_first_part(self, queue: OwnedTradeQueue, key: DeliveryKey) -> StoredPart | None:
+        part_number = queue.find_first_part_number(key)
+        if part_number is None:
+            return None
+        try:
+            return queue.read_part(key, part_number)
+        except UnreadablePartError:
+            log.error(
+                "Delivery %s: part %d owed to notifier %s cannot be read — its trades "
+                "are recorded as not delivered",
+                key.delivery_id, part_number, key.notifier_id,
+            )
+            queue.record_part_lost(
+                key, part_number, error=UNREADABLE_ERROR, now=int(self._clock()),
+            )
+            return None
+
+    def _give_up_part(self, owner_id: OwnerId, key: DeliveryKey, part_number: int) -> None:
+        now = int(self._clock())
+        self._commit_until_done(
+            owner_id,
+            lambda own: own.record_part_lost(key, part_number, error=NO_ANSWER_ERROR, now=now),
+        )
+        log.error(
+            "Delivery %s: part %d was sent %d times by notifier %s without an answer — "
+            "given up; the destination may hold its trades",
+            key.delivery_id, part_number, MAX_UNANSWERED_SENDS, key.notifier_id,
+        )
+
+    def _end_failed_send(
+        self,
+        queue: OwnedTradeQueue,
+        owner_id: OwnerId,
+        delivery: WaitingDelivery,
+        part: StoredPart,
+        error: QueuedSendError,
+        try_round: int,
+    ) -> None:
+        key = delivery.key
+        end: SendEnd = error.outcome
+        unanswered_send_count = self._commit_until_done(
+            owner_id, lambda own: own.end_send(key, part.part_number, end),
+        )
+        if end == "refused":
+            self.turn_log.record_answer(owner_id, int(self._clock()))
+        if (
+            end == "no_answer"
+            and unanswered_send_count is not None
+            and unanswered_send_count >= MAX_UNANSWERED_SENDS
+        ):
+            # Its trades are recorded as lost, which their owner is told. The
+            # delivery's other parts are not delayed by it.
+            self._give_up_part(owner_id, key, part.part_number)
+            return
+        self._record_failure(queue, owner_id, delivery, error, try_round)
+
+    def _record_failure(
+        self,
+        queue: OwnedTradeQueue,
+        owner_id: OwnerId,
+        delivery: WaitingDelivery,
+        error: QueuedSendError,
+        try_round: int,
+    ) -> None:
+        key = delivery.key
+        now = int(self._clock())
+        hold_cause: HoldCause | None = None if error.cause == "trade" else error.cause
+        if error.cause != "deployment":
+            # A failure of the deployment is not the delivery's.
+            try:
+                queue.record_failure(
+                    key, error=error.reason, owner_detail=error.owner_detail,
+                    next_attempt_at=(
+                        now + retry_delay_s(delivery.failure_count + 1)
+                        if hold_cause is None else None
+                    ),
+                    try_round=try_round, now=now,
+                )
+            except StoredValueError as exc:
+                log.error(
+                    "Delivery %s: the failure could not be stored (%s)",
+                    key.delivery_id, type(exc).__name__,
+                )
+        recorded = queue.record_notifier_failure(
+            key.notifier_id, hold_cause=hold_cause, try_round=try_round, now=now,
+        )
+        # The reason only: the error's own text can quote the destination,
+        # the user's code or a trade.
+        log.warning(
+            "Delivery %s: notifier %s did not write a part (%s, %s, %s)",
+            key.delivery_id, key.notifier_id, error.reason, error.outcome, error.cause,
+        )
+        if error.cause == "deployment":
+            tell_host_of_deployment_failure(key.notifier_id, error.reason)
+        elif recorded is not None and recorded.is_first_failure:
+            subject, body = first_failure_email(
+                delivery.notifier_name, key.notifier_id, holds_all=hold_cause is not None,
+            )
+            send_owner_email_if_due(
+                queue, owner_id, notifier_id=key.notifier_id, kind="first_failure",
+                interval_s=FIRST_FAILURE_EMAIL_INTERVAL_S, subject=subject, body=body, now=now,
+            )
+
+    def _commit_until_done(
+        self, owner_id: OwnerId, commit: Callable[[OwnedTradeQueue], _ResultT],
+    ) -> _ResultT:
+        """Run *commit* on a connection of its own, again and again until it succeeds.
+
+        What it records has already happened outside the relay. The owner
+        stays claimed meanwhile, so nothing else is sent for them.
+        """
+        while True:
+            try:
+                with connect() as conn:
+                    return commit(OwnedTradeQueue(conn, owner_id))
+            except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+                log.error(
+                    "Trade queue: the outcome of a send could not be committed (%s) — "
+                    "trying again in %g s",
+                    type(exc).__name__, self._commit_retry_delay_s,
+                )
+                time.sleep(self._commit_retry_delay_s)

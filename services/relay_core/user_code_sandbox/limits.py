@@ -16,6 +16,7 @@ MAX_ERROR_CHARACTERS = 500
 
 # From the first attempt to connect to the last byte of the reply, the wait for
 # a turn included. A delivery can have to wait for a preview that has just
-# started, and a run lasts up to 10 s.
-DELIVERY_DEADLINE_S = 25.0
+# started, and a run lasts up to 10 s with 2 s more to be killed: 24 s, and the
+# time to start two processes.
+DELIVERY_DEADLINE_S = 30.0
 PREVIEW_DEADLINE_S = 15.0

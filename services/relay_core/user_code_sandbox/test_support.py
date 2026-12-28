@@ -64,5 +64,6 @@ def send(data: bytes) -> Handler:
     return lambda connection: connection.sendall(data)
 
 
-def reply_with(value: object) -> Handler:
-    return send(json.dumps(value).encode() + b"\n")
+def reply_with(value: object, *, waited_ms: int = 0) -> Handler:
+    """Answer as the container does: the time waited, then the reply of the run."""
+    return send(f"{waited_ms} ".encode() + json.dumps(value).encode() + b"\n")

@@ -19,7 +19,8 @@ catch a poller path reading the broker's times in the wrong timezone.
 import contextlib
 import logging
 import sqlite3
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal
 
@@ -242,6 +243,37 @@ def mark_processed(conn: sqlite3.Connection, exec_id: str) -> None:
         "INSERT OR IGNORE INTO processed_fills (exec_id) VALUES (?)", (exec_id,)
     )
     conn.commit()
+
+
+# A mark is tried this many times, this far apart, while the dedup db is busy.
+MARK_ATTEMPTS = 3
+MARK_RETRY_DELAY_S = 0.2
+
+
+def mark_with_retries(conn: sqlite3.Connection, mark: Callable[[], None]) -> None:
+    """Run *mark*, and again after a short wait when the dedup db cannot be written.
+
+    For the mark that follows ``notify()``. If it fails, the engine sends the
+    fills again, and a notifier that already has them gets them twice, or
+    under another delivery id when other fills joined. A dedup db that is
+    busy for a moment must not cause that. Every mark is idempotent.
+
+    Raises:
+        sqlite3.OperationalError: When the last attempt failed too.
+    """
+    for attempt in range(1, MARK_ATTEMPTS + 1):
+        try:
+            mark()
+            return
+        except sqlite3.OperationalError:
+            conn.rollback()
+            if attempt == MARK_ATTEMPTS:
+                raise
+            log.warning(
+                "Dedup db could not be written (attempt %d of %d) — trying again",
+                attempt, MARK_ATTEMPTS,
+            )
+            time.sleep(MARK_RETRY_DELAY_S)
 
 
 def mark_processed_batch(conn: sqlite3.Connection, exec_ids: list[str]) -> None:

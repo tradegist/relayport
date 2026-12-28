@@ -11,6 +11,7 @@ import pytest
 
 from relay_core.relay_id import RelayId
 from relay_core.user_code_sandbox.client import (
+    RunMeasurement,
     SandboxBusyError,
     SandboxError,
     SandboxTooSlowError,
@@ -68,6 +69,60 @@ def test_sends_the_trade_as_a_webhook_names_it(start_sandbox: StartSandbox) -> N
     assert trade["raw"] == {"accountId": "UXXXXXXX"}
     assert (trade["broker"], trade["relayId"]) == ("ibkr", "my-relay")
     assert set(trade) == {*Trade.model_fields, "broker", "relayId"}
+
+
+class TestMeasurement:
+    def test_holds_the_size_and_the_time_the_container_says_it_waited(
+        self, start_sandbox: StartSandbox,
+    ) -> None:
+        def answer_late(connection: socket.socket) -> None:
+            time.sleep(0.05)
+            connection.sendall(b'40 {"results":[{"cells":[1]}]}\n')
+
+        sandbox = start_sandbox(answer_late)
+        measurement = RunMeasurement()
+        run_user_code(
+            "return [1]", [_input()], kind="delivery", socket_path=sandbox.path,
+            measurement=measurement,
+        )
+        [line] = sandbox.requests
+        assert measurement.request_bytes == len(line)
+        assert measurement.waited_ms == 40
+        assert 40 <= measurement.total_ms < 2000
+
+    def test_container_cannot_claim_more_waiting_than_the_exchange_took(
+        self, start_sandbox: StartSandbox,
+    ) -> None:
+        sandbox = start_sandbox(reply_with({"results": [{"cells": [1]}]}, waited_ms=9_000_000))
+        measurement = RunMeasurement()
+        run_user_code(
+            "return [1]", [_input()], kind="delivery", socket_path=sandbox.path,
+            measurement=measurement,
+        )
+        assert measurement.waited_ms == measurement.total_ms < 2000
+
+    def test_is_filled_in_when_the_code_fails(self, start_sandbox: StartSandbox) -> None:
+        error = {"code": "timed_out", "message": "x", "line": None}
+        sandbox = start_sandbox(reply_with({"error": error}, waited_ms=0))
+        measurement = RunMeasurement()
+        with pytest.raises(UserCodeError):
+            run_user_code(
+                "return [1]", [_input()], kind="delivery", socket_path=sandbox.path,
+                measurement=measurement,
+            )
+        assert measurement.waited_ms == 0
+        assert measurement.request_bytes > 0
+
+    def test_has_no_waiting_time_without_a_reply(self, start_sandbox: StartSandbox) -> None:
+        sandbox = start_sandbox(lambda connection: time.sleep(0.3))
+        measurement = RunMeasurement()
+        with pytest.raises(SandboxTooSlowError):
+            run_user_code(
+                "return [1]", [_input()], kind="delivery", socket_path=sandbox.path,
+                deadline_s=0.1, measurement=measurement,
+            )
+        assert measurement.waited_ms is None
+        assert measurement.total_ms >= 100
 
 
 def test_error_of_the_code_is_not_an_error_of_the_container(start_sandbox: StartSandbox) -> None:
@@ -152,7 +207,22 @@ class TestContainerThatMisbehaves:
         self._refused(start_sandbox(send(b"x" * (MAX_REPLY_BYTES + 1) + b"\n")), "longer than")
 
     def test_answers_with_garbage(self, start_sandbox: StartSandbox) -> None:
-        self._refused(start_sandbox(send(b"\x00\xffgarbage\n")), "invalid field")
+        self._refused(start_sandbox(send(b"0 \x00\xffgarbage\n")), "invalid field")
+
+    @pytest.mark.parametrize("line", [
+        b'{"results":[{"cells":[1]}]}\n',
+        b' 0 {"results":[{"cells":[1]}]}\n',
+        b'-1 {"results":[{"cells":[1]}]}\n',
+        b'01 {"results":[{"cells":[1]}]}\n',
+        b'1.5 {"results":[{"cells":[1]}]}\n',
+        b'12345678 {"results":[{"cells":[1]}]}\n',
+        b'0\t{"results":[{"cells":[1]}]}\n',
+        b'\xd9\xa1 {"results":[{"cells":[1]}]}\n',
+    ], ids=lambda line: repr(line[:12]))
+    def test_answers_without_a_valid_waiting_time(
+        self, start_sandbox: StartSandbox, line: bytes,
+    ) -> None:
+        self._refused(start_sandbox(send(line)), "does not start with the time it waited")
 
     def test_hangs_up_without_an_answer(self, start_sandbox: StartSandbox) -> None:
         def hang_up(connection: socket.socket) -> None:
@@ -168,7 +238,7 @@ class TestContainerThatMisbehaves:
         self._refused(start_sandbox(send_half), "closed before a complete reply")
 
     def test_sends_two_replies(self, start_sandbox: StartSandbox) -> None:
-        reply = b'{"results":[{"cells":[1]}]}\n'
+        reply = b'0 {"results":[{"cells":[1]}]}\n'
         self._refused(start_sandbox(send(reply + reply)), "data after the reply")
 
     def test_is_busy(self, start_sandbox: StartSandbox) -> None:

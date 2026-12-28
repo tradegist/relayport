@@ -908,7 +908,7 @@ The console db is a SQLite file (`console.sqlite`) on the `relay-config` Docker 
 
 Every notifier, every connected Google account and every delivery record belongs to a user. The admin is the only user today and owns all of them.
 
-**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again) and the connected Google accounts; the retries that were waiting are then not sent, and the console no longer shows the earlier delivery records. Deleting the deliveries db loses the delivery records and the retries that were waiting, and turns the latest trade of every relay back on.
+**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again) and the connected Google accounts; the retries that were waiting are then not sent, and the console no longer shows the earlier delivery records. Deleting the deliveries db loses the delivery records, the retries that were waiting and the trades that were waiting in the [trade queue](#the-trade-queue), and turns the latest trade of every relay back on.
 
 ### Using it
 
@@ -996,12 +996,13 @@ A local or E2E stack keeps its databases when you delete its key file, and then 
 
 ### Delivery records and retries
 
-With the console enabled, the relay writes one record per payload, relay and notifier to a deliveries db (`deliveries.sqlite`, next to the console db on the `relay-config` volume). A record is in one of four states:
+With the console enabled, the relay writes one record per payload, relay and notifier to a deliveries db (`deliveries.sqlite`, next to the console db on the `relay-config` volume). A record is in one of five states:
 
 | State       | Meaning                                                                                                   |
 | ----------- | --------------------------------------------------------------------------------------------------------- |
 | `delivered` | The notifier accepted the payload                                                                         |
 | `retrying`  | It failed while another notifier succeeded; the relay sends it again on the schedule below                |
+| `waiting`   | Its trades are in the [trade queue](#the-trade-queue), which writes them in parts                         |
 | `failed`    | It failed and no retry is queued (see below)                                                                   |
 | `skipped`   | The notifier was paused, so nothing was sent                                                              |
 
@@ -1020,6 +1021,27 @@ What this changes, and what it does not:
 - `poll --replay`, test deliveries and the listener's preliminary (no-commission) sends are not recorded.
 
 If the deliveries db itself cannot be written, deliveries still go out. The one exception: when a notifier fails while another succeeds and the retry cannot be stored, the fills are left unmarked and the relay re-sends them, so the notifier that succeeded can receive the payload twice.
+
+### The trade queue
+
+> **No notifier uses it yet.** It is built for the Google Sheet notifier ([plan](docs/console-plan.md)), which comes next. Webhooks do not use it and behave exactly as before.
+
+A webhook receives a payload while the relay polls or listens. A destination that is slow, or that adds a row each time it is sent a trade, cannot be handled that way: a write that takes a minute would hold up the relay, and a write that is repeated adds the row twice. For such a notifier the relay stores the trades first and writes them afterwards.
+
+- **Storing counts as delivering.** Once the trades are committed to the deliveries db, encrypted, the fills are marked processed, also when that notifier is the only one. If they cannot be committed, nothing is marked, the relay sends the fills again and the host gets an alert email.
+- **A worker writes them**, in parts of at most 25 trades, one part at a time per user. Users take turns, so one user's backlog, slow code or slow destination does not hold up another's trades by more than one part.
+- **A trade is deleted as soon as it is written.**
+- **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once. When the time is up the trade is deleted and recorded as not delivered.
+- **A paused notifier keeps the trades that already wait** until their time is up, and writes them if it is turned on again. Trades that arrive while it is paused are skipped. Deleting a notifier deletes its waiting trades.
+- **With 0 days nothing is stored.** The trades are sent once, directly, within 15 seconds. If that fails and another notifier received them, this one never gets them; if it is the only notifier, the relay sends the fills again as it does for a webhook.
+- **At most 5,000 trades and 64 MB wait per user.** A payload is accepted whole while the user is below both; above, new trades are handled as with 0 days. The user gets an email from 4,000.
+- **A trade is stored once per notifier**, also when the relay sends it again with other fills after a crash. One case remains: an order that gained a fill between the commit and a crash is written as two rows, one for the first fills and one for all of them.
+- **A write that got no answer may have arrived.** It is sent again, and after three in a row that part is given up and recorded as not delivered, because each could have written it. A relay that is killed between a write and the record of it sends that part again at its next start, for the same reason.
+- **On a stop, the relay lets the writes that are going on finish**, for up to 8 seconds, and begins no new one. This applies with the console enabled; without it the relay stops as before.
+
+**Emails.** The owner of a notifier is told when it fails for the first time, when trades were not delivered (one email per notifier and day, covering everything since the previous one) and when 4,000 trades wait. Until users have an email address of their own, these go to `ALERT_REPORT_EMAIL_TO` when the owner is the admin, and are only logged otherwise. The host is told when the queue cannot be written, when writes fail for a reason of the deployment (such as a user code sandbox that does not answer), and when a trade that is due has waited 15 minutes for its turn. No email holds a trade, the user's code or the text of an error.
+
+**Numbers.** For each run of a user's code for a delivery, the relay records the number of trades, the size, the time it waited and ran, and how it ended, for 30 days. They are in the deliveries db (`user_code_runs`) and not shown in the console yet.
 
 ### Latest trades and the preview of sandbox code
 
@@ -1125,7 +1147,7 @@ The UI is a client of this API; you can call it directly. All routes are under `
 
 **Secrets are write-only.** Responses never contain a secret — only `{"isSet": true, "hint": "ab12"}` (the last four characters, and only for secrets of 16+ characters). On `PATCH`, an omitted secret is kept, a string replaces it, and an explicit `null` clears it (the signing secret is required and cannot be cleared).
 
-**`deliverySummaries`** maps a notifier id to `{"lastState": "delivered"|"retrying"|"failed"|null, "lastAt": "<ISO-8601 UTC>"|null, "retryingCount": 0, "notDeliveredLast24hCount": 0}`. `notDeliveredLast24hCount` counts the deliveries the relay gave up on (the trades are marked processed and the notifier never accepted them); a failure the relay is still going to send again is not counted. A notifier with no recorded delivery has no entry. The whole field is `null` when the deliveries db could not be read.
+**`deliverySummaries`** maps a notifier id to `{"lastState": "delivered"|"retrying"|"failed"|null, "lastAt": "<ISO-8601 UTC>"|null, "retryingCount": 0, "notDeliveredLast24hCount": 0}`. `notDeliveredLast24hCount` counts the deliveries the relay gave up on (the trades are marked processed and the notifier never accepted them); a failure the relay is still going to send again is not counted. A notifier with no recorded delivery has no entry. A delivery that waits in the [trade queue](#the-trade-queue) counts in `retryingCount`, and as `retrying`, once an attempt to write it has failed; before that it is not counted. The whole field is `null` when the deliveries db could not be read.
 
 **A Google sign-in** starts with `{"purpose": "choose_spreadsheet"}`, optionally with the `connectionId` of the account to propose first, or with `{"purpose": "reconnect", "connectionId": "..."}`. Reconnecting takes no file. An answer about Google is never cached, and never holds a token.
 

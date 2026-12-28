@@ -2,6 +2,10 @@
  * The container's main process: takes requests on a Unix socket and starts
  * one process per run. It never runs a user's code itself, and reads nothing of
  * a request but its kind.
+ *
+ * Every reply starts with the milliseconds the request waited for its turn,
+ * then a space. The supervisor writes that number itself, in front of what the
+ * run answered: a run cannot change it.
  */
 
 import { rmSync } from "node:fs";
@@ -22,6 +26,9 @@ import { findSeparationProblems } from "./separationCheck.ts";
 const SOCKET_PATH = "/run/relayport-user-code-sandbox/sandbox.sock";
 /** The runs that can wait, the one that runs, and a few that are being answered. */
 const MAX_CONNECTIONS = MAX_WAITING_DELIVERIES + MAX_WAITING_PREVIEWS + 8;
+
+/** More than any request can wait: the relay refuses a longer number. */
+const MAX_WAITED_MS = 9_999_999;
 
 type Run = (requestLine: Buffer, signal: AbortSignal) => Promise<string>;
 
@@ -49,26 +56,35 @@ export function createSupervisor(
     readRequest(socket, requestTimeLimitMs)
       .then((line) => {
         const kind = readKind(line);
+        const addedAt = performance.now();
         takeOutOfQueue = queue.add(kind, async () => {
           const startedAt = performance.now();
           const reply = await run(line, hangUp.signal);
           logRun(kind, line.length, reply, performance.now() - startedAt);
-          socket.end(reply);
+          socket.end(withWaitedMs(startedAt - addedAt, reply));
         });
         if (!takeOutOfQueue) {
           console.warn(`A ${kind} was refused: too many are waiting`);
-          socket.end(toLine(runError("busy", "Too many runs are waiting")));
+          socket.end(withWaitedMs(0, toLine(runError("busy", "Too many runs are waiting"))));
         }
       })
       .catch((error: unknown) => {
         const isInvalid = error instanceof InvalidRequestError;
         console.error("A request was refused:", isInvalid ? error.message : error);
         const message = isInvalid ? error.message : "The request could not be handled";
-        socket.end(toLine(runError("invalid_request", message)));
+        socket.end(withWaitedMs(0, toLine(runError("invalid_request", message))));
       });
   });
   server.maxConnections = MAX_CONNECTIONS;
   return server;
+}
+
+/** Put the time a request waited for its turn in front of its reply. */
+export function withWaitedMs(waitedMs: number, reply: string): string {
+  const wholeMs = Number.isFinite(waitedMs)
+    ? Math.min(Math.max(Math.round(waitedMs), 0), MAX_WAITED_MS)
+    : 0;
+  return `${wholeMs} ${reply}`;
 }
 
 /** Resolve with the first line the client sends. */

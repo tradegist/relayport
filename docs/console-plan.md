@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first three of its eight pull requests are merged**: room for a second type of notifier, with nothing visible changed (#85), the container that runs the user's code (#86), and Google accounts, on the API only (#92). The fourth, the latest trade and the preview, is built and not merged (#94): its preview is the first thing that uses that container. The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first four of its eight pull requests are merged**: room for a second type of notifier, with nothing visible changed (#85), the container that runs the user's code (#86), and Google accounts, on the API only (#92). The fourth, the latest trade and the preview, is merged (#94): its preview is the first thing that uses that container. **The fifth, the queue of trades to write, is built and not merged.** The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -492,6 +492,39 @@ Added after the reviews. In the first version, `notify()` ran the user's code an
 | Numbers per run | The relay records, for each run of a user's code: the number of trades, the size in bytes, the time spent waiting and running, and the outcome (done, failed, timed out, refused because the queue was full), with the owner and the notifier. Kept for 30 days. The sandbox returns the waiting time with its reply, because the relay only sees the total | The relay knows whose trades they are; the sandbox must not. They show whether the limits fit real use: 25 trades per run, 8 waiting deliveries, one run at a time |
 | Numbers of the whole queue | How many trades wait, and how long the oldest one that is due has waited. The host gets an alert when that is too long; from when is chosen in pull request 5. Trades that wait for their next try after a failure are left out | It says directly how late the rows are. A user's broken sheet is not a slow queue |
 | What these numbers never hold | The code, the cells, the error texts or anything of a trade | The same rule as for the logs |
+
+**How the queue is built**
+
+Chosen on 2026-12-28 with the project owner, when pull request 5 was planned. A second reviewer then read the design against the code for lost trades, trades written twice, deadlocks and one user holding up the others; the rows marked "review" come from that.
+
+| Topic | Choice | Reason |
+| --- | --- | --- |
+| What a notifier says about itself | It is a `QueuedNotifier`, a class of the core: it prepares a part without any outside effect, writes it in one step, can send directly, and says how many days it keeps trades. `notify()` tests for the class and names no service | The core knows no external service |
+| What a send is | `notify()` is told: regular, replay or preliminary | A replay adds its rows again, a preliminary send is not written, and today `notify()` cannot tell them apart |
+| Order in `notify()` | Webhooks first, the commit to the queue last, then the engine marks the fills | The commit is the step that must be closest to the mark |
+| A trade already queued (review) | The queue remembers each trade of a notifier by a hash of its broker, order id and execution ids, for as long as delivery rows are kept. A trade it has seen is not queued again. The check and the commit are one transaction, and a check that cannot be read stops the queueing. **The hash is not keyed**, unlike what was first agreed: a keyed one would forget every trade at a change of the encryption key, and open a window for a duplicate row exactly then. It says no more than the `deliveryId` stored next to it, which is the same kind of hash | The `deliveryId` covers a whole payload: the listener sends one order, the poller every new trade, so a re-send after a crash or a failed mark almost never has the same id |
+| What remains written twice | An order that gained a fill between the commit and a crash: its trade has other execution ids, so it is a row for the first fills and a row for all of them | Closing it means changing a row in the sheet |
+| The mark (review) | Both engines try the mark again a few times before they give up | A dedup db that is busy for a moment must not cause a re-send |
+| Parts | One stored row per part, with its trades encrypted. A written part is deleted in the transaction that counts its trades | A trade is deleted as soon as it is written, and progress cannot be half recorded |
+| Before each write | The worker commits that it is about to send: the count of sends without an answer goes up by one, only if the delivery still waits, its time is not up and the count is the one it read. Any answer sets it back to zero. A connection that could not be opened takes the one back | After a crash nobody knows whether the write arrived. Three in a row end the part, as decided |
+| Expiry against a write in progress (review) | Expiry leaves alone a part that committed "about to send" in the last two minutes | The thread that expires cannot see the worker's memory. Otherwise a trade can be in the sheet and recorded as lost |
+| A part that is given up | The other parts of the delivery go on. The delivery ends as not delivered, with how many of its trades were lost | One part without an answer must not cost 275 other trades |
+| The worker | Four threads of its own, at most one part per user at a time, the user served longest ago first. Woken by a commit, and it looks every 30 s | With one part at a time, each slow user delays all the others by up to 90 s |
+| Runs of the user's code (review) | Every run for a delivery, from the queue or a direct send, takes a turn held in the relay, one user after the other. One direct send per user at a time | A user with 0 days and endless code would otherwise fill the threads that polls and logins use |
+| Time limit of a run for a delivery | 30 s, from 25 | A preview can start between two runs of the queue, and 12 s of preview plus 12 s of run left one second |
+| Code that fails as a whole (review) | A run that times out, crashes or does not parse holds back every trade of that notifier until its next try. A save tries at once | 200 parts would otherwise use 200 runs at each step of the schedule |
+| State of a notifier (review) | One row per notifier: held back until when, first and last failure, last success | The hard stop of pull request 8 needs it, and 5,000 delivery rows should not carry it |
+| "Not now" (review) | A notifier can answer that a part must wait until a time, before "about to send". It is not a failure | The write limits of pull request 8 |
+| A relay removed from the notifier, while its trades wait | They stay until their time is up, as when it is paused | |
+| `DEBUG_WEBHOOK_PATH` turned on while real trades wait | They wait. A trade queued for the debug inbox is ended when the variable is removed, and never reaches a real sheet | |
+| More days | Apply to the trades already waiting, as fewer days do | |
+| The limit per user | 5,000 trades and 64 MB. A payload is taken whole while the user is below the limit | A first poll of more than 5,000 trades could otherwise never be queued |
+| Emails | To the owner: the first failure of a notifier, trades not delivered (one summary per notifier at most every 24 hours, with a mark on each delivery it reported), 4,000 trades waiting. To the host: the queue cannot be written, the sandbox is unavailable, the queue is late. Until registration the only owner is the admin, who gets them at the host's address; for another owner they are only logged | `send_alert()` knows one address |
+| From when the queue is late | 15 minutes, counted from when the trade was due or from its owner's last turn that got an answer, whichever is later | Even 28 slow users cause about 14 minutes, so more means a stuck worker or an overloaded host |
+| A stop of the relay | The relay handles the stop signal: the queue starts no new write and those in progress get the time Docker allows. A kill is still handled as a crash | Each deploy otherwise cuts up to four writes, and each is a possible duplicate row |
+| A direct send without an answer | The delivery row counts them. Pull request 6 stops at three | A write that Google applies after the 15 s limit would be sent again without end |
+| What stays on disk after a delete | SQLite's write-ahead file is truncated every minute | A deleted trade otherwise stays in it, encrypted, until SQLite reuses the space |
+| SQLite's "WAL-reset" bug | No lock in this pull request. **SQLite is updated in a pull request of its own after this one.** | The image has 3.46.1 and Debian's package does not carry the fix (3.51.3, 3.50.7, 3.44.6). A lock around the queue alone leaves the webhook code that writes to the same file outside it |
 
 **Writing to the sheet**
 
@@ -1088,7 +1121,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - `FAKE_FILL_RELAYS` loads a relay without its broker adapter, so the local stack has a relay to send through while `RELAYS` stays empty. The `.env.local` template sets it.
 - The debug inbox rejects a request that carries an `X-Debug-Respond-Status` header, which a webhook notifier can send as its custom header. That is how one notifier is made to fail while the others succeed.
 
-**Part 2, the Google Sheet notifier: pull requests 1 (#85), 2 (#86) and 3 (#92) merged, 4 built, 5 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
+**Part 2, the Google Sheet notifier: pull requests 1 (#85), 2 (#86), 3 (#92) and 4 (#94) merged, 5 built, 6 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
 
 | Pull request | What it contains | Left for later |
 | --- | --- | --- |
@@ -1250,7 +1283,7 @@ What was not checked:
 - **The filter in the Caddyfile of a host project**, in shared mode.
 - Deploying it.
 
-**Pull request 4, latest trade and preview: built** (2026-12-28), not merged, not deployed. API only: no screen, no queue, no notifier.
+**Pull request 4, latest trade and preview: merged** (#94, built on 2026-12-28), not deployed. API only: no screen, no queue, no notifier.
 
 What was built:
 
@@ -1278,6 +1311,49 @@ What was not checked:
 
 - **A latest trade from a real broker.** The tests use the sanitized fixtures and made-up fills.
 - **Previews on the droplet**, next to real deliveries. The container was measured there in pull request 2 and did not change.
+- Deploying it.
+
+**Pull request 5, the queue: built** (2026-12-28), not merged, not deployed. No notifier uses it: nothing new is visible, and webhooks behave as before.
+
+What was built:
+
+- **`notifier/queued_notifier.py`**: what a notifier that uses the queue says about itself (`QueuedNotifier`), with its two kinds of failure and "not now". `notify()` got `send_kind` (regular, replay, preliminary).
+- **`deliveries/trade_queue/`**, a package of its own: the tables, one owner's rows (`OwnedTradeQueue`), the jobs over every owner's rows, what `notify()` does with the queue, the worker (four threads), the upkeep thread (every minute), the emails, the turns and the numbers of the runs of users' code, and what a save or a deletion of a notifier does.
+- **The deliveries db is at version 4**, without an upgrade step: a file of version 3 must be deleted. `deliveries` got `replay_id` in its key and the columns of a waiting delivery. New tables: `trade_queue_parts` (trades encrypted), `trade_queue_seen_trades`, `trade_queue_notifiers`, `trade_queue_emails`, `user_code_runs`. The waiting parts and the owner's error detail are in the key check and the key change.
+- **`notify()`**: other notifiers first, then direct sends, then one commit for every queued notifier, then the webhook retries as before. A queue that cannot be read or written raises `TradesNotQueuedError`, and the host is emailed.
+- **The engines** say when a send is a replay or preliminary, and try the mark three times (`dedup.mark_with_retries`). The poll loop and the fake-fill route know the new error.
+- **`main`** starts the queue with the web console on and handles the stop signal: no new write, 8 s for those going on, then the process ends. With the console off nothing changed.
+- **The sandbox** answers with the time a request waited in front of its reply, written by the supervisor. The relay reads it strictly and never believes more than the exchange took. The deadline of a delivery run is 30 s.
+- **`send_alert()` says what became of the alert** (sent, not configured, suppressed, failed), so that the queue does not forget an email that was not sent.
+- **The console's summary** shows a waiting delivery that failed as being retried. No model of the API changed, so the type packages were not regenerated.
+- **The rule "never queue a retry when every notifier failed"** has its exception in both `CLAUDE.md` files and their mirrors. README, `CONTRIBUTING.md` and `docs/ARCHITECTURE.md` describe the queue.
+- No change to `cli/core`, so nothing to mirror in `ibkr_bridge`.
+
+What differs from "How the queue is built":
+
+- **The hash of a trade is not keyed** (see that table).
+- **A webhook's `retrying` row is not committed in the queue's transaction**, as the review suggested. It stays as it was, after the queue's commit. A crash between the two leaves the fills unmarked; the re-send skips the queued notifier and sends the webhook again, which is the behaviour webhooks already had.
+- **Previews do not take the turn that delivery runs take.** They keep their own queue of the console.
+- **Nothing calls `run_code_for_delivery` or counts a direct send without an answer yet**: the function and the column are there for pull request 6.
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass: 2,578 Python tests (363 new), 115 UI tests, 111 sandbox tests (6 new). The existing webhook tests pass unedited.
+- **The relay's tests also pass on the image's versions**, Python 3.11.18 and SQLite 3.46.1 in a Linux container (1,730), the crash tests included. Locally they ran on Python 3.14 and SQLite 3.51.3.
+- **Killed processes.** Nine tests run a step in a child process that kills itself with SIGKILL at a chosen point, then start again: before and after the commit to the queue, while the code runs, after "about to send", between the write and its record, after the record, during expiry. The results are those of the crash table: a part is written twice only in the one case named there, three times at most, and three kills before a request leaves give up a part that was never written.
+- **209 protections were removed one at a time, and a test failed for each.** The first run missed 15: 13 tests were added, one removal had not removed anything, and two conditions that another one covered got a test of their own. Three more were removed from the sandbox's supervisor by hand.
+- **Three bugs were found by the tests on the way**: a deleted part stayed in the database file on any connection that had not asked SQLite to overwrite what it deletes (the image does by default, this Mac does not); giving up a part delayed the other parts of its delivery; and a notifier whose hold had just ended counted as late since it was queued.
+- Type safety was checked by breaking it eleven times: an id of the wrong kind, each literal that does not exist, a part written as something it was not built as, a webhook recorded as waiting.
+- The E2E suite passes (79 passed, 2 listener tests skipped as usual), with the queue started in the real container. `make user-code-sandbox-attack` passes (52).
+- **By hand, in the real container**: `docker stop` ends the relay in 0.13 s with exit code 0. Before, it was killed after 10 s with 137.
+
+What was not checked:
+
+- **A real notifier.** Everything ran with the notifier of the tests: no user's code, no Google, no real slow destination.
+- **A stop while a write is going on, in the real container.** It is tested with threads, not with Docker.
+- **Load.** The turns between users are tested with a few owners; the numbers for 49 slow users are arithmetic.
+- **The emails through the real email service**, and the alert when the queue is late on a real deployment.
+- **The local stack and the droplet.** The local stack's deliveries db is of version 3 and must be deleted before it starts again.
 - Deploying it.
 
 ### Phase 3 — Trades history
@@ -1316,9 +1392,13 @@ What was not checked:
 - **Google Sheet: dates.** A cell is text, a number, a boolean or empty, so a timestamp is written as text. Real date cells, and in which time zone, were not decided.
 - **Google Sheet: a tab the user turned into a table.** A row appended by tab id lands below the last row that holds anything, and the table does not grow around it (tested on 2026-12-28). The user's rows then sit under the table, not in it. Whether the form should say so is for pull request 7.
 - **A hard stop for webhooks, and their short retries.** The queue and the pause are for the Google Sheet notifier only. A webhook that is the only notifier of a relay is sent the same trades by the poller with no end, and by the listener for about 21 minutes, after which its trades are dropped unless the relay also has a poller.
-- **One user's slow code or slow receiver delays others.** One run at a time in the user code sandbox, so each user with slow code can make the others wait up to 10 seconds per turn. Webhook retries of all users are sent one by one. The fair queue settles the second, before registration.
-- **Google Sheet duplicate row after a lost response.** A write that reached Google but whose response was lost is retried and written twice. The notifier does not deduplicate (decided), and per-notifier retries do not cover this case. Deferred by the project owner on 2026-12-21 as too rare to design for now.
-- **A re-send that picked up other fills can reach a notifier twice.** A notifier that already has a delivery is skipped only when the re-sent payload has the same `deliveryId`. After a crash or a failed mark, the listener or the poller can rebuild the payload with more fills; that is a new delivery, and the notifier that already has the earlier trades is sent them again. A webhook receiver deduplicating on `deliveryId` does not catch it either (the README's "known gap"). For the Google Sheet notifier this is a duplicate row. Closing it needs a record per fill or per trade, not per payload. Not designed.
+- **One user's slow code or slow receiver delays others.** One run at a time in the user code sandbox, so each user with slow code can make the others wait up to 10 seconds per turn. The trade queue gives each user one part at a time and takes users in turn (built in pull request 5). Webhook retries of all users are still sent one by one, and previews do not take the turn that delivery runs take: both before registration.
+- **Google Sheet duplicate row after a lost response.** A write that reached Google but whose response was lost is retried and written twice. The notifier does not deduplicate (decided). The trade queue limits it: after three sends in a row without an answer the part is given up, so a part is written three times at most.
+- **Update SQLite in the image** (its own pull request, after pull request 5 of the Google Sheet notifier; decided on 2026-12-28). SQLite documents a rare bug that can corrupt a database in write-ahead mode when two connections write or checkpoint at the same instant. It is fixed in 3.51.3, 3.50.7 and 3.44.6. The image has Debian's 3.46.1, whose patches do not include the fix. Every database file is concerned, and the queue adds writing threads.
+- **Google Sheet: a direct send of more than 25 trades** (pull request 6). With 0 days and the sheet as the only notifier, a send that stops halfway is sent again whole by the engine, and the first rows appear twice; with no answer, the poller repeats it without end. The delivery row has a count of direct sends without an answer (`unanswered_send_count`) for this: pull request 6 stops at three.
+- **The listener gives up after about 21 minutes, also when the queue cannot be written.** `TradesNotQueuedError` is retried like any failure that can pass, three times; then the fills are dropped, unmarked. With a poller they are sent again; without one they are lost. The same holds today for `RetryNotQueuedError`.
+- **Three kills before a request leaves give up a part that was never written.** A kill after "about to send" cannot be told from a send without an answer. "About to send" is committed as late as the queue can; the notifier of pull request 6 must do everything that can wait (the token, the limit on writes) in `prepare_part`.
+- **A re-send that picked up other fills can reach a notifier twice.** A notifier that already has a delivery is skipped only when the re-sent payload has the same `deliveryId`. After a crash or a failed mark, the listener or the poller can rebuild the payload with more fills; that is a new delivery, and the notifier that already has the earlier trades is sent them again. A webhook receiver deduplicating on `deliveryId` does not catch it either (the README's "known gap"). For the Google Sheet notifier this is a duplicate row. Closing it needs a record per fill or per trade, not per payload. The sheet queue has that record (see "How the queue is built"); webhooks do not.
 - **`failed` rows left behind by a re-send.** When every notifier fails and the next attempt carries other fills, the first delivery's rows stay `failed` (`is_resent_by_engine` set) although their trades were delivered. They are not counted as lost, but phase 3 must show them as failed attempts, not as lost trades.
 - **Fills the listener drops are not counted as lost deliveries.** When every notifier fails and the listener runs out of retries, it drops the fills and emails, as before. The deliveries db row stays `failed` with `is_resent_by_engine` set, so the console shows "Failing" but does not count the loss. The poller may still deliver those fills later.
 - **No way to resend from the console yet.** A delivery that ended as `failed` (a 4xx, or the retries ran out) can only be recovered outside the console until phase 3 adds "Resend". The payload is no longer stored at that point, so phase 3 has to decide where trade content is kept and for how long. **To discuss:** a hand test on 2026-12-23 hit this directly (the retries ran out seconds before the notifier was fixed, and nothing in the console could send the payload again). Points to settle: whether "Resend" should come before phase 3; whether a `failed` row keeps its payload, and for how long (today trade content is at rest only while a row is `retrying`); whether a resend reuses the same `deliveryId`; and whether fixing a notifier should offer to resend what it missed.
