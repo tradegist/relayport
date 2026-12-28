@@ -9,7 +9,7 @@ import argparse
 import subprocess
 
 from cli import REMOTE_DIR, get_cli_env
-from cli.core import config, die, env, load_env, ssh_cmd
+from cli.core import config, die, env, ssh_cmd
 from cli.encryption_key_files import (
     KEY_DIRS,
     create_key_file,
@@ -19,6 +19,7 @@ from cli.encryption_key_files import (
     read_key_digest,
     remove_droplet_previous_key,
 )
+from cli.env_files import LOCAL_COMPOSE_COMMAND, load_env_of_stack
 from relay_core.encryption.key_file import KEY_FILE_NAME, PREVIOUS_KEY_FILE_NAME
 
 _CHECK_COMMAND = ["exec", "-T", "relays", "python", "-m", "relay_core.previous_key_check"]
@@ -57,8 +58,7 @@ def _ask_relay_if_previous_key_is_used(stack: str, droplet_ip: str) -> bool:
             )
         else:
             result = subprocess.run(
-                ["docker", "compose", "-f", "docker-compose.yml",
-                 "-f", "docker-compose.local.yml", *_CHECK_COMMAND],
+                [*LOCAL_COMPOSE_COMMAND, *_CHECK_COMMAND],
                 cwd=config().project_dir, capture_output=True, text=True, check=True,
             )
     except subprocess.CalledProcessError:
@@ -101,10 +101,10 @@ def _finish(stack: str) -> None:
 
 
 def run(args: argparse.Namespace) -> None:
-    # The E2E stack has no .env, and its key is only ever created.
-    if args.env != "e2e":
-        load_env()
     stack: str = args.env or get_cli_env()
+    # On this machine only --finish needs the env file: it asks the local relay.
+    if stack == "prod" or (stack == "local" and args.finish):
+        load_env_of_stack(stack)
     if stack == "e2e" and (args.change or args.finish):
         die("The E2E stack's key can only be created")
     if args.change:

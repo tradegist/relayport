@@ -3,7 +3,8 @@ import re
 import subprocess
 
 from cli import REMOTE_DIR, get_cli_env
-from cli.core import die, env, load_env, ssh_cmd
+from cli.core import die, env, ssh_cmd
+from cli.env_files import LOCAL_COMPOSE_COMMAND, load_env_of_stack
 from relay_core.poller_engine import WATERMARK_KEY_SUFFIX
 
 
@@ -39,12 +40,12 @@ def _build_script(relay_names: list[str]) -> str:
 
 
 def run(args: argparse.Namespace) -> None:
-    load_env()
+    cli_env = get_cli_env()
+    load_env_of_stack(cli_env)
     relay_names: list[str] = [n.lower() for n in (args.relays_flag or [])]
     for name in relay_names:
         if not re.match(r"^[a-z0-9_]+$", name):
             die(f"Invalid relay name {name!r} — must contain only letters, digits, and underscores")
-    cli_env = get_cli_env()
     is_local = cli_env == "local"
     target = "local" if is_local else "prod"
 
@@ -54,13 +55,7 @@ def run(args: argparse.Namespace) -> None:
     script = _build_script(relay_names)
 
     if is_local:
-        cmd = [
-            "docker", "compose",
-            "-f", "docker-compose.yml",
-            "-f", "docker-compose.local.yml",
-            "exec", "-T", "relays",
-            "python3", "-c", script,
-        ]
+        cmd = [*LOCAL_COMPOSE_COMMAND, "exec", "-T", "relays", "python3", "-c", script]
         result = subprocess.run(cmd, text=True)
         if result.returncode != 0:
             die("Command failed — is the local stack running? (make local-up)")

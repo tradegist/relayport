@@ -283,6 +283,8 @@ Endpoints after startup:
 | Market data | http://localhost:15002 (Bearer token `MD_API_TOKEN`)                           |
 | Debug       | http://localhost:15003/debug/webhook/{path} (when `DEBUG_WEBHOOK_PATH` is set) |
 
+These ports listen on `127.0.0.1` only: another device on your network cannot open them. The `.env.local` template is committed, so its tokens and password are public.
+
 #### Updating the local stack after code changes
 
 `docker-compose.local.yml` adds read-only bind mounts that shadow the baked-in image files with your local source tree. This means **code changes are visible on container restart — no rebuild needed**:
@@ -302,17 +304,19 @@ make dev   # local stack + backend restart on change + web console UI with hot r
 
 One terminal, three things: the local stack above, `docker compose watch` restarting a service a few seconds after one of its Python files changes (the `develop.watch` rules in `docker-compose.local.yml`; test files are ignored), and the web console's Vite dev server on http://localhost:5173/console/. Ctrl-C stops all three — the stack stays up only if it was already running. Server output: `make logs ENV=local`.
 
-#### Local-only settings: `.env.local`
+#### Local settings: `.env.local`
 
-The local stack runs your real `.env` and `.env.relays`. `.env.local` (gitignored, never pushed to the droplet) is layered on top of them — a variable set there wins. `make dev` and `make setup` create it from `env_examples/env.local`, which turns the web console on and switches off everything that reaches the outside world: no relay is connected (`RELAYS=`, so no broker account is polled), every webhook goes to the local debug inbox, and alert emails are off. Delete a line to switch that part back on — for example `RELAYS=` to connect your brokers, or `DEBUG_WEBHOOK_PATH` to deliver to the real webhook targets, as the droplet does. Delete `FAKE_FILL_RELAYS` too when you delete `DEBUG_WEBHOOK_PATH` or connect the relay it names; otherwise the `relays` container exits at startup. Data (console notifiers, dedup, watermarks) lives in Docker volumes and survives `make local-down`.
+The local stack, and commands such as `make poll ENV=local`, read `.env.local` (gitignored, never pushed to the droplet) and no other env file: nothing in your `.env` or `.env.relays` reaches them. `make dev`, `make local-up` and `make setup` create it from `env_examples/env.local`, which turns the web console on and reaches nothing outside your machine: no relay is connected (`RELAYS=`, so no broker account is polled), no notifier is defined, every webhook goes to the local debug inbox, and alert emails are off.
+
+If your file lacks a variable the stack cannot start without, the command stops, names it and prints the line to add. To use a real account locally, copy its variables from `.env.relays` into `.env.local` and name the relay in `RELAYS`; remove the `DEBUG_WEBHOOK_PATH` line to deliver to real webhook targets. Remove `FAKE_FILL_RELAYS` too when you remove `DEBUG_WEBHOOK_PATH` or connect the relay it names; otherwise the `relays` container exits at startup. Data (console notifiers, dedup, watermarks) lives in Docker volumes and survives `make local-down`.
 
 ## Debug Webhook Inbox
 
-The `debug` service is a lightweight HTTP inbox that captures webhook payloads for inspection. It is disabled by default and enabled by setting `DEBUG_WEBHOOK_PATH` in `.env`.
+The `debug` service is a lightweight HTTP inbox that captures webhook payloads for inspection. It is disabled by default and enabled by setting `DEBUG_WEBHOOK_PATH` in `.env`. The local stack has it on: the `.env.local` template sets the variable.
 
 ### Enabling
 
-Add to `.env`:
+Add to `.env` (droplet) or `.env.local` (local stack):
 
 ```env
 DEBUG_WEBHOOK_PATH=my-secret-path

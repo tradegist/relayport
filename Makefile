@@ -1,4 +1,4 @@
-.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill encryption-key test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down local-up local-down dev logs stats ssh help user-code-sandbox-deps user-code-sandbox-lint user-code-sandbox-typecheck user-code-sandbox-test user-code-sandbox-attack console-deps console-lint console-typecheck console-test console-build console-dev
+.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill encryption-key test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down check-local-env local-up local-down dev logs stats ssh help user-code-sandbox-deps user-code-sandbox-lint user-code-sandbox-typecheck user-code-sandbox-test user-code-sandbox-attack console-deps console-lint console-typecheck console-test console-build console-dev
 
 PROJECT = relayport
 PYTHON ?= .venv/bin/python3
@@ -21,22 +21,24 @@ E2E_ENV = .env.test
 # the base compose ${VAR:?...} guards are satisfied via --env-file, so no inline exports.
 E2E_COMPOSE = docker compose -f docker-compose.yml -f docker-compose.test.yml -p $(PROJECT)-test --env-file $(E2E_ENV)
 E2E_COMPOSE_DOWN = docker compose -f docker-compose.yml -f docker-compose.test.yml -p $(PROJECT)-test --env-file $(E2E_ENV)
-# Local-only overrides, layered over .env (see env_examples/env.local). Optional.
+# The only env file of the local stack (see env_examples/env.local).
 LOCAL_ENV = .env.local
 # Encryption keys of the local and E2E stacks, created when missing (the rules
 # are next to `encryption-key`). The droplet's is .secrets/encryption_key.
 LOCAL_KEY = .secrets.local/encryption_key
 E2E_KEY = .secrets.test/encryption_key
-# When $(LOCAL_ENV) exists it is also passed as an --env-file (after .env, so it
-# wins), which is what makes Compose's own ${VAR} interpolation see it; the
-# env_file entry in docker-compose.local.yml puts it in the containers. The
-# test runs in the recipe's shell, not in $(wildcard): make caches directory
-# listings, and `make dev` may create the file during the same run.
-LOCAL_COMPOSE = docker compose -f docker-compose.yml -f docker-compose.local.yml $$(test -f $(LOCAL_ENV) && echo "--env-file .env --env-file $(LOCAL_ENV)")
-_RESOLVE_ENV = . ./.env 2>/dev/null; . ./.env.droplet 2>/dev/null; env="$${CLI_ENV:-$${DEFAULT_CLI_ENV:-prod}}"; [ -n "$(ENV)" ] && env="$(ENV)"; case "$$env" in local|prod) ;; *) echo "Invalid ENV / CLI_ENV / DEFAULT_CLI_ENV '$$env': must be local or prod" >&2; exit 1 ;; esac;
+# --env-file is what Compose fills the ${VAR} of the compose files from (left out,
+# it reads .env); the env_file entries in docker-compose.local.yml are what the
+# containers get. The CLI's LOCAL_COMPOSE_COMMAND (cli/env_files.py) is the same
+# command: change both.
+LOCAL_COMPOSE = docker compose -f docker-compose.yml -f docker-compose.local.yml --env-file $(LOCAL_ENV)
+# Sets $$env to the stack a target works on. DEFAULT_CLI_ENV is read in a
+# subshell, so that nothing else of .env stays in the recipe's shell: Compose
+# prefers an exported variable to its --env-file.
+_RESOLVE_ENV = env="$(ENV)"; [ -n "$$env" ] || env="$$(for f in .env .env.droplet; do if [ -f "$$f" ]; then . "./$$f" >/dev/null 2>&1; fi; done; echo "$${CLI_ENV:-$${DEFAULT_CLI_ENV:-prod}}")"; case "$$env" in local|prod) ;; *) echo "Invalid ENV / CLI_ENV / DEFAULT_CLI_ENV '$$env': must be local or prod" >&2; exit 1 ;; esac;
 
 define auto_debug_replicas
-for f in .env $(LOCAL_ENV); do if [ -f "$$f" ]; then . "./$$f"; fi; done; if [ -n "$$(printf '%s' "$${DEBUG_WEBHOOK_PATH:-}" | tr -d '[:space:]')" ]; then export DEBUG_REPLICAS=$${DEBUG_REPLICAS:-1}; fi
+. ./$(LOCAL_ENV); if [ -n "$$(printf '%s' "$${DEBUG_WEBHOOK_PATH:-}" | tr -d '[:space:]')" ]; then export DEBUG_REPLICAS=$${DEBUG_REPLICAS:-1}; fi
 endef
 
 # Prints the local stack's URLs. Expects $(auto_debug_replicas) to have run in
@@ -44,7 +46,7 @@ endef
 define local_urls
 echo ""; \
 echo "  Relays:      http://localhost:15001/health"; \
-echo "  Market data: http://localhost:15002/health  (token: dev-token)"; \
+echo "  Market data: http://localhost:15002/health  (token: MD_API_TOKEN in $(LOCAL_ENV))"; \
 if [ -n "$$(printf '%s' "$${DEBUG_WEBHOOK_PATH:-}" | tr -d '[:space:]')" ]; then \
 	echo "  Debug:       http://localhost:15003/debug/webhook/$$DEBUG_WEBHOOK_PATH"; \
 fi
@@ -98,6 +100,7 @@ sanity-check-deployment: ## Run the claude sanity check against the droplet
 sync: ## Push .env + restart (S=service B=1 LOCAL_FILES=1 SKIP_E2E=1 SKIP_POST_CHECK=1 ENV=local)
 	@$(_RESOLVE_ENV) \
 	if [ "$$env" = "local" ]; then \
+		$(PYTHON) -m cli check-local-env || exit 1; \
 		$(auto_debug_replicas); \
 		$(LOCAL_COMPOSE) up -d --force-recreate $(if $(B),--build); \
 	else \
@@ -107,7 +110,8 @@ sync: ## Push .env + restart (S=service B=1 LOCAL_FILES=1 SKIP_E2E=1 SKIP_POST_C
 poll: ## Trigger an immediate poll (RELAY=ibkr, IDX=1, V=1 verbose, REPLAY=N resend)
 	@$(_RESOLVE_ENV) \
 	relay="$(RELAY)"; \
-	if [ -z "$$relay" ]; then relay=$$(. ./.env 2>/dev/null; echo "$${RELAYS%%,*}"); fi; \
+	if [ "$$env" = "local" ]; then env_file=$(LOCAL_ENV); else env_file=.env; fi; \
+	if [ -z "$$relay" ] && [ -f "$$env_file" ]; then relay=$$(. "./$$env_file" >/dev/null 2>&1; echo "$${RELAYS%%,*}"); fi; \
 	relay=$${relay:-ibkr}; \
 	CLI_ENV=$$env $(PYTHON) -m cli poll $$relay $(or $(IDX),1) $(if $(V),-v) $(if $(REPLAY),--replay $(REPLAY))
 
@@ -248,10 +252,15 @@ user-code-sandbox-attack: ## Attack the real user code sandbox container (its E2
 	$(E2E_COMPOSE) up -d --force-recreate --no-deps user_code_sandbox
 	PYTHONPATH=services $(PYTHON) -m pytest $(USER_CODE_SANDBOX_DIR)/tests/e2e/ -v
 
-local-up: ## Start full stack locally (no TLS, direct port access)
+# Creates $(LOCAL_ENV) when it is missing. An existing one is never changed: the
+# check names what it lacks.
+check-local-env: $(LOCAL_ENV)
+	@$(PYTHON) -m cli check-local-env
+
+local-up: check-local-env ## Start full stack locally (no TLS, direct port access)
 	@$(auto_debug_replicas); $(LOCAL_COMPOSE) up -d --build && { $(local_urls); echo ""; }
 
-local-down: ## Stop local stack
+local-down: check-local-env ## Stop local stack
 	$(LOCAL_COMPOSE) down
 
 $(LOCAL_ENV):
@@ -262,8 +271,7 @@ $(LOCAL_ENV):
 # service when its source changes, and the console's Vite dev server. Ctrl-C
 # ends all three; the stack is left running only if it was up before. The dev
 # server runs in a subshell so the cleanup's compose calls run from the repo root.
-dev: $(LOCAL_ENV) $(LOCAL_KEY) $(CONSOLE_DEPS) ## Local dev: stack + backend restart on change + console UI with hot reload (Ctrl-C stops it)
-	@test -f .env || { echo "ERROR: .env not found — run 'make setup' first"; exit 1; }
+dev: check-local-env $(LOCAL_KEY) $(CONSOLE_DEPS) ## Local dev: stack + backend restart on change + console UI with hot reload (Ctrl-C stops it)
 	@$(auto_debug_replicas); \
 	was_up=$$($(LOCAL_COMPOSE) ps -q relays 2>/dev/null); \
 	$(LOCAL_COMPOSE) up -d --build || exit 1; \
@@ -323,8 +331,10 @@ e2e: ## Run E2E tests (starts/stops stack automatically)
 logs: ## Stream logs (S=service ENV=local, default: poller on droplet)
 	@$(_RESOLVE_ENV) \
 	if [ "$$env" = "local" ]; then \
+		$(PYTHON) -m cli check-local-env || exit 1; \
 		$(LOCAL_COMPOSE) logs -f $(or $(S),relays); \
 	else \
+		. ./.env 2>/dev/null; . ./.env.droplet 2>/dev/null; \
 		[ -n "$$DROPLET_IP" ] || { echo "Error: DROPLET_IP not set — run 'make deploy' first"; exit 1; }; \
 		ssh -i $${SSH_KEY:-$$HOME/.ssh/$(PROJECT)} root@$$DROPLET_IP \
 			'cd /opt/$(PROJECT) && docker compose logs -f $(or $(S),relays)'; \

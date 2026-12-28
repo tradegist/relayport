@@ -33,7 +33,7 @@ class TestBuildRequestBody(unittest.TestCase):
         })
 
 
-@unittest.mock.patch("cli.fake_fill.load_env")
+@unittest.mock.patch("cli.fake_fill.load_env_of_stack")
 @unittest.mock.patch("cli.fake_fill.call_relayport_api")
 class TestRun(unittest.TestCase):
     def test_posts_to_the_relay_route(
@@ -50,7 +50,7 @@ class TestRun(unittest.TestCase):
         self.assertIn("FAKE-EXEC-1", out.getvalue())
 
     def test_env_option_picks_the_stack(
-        self, mock_api: unittest.mock.MagicMock, _load: object,
+        self, mock_api: unittest.mock.MagicMock, load: unittest.mock.MagicMock,
     ) -> None:
         """The stack comes from --env, never from DEFAULT_CLI_ENV."""
         mock_api.return_value = {"relay": "ibkr"}
@@ -59,6 +59,7 @@ class TestRun(unittest.TestCase):
         ), unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
             run(_args(env="prod"))
         self.assertEqual(mock_api.call_args.kwargs["cli_env"], "prod")
+        load.assert_called_once_with("prod")
 
     def test_local_route_missing_hint_says_what_to_set(
         self, mock_api: unittest.mock.MagicMock, _load: object,

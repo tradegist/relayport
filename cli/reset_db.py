@@ -3,7 +3,8 @@ import subprocess
 import sys
 
 from cli import REMOTE_DIR, get_cli_env
-from cli.core import die, env, load_env, ssh_cmd
+from cli.core import die, env, ssh_cmd
+from cli.env_files import LOCAL_COMPOSE_COMMAND, load_env_of_stack
 
 # Uses double-quoted SQL strings so the whole script can be wrapped in single quotes on SSH.
 _RESET_SCRIPT = (
@@ -19,9 +20,9 @@ _RESET_SCRIPT = (
 
 
 def run(args: argparse.Namespace) -> None:
-    load_env()
     # Reads CLI_ENV (set by make ENV=local) or falls back to DEFAULT_CLI_ENV.
     cli_env = get_cli_env()
+    load_env_of_stack(cli_env)
     is_local = cli_env == "local"
     target = "local" if is_local else "prod"
 
@@ -36,13 +37,7 @@ def run(args: argparse.Namespace) -> None:
     print(f"Resetting DB state [{target}]...")
 
     if is_local:
-        cmd = [
-            "docker", "compose",
-            "-f", "docker-compose.yml",
-            "-f", "docker-compose.local.yml",
-            "exec", "-T", "relays",
-            "python3", "-c", _RESET_SCRIPT,
-        ]
+        cmd = [*LOCAL_COMPOSE_COMMAND, "exec", "-T", "relays", "python3", "-c", _RESET_SCRIPT]
         result = subprocess.run(cmd, text=True)
         if result.returncode != 0:
             die("Reset failed — is the local stack running? (make local-up)")

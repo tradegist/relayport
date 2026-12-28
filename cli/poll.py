@@ -5,18 +5,14 @@ import sys
 import time
 
 from cli import REMOTE_DIR, call_relayport_api, get_cli_env
-from cli.core import die, env, load_env, ssh_key_path
+from cli.core import die, env, ssh_key_path
+from cli.env_files import LOCAL_COMPOSE_COMMAND, load_env_of_stack
 
 
 def _start_log_tail(is_local: bool) -> "subprocess.Popen[bytes]":
     """Start tailing relays container logs in the background."""
     if is_local:
-        cmd = [
-            "docker", "compose",
-            "-f", "docker-compose.yml",
-            "-f", "docker-compose.local.yml",
-            "logs", "-f", "--tail=0", "relays",
-        ]
+        cmd = [*LOCAL_COMPOSE_COMMAND, "logs", "-f", "--tail=0", "relays"]
     else:
         ip = env("DROPLET_IP")
         remote = f"cd {REMOTE_DIR} && docker compose logs -f --tail=0 relays"
@@ -25,7 +21,8 @@ def _start_log_tail(is_local: bool) -> "subprocess.Popen[bytes]":
 
 
 def run(args: argparse.Namespace) -> None:
-    load_env()
+    cli_env = get_cli_env()
+    load_env_of_stack(cli_env)
 
     relay = getattr(args, "relay", "ibkr")
     poll_idx = getattr(args, "poll_idx", "1")
@@ -40,7 +37,6 @@ def run(args: argparse.Namespace) -> None:
         die(f"Invalid poll index: {poll_idx!r} — must be a positive integer")
 
     endpoint = f"/relays/{relay}/poll/{poll_idx}"
-    cli_env = get_cli_env()
     is_local = cli_env == "local"
 
     label = f"{relay}"
@@ -56,7 +52,7 @@ def run(args: argparse.Namespace) -> None:
             time.sleep(0.5)
 
         body = {"replay": replay} if replay is not None else None
-        data = call_relayport_api(endpoint, data=body)
+        data = call_relayport_api(endpoint, cli_env=cli_env, data=body)
 
         if verbose:
             time.sleep(1)

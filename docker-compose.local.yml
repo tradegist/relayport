@@ -1,19 +1,23 @@
 # Local development overrides — no TLS, direct port access.
+# The ports are published on 127.0.0.1 only: .env.local starts from a committed
+# template, so its tokens and password are public and must not be reachable
+# from the network.
 # Bind mounts shadow the baked-in COPY, so the containers run your working tree.
 # A source change needs a restart of its service: `make dev` does it for you
 # (the `develop.watch` rules below, run by `docker compose watch`); under
 # `make local-up` run `make sync ENV=local`.
-# .env.local (optional, gitignored) is layered over .env / .env.relays — later
-# files win — so local-only settings never reach the droplet.
+# .env.local (gitignored) is the only env file of this stack. `!override`
+# replaces the files of docker-compose.yml: without it Compose adds to them, and
+# the production values of .env and .env.relays reach the containers. A service
+# that gets an `env_file` there needs the same lines here.
 # Usage: see LOCAL_COMPOSE in the Makefile.
 
 services:
   relays:
-    env_file:
-      - path: .env.local
-        required: false
+    env_file: !override
+      - .env.local
     ports:
-      - "15001:8000"
+      - "127.0.0.1:15001:8000"
     volumes:
       - ./services/relay_core:/app/relay_core:ro
       - ./services/relays:/app/relays:ro
@@ -40,13 +44,10 @@ services:
           ignore: *not_runtime
 
   market_data:
-    env_file:
-      - path: .env.local
-        required: false
+    env_file: !override
+      - .env.local
     ports:
-      - "15002:8001"
-    environment:
-      MD_API_TOKEN: dev-token
+      - "127.0.0.1:15002:8001"
     volumes:
       - ./services/market_data:/app/market_data:ro
     develop:
@@ -69,7 +70,7 @@ services:
 
   debug:
     ports:
-      - "15003:9000"
+      - "127.0.0.1:15003:9000"
     volumes:
       - ./services/debug/debug_app.py:/app/debug_app.py:ro
     develop:
