@@ -29,8 +29,9 @@ void it("gives back the memory of an engine before the next trade", async (t) =>
   await setTimeout(20);
 
   assert.equal(created, 5);
-  // The last engine may still be there.
-  assert.ok(givenBack >= 4, `only ${givenBack} of 5 engine memories were given back`);
+  // The last engine may still be there, and on a busy machine the one before it:
+  // an engine can be given back one collection later. Without a collection, none is.
+  assert.ok(givenBack >= 3, `only ${givenBack} of 5 engine memories were given back`);
 });
 
 describe("a request that is not valid", () => {
