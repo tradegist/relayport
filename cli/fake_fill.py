@@ -3,7 +3,7 @@ import json
 import sys
 
 from cli import call_relayport_api
-from cli.core import load_env
+from cli.env_files import load_env_of_stack
 
 # Shown, per stack (--env), when the route itself is missing: the relay
 # registers it only while DEBUG_WEBHOOK_PATH is set.
@@ -44,10 +44,9 @@ def build_request_body(args: argparse.Namespace) -> dict[str, object]:
 
 
 def run(args: argparse.Namespace) -> None:
-    load_env()
-
     # The stack comes from --env alone (default local): DEFAULT_CLI_ENV=prod
     # must not turn a bare `make fake-fill` into a made-up trade on the droplet.
+    load_env_of_stack(args.env)
     print(f"Sending a fake {args.side} fill to relay {args.relay} [{args.env}]...")
 
     data = call_relayport_api(

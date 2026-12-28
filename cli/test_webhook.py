@@ -1,11 +1,14 @@
 """Send a simulated webhook payload with 3 sample trades."""
 
+import argparse
 import hashlib
 import hmac
 import urllib.error
 import urllib.request
 
-from cli.core import die, env, load_env
+from cli import get_cli_env
+from cli.core import die, env
+from cli.env_files import LOCAL_ENV_FILE, load_env_of_stack
 from relay_core.notifier.models import WebhookPayloadTrades
 from shared import BuySell, Trade
 
@@ -61,8 +64,10 @@ SAMPLE_TRADES = [
 ]
 
 
-def run(args):
-    load_env()
+def run(args: argparse.Namespace) -> None:
+    cli_env = get_cli_env()
+    load_env_of_stack(cli_env)
+    env_file = LOCAL_ENV_FILE if cli_env == "local" else ".env"
 
     suffix = "" if args.poller == "1" else "_2"
 
@@ -72,9 +77,9 @@ def run(args):
     header_value = env(f"WEBHOOK_HEADER_VALUE{suffix}", "")
 
     if not url:
-        die(f"TARGET_WEBHOOK_URL{suffix} is not set in .env")
+        die(f"TARGET_WEBHOOK_URL{suffix} is not set in {env_file}")
     if not secret:
-        die(f"WEBHOOK_SECRET{suffix} is not set in .env")
+        die(f"WEBHOOK_SECRET{suffix} is not set in {env_file}")
 
     payload = WebhookPayloadTrades(
         broker="ibkr", relayId="ibkr", data=SAMPLE_TRADES, errors=[],

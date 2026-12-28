@@ -352,7 +352,7 @@ With the web console on, this size needs swap. `make deploy` in standalone mode 
 
 ## Configuration
 
-Configuration is split across three environment files, plus an optional fourth for local development ([`.env.local`](#envlocal--local-only-overrides-never-pushed)). Templates are in `env_examples/` — `make setup` copies them to `.<name>` if missing.
+Configuration is split across three environment files, plus a fourth that replaces them on the local stack ([`.env.local`](#envlocal--local-stack-never-pushed)). Templates are in `env_examples/` — `make setup` copies them to `.<name>` if missing.
 
 ### `.env` — App config
 
@@ -404,27 +404,31 @@ Configuration is split across three environment files, plus an optional fourth f
 | `SSH_KEY`      | No       | `~/.ssh/relayport` | SSH key path — **shared mode only**. Standalone auto-generates.              |
 | `DROPLET_SIZE` | No       | `s-1vcpu-512mb`    | Override droplet size slug                                                   |
 
-### `.env.local` — Local-only overrides (never pushed)
+### `.env.local` — Local stack (never pushed)
 
-Optional. Read only by the local stack (`make dev`, `make local-up`, `make sync ENV=local`), where it is layered on top of `.env` and `.env.relays`: a variable set here wins. `make sync` and `make deploy` never push it, so it is where local settings that must not reach the droplet go — for example turning the web console on locally while `.env` leaves it off. Any `.env` or `.env.relays` variable can be overridden, except `API_TOKEN` (the CLI's local commands read it from `.env`).
+The only file the local stack reads (`make dev`, `make local-up`, `make sync ENV=local`), and the only one the CLI's local commands read (`make poll ENV=local`, …). Nothing in `.env`, `.env.relays` or `.env.droplet` reaches the local stack, so a production webhook, token or broker account is used there only if you copy it into this file. `make sync` and `make deploy` never push it. It can hold any variable of `.env` and `.env.relays`.
+
+`make dev`, `make local-up` and `make setup` create it when it is missing. When it lacks a variable the local stack cannot start without, the command stops, names it and prints the line to add.
 
 The template (`env_examples/env.local`) sets:
 
 | Variable              | Template value           | Why                                                                                              |
 | --------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
-| `WEB_CONSOLE_ENABLED` | `true`                   | Web console on locally                                                                           |
+| `API_TOKEN`           | `local-api-token`        | Required. Token of the local `/relays/*` endpoints                                               |
+| `MD_API_TOKEN`        | `local-md-api-token`     | Required. Token of the local `/v1/market-data/*` endpoints                                       |
+| `SITE_DOMAIN`         | `unused`                 | Required by `docker-compose.yml`, not used locally                                               |
+| `WEB_CONSOLE_ENABLED` | `true`                   | Web console on locally. It starts with no notifier                                               |
 | `CONSOLE_PASSWORD`    | `local-console-password` | Local login password, for the user name `admin` — change it on a network you do not trust (the local ports are reachable) |
 | `CONSOLE_PUBLIC_URL`  | `http://localhost:5173`  | Where `make dev` serves the console. Google sends people back there                              |
-| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | empty | No Google sign-in locally, even when `.env.relays` has a client. Set a client made for development to try it |
-| `RELAYS`              | empty                    | No relay is loaded: no broker account is polled, no listener connects. Remove the line to connect  |
-| `DEBUG_WEBHOOK_PATH`  | `local-dev`              | Routes every webhook to the local debug inbox, so a local run never re-sends fills to real targets |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | not set | No Google sign-in locally. Set a client made for development to try it |
+| `RELAYS`              | empty                    | No relay is loaded: no broker account is polled, no listener connects. To connect one, name it and copy its variables from `.env.relays` |
+| `DEBUG_WEBHOOK_PATH`  | `local-dev`              | Routes every webhook to the local debug inbox, so a local run never sends to real targets          |
 | `FAKE_FILL_RELAYS`    | `ibkr`                   | Loads the relay without its broker adapter, so `make fake-fill` has a relay to send through |
 | `DELIVERY_RETRY_DELAYS_S` | `30,60,120,300`      | Short retry delays: the first retry within a minute, the last about 9 minutes after the failure  |
-| `RESEND_API_KEY`      | empty                    | No alert emails from the local stack                                                             |
 
 Remove `FAKE_FILL_RELAYS` as well when you remove `DEBUG_WEBHOOK_PATH`, or when the relays you connect include the one it names: it needs the debug inbox, and a relay cannot be in both `RELAYS` and `FAKE_FILL_RELAYS`. Otherwise the `relays` container exits at startup.
 
-The local stack keeps its data (console notifiers and sessions, dedup, watermarks, audit log) in Docker volumes, which survive `make local-down` and Ctrl-C in `make dev`. One consequence: the console imports notifiers from the env vars only on its first boot, so relay-prefixed notifier vars are not imported if that first boot ran with `RELAYS` empty — add those notifiers in the console.
+The local stack keeps its data (console notifiers and sessions, dedup, watermarks, audit log) in Docker volumes, which survive `make local-down` and Ctrl-C in `make dev`. Add notifiers in the console: it imports those defined in env vars on its first boot only.
 
 ### `.env.relays` — Relay-prefixed vars
 
@@ -1132,7 +1136,7 @@ Then open `http://localhost:5173/console/` and sign in with the user name `admin
 
 `make dev` runs three things in one terminal:
 
-- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which runs your `.env` and `.env.relays` with [`.env.local`](#envlocal--local-only-overrides-never-pushed) layered on top. The first run creates `.env.local` from `env_examples/env.local`: console on (with its own encryption key in `.secrets.local/`), **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. One relay is loaded without its broker adapter so that [fake fills](#trying-notifiers-with-fake-fills) have somewhere to go. Remove a line from `.env.local` to switch that part back on: `RELAYS=` to connect your brokers, `DEBUG_WEBHOOK_PATH` to deliver to the real targets as the droplet does. Remove `FAKE_FILL_RELAYS` too when you remove `DEBUG_WEBHOOK_PATH` or connect the relay it names; otherwise the `relays` container exits at startup.
+- **The local stack** (`make local-up`: `relays`, `market_data`, `debug`), which reads [`.env.local`](#envlocal--local-stack-never-pushed) and none of your other env files. The first run creates it from `env_examples/env.local`: console on (with its own encryption key in `.secrets.local/`) and empty, **no relay connected** (no broker account is polled), every webhook routed to the local debug inbox (`http://localhost:15003/debug/webhook/local-dev`), alert emails off — starting it touches nothing real. One relay is loaded without its broker adapter so that [fake fills](#trying-notifiers-with-fake-fills) have somewhere to go. To connect a broker, name it in `RELAYS` and copy its variables from `.env.relays`; to deliver to the notifiers' real targets, remove `DEBUG_WEBHOOK_PATH`. Remove `FAKE_FILL_RELAYS` too when you remove `DEBUG_WEBHOOK_PATH` or connect the relay it names; otherwise the `relays` container exits at startup.
 - **`docker compose watch`**, which restarts a service a few seconds after one of its Python files changes (test files are ignored). Read the server's output with `make logs ENV=local`.
 - **The Vite dev server**, with hot reload, proxying `/console/api` to the local `relays` container.
 

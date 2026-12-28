@@ -224,10 +224,12 @@ class TestEncryptionKeyCommand(KeyFilesTestCase):
         self.assertIn("never overwritten", self.error_of(self._run))
         self.assertEqual(self.read_key(key_path("prod")), _FIRST_KEY)
 
-    def test_e2e_key_needs_no_env_file(self) -> None:
+    def test_local_and_e2e_keys_need_no_env_file(self) -> None:
         (config().project_dir / ".env").unlink()
-        self._run("e2e")
-        self.assertTrue(key_path("e2e").exists())
+        for stack in ("local", "e2e"):
+            with self.subTest(stack=stack):
+                self._run(stack)
+                self.assertTrue(key_path(stack).exists())
 
     def test_change_keeps_the_old_key_as_the_previous_one(self) -> None:
         self.write_key(key_path("prod"), _FIRST_KEY)
@@ -315,6 +317,9 @@ class TestFinishKeyChange(KeyFilesTestCase):
     def test_kept_when_the_local_relay_cannot_be_asked(self) -> None:
         self.write_key(previous_key_path("local"), _FIRST_KEY)
         self.write_key(key_path("local"), _SECOND_KEY)
+        (config().project_dir / ".env.local").write_text(
+            "API_TOKEN=a\nMD_API_TOKEN=b\nSITE_DOMAIN=unused\nCONSOLE_PASSWORD=c\n"
+        )
         with unittest.mock.patch(
             "cli.encryption_key.subprocess.run",
             side_effect=subprocess.CalledProcessError(1, ["docker"]),

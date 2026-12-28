@@ -14,8 +14,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from cli.core import CoreConfig, die, env, set_config
+from cli.core import CoreConfig, config, die, env, set_config
 from cli.encryption_key_files import KEY_DIRS, check_droplet_key, find_key_files_to_push
+from cli.env_files import read_env_file
 from integrations.google.console.settings import (
     GoogleSignInSettings,
     get_google_sign_in_settings,
@@ -240,11 +241,21 @@ def get_cli_env() -> str:
     """Return the stack a CLI command targets: ``local`` or ``prod``.
 
     Read from CLI_ENV (set per command by ``make <target> ENV=...``), then
-    DEFAULT_CLI_ENV, then ``prod``. Any other value exits: a typo must not
-    send a command to the droplet.
+    DEFAULT_CLI_ENV in .env.droplet, in .env or in the environment, then
+    ``prod``. Any other value exits: a typo must not send a command to the
+    droplet.
+
+    Reads the two files without loading them: the answer decides which env
+    files the command loads (``env_files.load_env_of_stack``).
     """
-    for name in ("CLI_ENV", "DEFAULT_CLI_ENV"):
-        value = os.environ.get(name, "").strip()
+    project_dir = config().project_dir
+    for name, variables in (
+        ("CLI_ENV", os.environ),
+        ("DEFAULT_CLI_ENV", read_env_file(project_dir / ".env.droplet")),
+        ("DEFAULT_CLI_ENV", read_env_file(project_dir / ".env")),
+        ("DEFAULT_CLI_ENV", os.environ),
+    ):
+        value = variables.get(name, "").strip()
         if value:
             return validate_cli_env(value, source=name)
     return "prod"
@@ -252,21 +263,19 @@ def get_cli_env() -> str:
 
 def call_relayport_api(
     path: str,
+    *,
+    cli_env: str,
     method: str = "POST",
     data: dict[str, object] | None = None,
     not_found_hint: str | None = None,
-    cli_env: str | None = None,
 ) -> Any:
     """Call the RelayPort HTTP API and return the parsed JSON body, error bodies included.
 
-    *not_found_hint* replaces the generic message when the route itself does
-    not exist (a 404 without a JSON body). *cli_env* (``local`` or ``prod``)
-    picks the stack to call; left out, it comes from ``get_cli_env()``.
+    *cli_env* (``local`` or ``prod``) is the stack to call: the one whose env
+    files the caller loaded. *not_found_hint* replaces the generic message when
+    the route itself does not exist (a 404 without a JSON body).
     """
-    if cli_env is None:
-        cli_env = get_cli_env()
-    else:
-        validate_cli_env(cli_env, source="cli_env")
+    validate_cli_env(cli_env, source="cli_env")
     if cli_env == "local":
         url = f"{_LOCAL_API_BASE_URL}{path}"
     else:

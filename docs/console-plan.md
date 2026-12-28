@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first two of its eight pull requests are merged**: room for a second type of notifier, with nothing visible changed (#85), and the container that runs the user's code, which nothing uses yet (#86). **The third is implemented, not merged**: Google accounts, on the API only. The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first three of its eight pull requests are merged**: room for a second type of notifier, with nothing visible changed (#85), the container that runs the user's code, which nothing uses yet (#86), and Google accounts, on the API only (#92). The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -740,7 +740,7 @@ Implemented in phase 1, in `services/console_ui/`. Rules for working on it are i
 
 - Vite, React, TypeScript strict, Mantine, TanStack Query for server state, React Router for the drawer routes, Vitest and Testing Library for tests.
 - API types come from the generated `ConsoleApi` namespace through a `tsconfig` path (`@relayport/types`). They are type-only imports, so nothing from `types/` is bundled.
-- Local development: `make dev` runs the local stack with the console turned on by `.env.local`, restarts the backend when its source changes, and runs the Vite dev server with hot reload. `make console-dev` runs the Vite dev server alone, proxying `/console/api` to a backend (`API=`, default the local `relays` container).
+- Local development: `make dev` runs the local stack with the console turned on by `.env.local`, the only env file that stack reads (so its console never imports the droplet's notifiers), restarts the backend when its source changes, and runs the Vite dev server with hot reload. `make console-dev` runs the Vite dev server alone, proxying `/console/api` to a backend (`API=`, default the local `relays` container).
 - Tests run the whole app against an in-memory fake of the console API (`src/test/fakeApi.ts`) that enforces the rules the UI depends on: session, CSRF header, write-only secrets, patch semantics.
 
 ## Build and deploy
@@ -1084,7 +1084,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - `FAKE_FILL_RELAYS` loads a relay without its broker adapter, so the local stack has a relay to send through while `RELAYS` stays empty. The `.env.local` template sets it.
 - The debug inbox rejects a request that carries an `X-Debug-Respond-Status` header, which a webhook notifier can send as its custom header. That is how one notifier is made to fail while the others succeed.
 
-**Part 2, the Google Sheet notifier: pull requests 1 (#85) and 2 (#86) merged, 3 implemented and not merged, 4 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
+**Part 2, the Google Sheet notifier: pull requests 1 (#85), 2 (#86) and 3 (#92) merged, 4 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
 
 | Pull request | What it contains | Left for later |
 | --- | --- | --- |
@@ -1196,7 +1196,7 @@ What was not checked:
 - **Code that escapes the engine.** The tests act as such code from inside the container; no escape was found or tried against the engine's memory bug.
 - **Deploying it with the CLI**: the image was built and started on the droplet by hand, and the CLI's profile was only checked by unit tests.
 
-**Pull request 3, Google accounts: implemented** (2026-12-28), not merged and not deployed. API only: no screen, no return page, no notifier, and nothing in the product writes to a sheet.
+**Pull request 3, Google accounts: merged** (#92, 2026-12-28), not deployed. API only: no screen, no return page, no notifier, and nothing in the product writes to a sheet.
 
 What was built:
 

@@ -8,6 +8,7 @@ from cli.core import CORE_MODULES, register_parsers
 
 # Project-specific command → module mapping
 _PROJECT_MODULES: dict[str, str] = {
+    "check-local-env": "cli.check_local_env",
     "encryption-key": "cli.encryption_key",
     "fake-fill": "cli.fake_fill",
     "poll": "cli.poll",
@@ -36,6 +37,9 @@ def main() -> None:
                    help="Stream container logs alongside the poll")
     p.add_argument("--replay", type=int, metavar="N",
                    help="Resend N trades even if already processed (for testing)")
+
+    sub.add_parser("check-local-env",
+                   help="Check that .env.local sets what the local stack needs")
 
     p = sub.add_parser(
         "fake-fill",

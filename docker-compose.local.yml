@@ -3,15 +3,16 @@
 # A source change needs a restart of its service: `make dev` does it for you
 # (the `develop.watch` rules below, run by `docker compose watch`); under
 # `make local-up` run `make sync ENV=local`.
-# .env.local (optional, gitignored) is layered over .env / .env.relays — later
-# files win — so local-only settings never reach the droplet.
+# .env.local (gitignored) is the only env file of this stack. `!override`
+# replaces the files of docker-compose.yml: without it Compose adds to them, and
+# the production values of .env and .env.relays reach the containers. A service
+# that gets an `env_file` there needs the same lines here.
 # Usage: see LOCAL_COMPOSE in the Makefile.
 
 services:
   relays:
-    env_file:
-      - path: .env.local
-        required: false
+    env_file: !override
+      - .env.local
     ports:
       - "15001:8000"
     volumes:
@@ -40,13 +41,10 @@ services:
           ignore: *not_runtime
 
   market_data:
-    env_file:
-      - path: .env.local
-        required: false
+    env_file: !override
+      - .env.local
     ports:
       - "15002:8001"
-    environment:
-      MD_API_TOKEN: dev-token
     volumes:
       - ./services/market_data:/app/market_data:ro
     develop:

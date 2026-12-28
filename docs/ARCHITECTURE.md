@@ -33,7 +33,7 @@ To add a new broker adapter, see the [`add-relay-adapter`](../.claude/skills/add
 env_examples/              # Env var templates (make setup copies to .<name>)
   env                      # → .env (app config)
   env.droplet              # → .env.droplet (CLI-only deployment config)
-  env.local                # → .env.local (local-only overrides, never pushed)
+  env.local                # → .env.local (all the local stack reads, never pushed)
   env.relays               # → .env.relays (relay-prefixed vars)
   env.test                 # → .env.test (E2E test config)
 docker-compose.yml             # All services (caddy, relays, debug, market_data, console, user_code_sandbox)
@@ -46,6 +46,7 @@ cli/                       # Python CLI (operator scripts, stdlib only)
   __main__.py              # Entry point (lazy dispatch via importlib)
   core/
     deploy.py destroy.py pause.py resume.py sync.py
+  env_files.py             # Which env files each stack reads (local: .env.local only)
   poll.py                  # Trigger immediate poll (relay + index)
   test_webhook.py          # Send test webhook payload
   watermark.py             # Reset poll timestamp watermark
@@ -226,7 +227,7 @@ Rules: [services/user_code_sandbox/CLAUDE.md](../services/user_code_sandbox/CLAU
 .env         ─┐
 .env.relays  ─┤── env_file: in docker-compose.yml ──▶ relays container
               │
-.env.local   ─── env_file: in docker-compose.local.yml + --env-file (Makefile's LOCAL_COMPOSE) ──▶ local stack only (never pushed)
+.env.local   ─── env_file: !override in docker-compose.local.yml + --env-file ──▶ local stack, which reads no other file (never pushed)
 .env.droplet ─── CLI only (never pushed to container)
 .env.test    ─── env_file: !override in docker-compose.test.yml ──▶ test containers
 ```
@@ -256,7 +257,7 @@ See [cli/CLAUDE.md](../cli/CLAUDE.md) for the full deploy/sync rules and rsync i
 - `relayport.pth` adds `services/debug/`, `services/`, `services/relay_core/` to `sys.path`.
 - `docker-compose.local.yml` adds `:ro` bind mounts so local source shadows the image's COPY'd files — code changes are visible on container restart, no rebuild.
 - `make dev` is the dev session: the local stack, `docker compose watch` restarting a service when its source changes (`develop.watch` in `docker-compose.local.yml`), and the web console's Vite dev server.
-- `.env.local` (optional, gitignored, never pushed) is layered over `.env` / `.env.relays` in the local stack only — the place for local-only settings such as turning the web console on.
+- `.env.local` (gitignored, never pushed) is the only env file the local stack and the CLI's local commands read, so no production value reaches them.
 - `DEFAULT_CLI_ENV` in `.env.droplet` selects local vs prod for `make sync` and `make logs`.
 
 ## Auto-loaded vs on-demand instructions (this repo's setup)
