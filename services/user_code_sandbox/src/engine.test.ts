@@ -176,6 +176,31 @@ describe("dates", () => {
   }
 });
 
+describe("Intl", () => {
+  it("is not defined, so a check for it answers", async () => {
+    assert.deepEqual(
+      await cellsOf("return [typeof Intl, typeof Intl !== 'undefined' ? 'Intl' : 'no Intl']"),
+      ["undefined", "no Intl"],
+    );
+    assert.deepEqual(await cellsOf("return [globalThis.Intl?.NumberFormat ?? 'no Intl']"), [
+      "no Intl",
+    ]);
+  });
+  it("fails the trade with what to do, and the line, when it is used", async () => {
+    const error = await errorOf(
+      "const price = 1;\nreturn [new Intl.NumberFormat('en').format(price)]",
+    );
+    assert.match(error.message, /^ReferenceError: Intl is not available here\. Time zones are not/);
+    assert.equal(error.line, 2);
+  });
+  it("is the only missing name that gets that text", async () => {
+    assert.equal(
+      (await errorOf("return [Intl2]")).message,
+      "ReferenceError: 'Intl2' is not defined",
+    );
+  });
+});
+
 describe("hostile code", () => {
   const tooSlow = /longer than 300 ms/;
   const outOfMemory = /out of memory/;

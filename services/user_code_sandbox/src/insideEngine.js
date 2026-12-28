@@ -22,6 +22,8 @@
   const NO_TIME_ZONES =
     "Time zones are not available here: dates are in UTC. " +
     "Use toISOString(), or the getUTC… methods, and add the hours yourself";
+  /* What the engine's ReferenceError says when the code names Intl, which the engine does not have. */
+  const INTL_IS_NOT_DEFINED = "'Intl' is not defined";
 
   /* The engine has no time zone data. Without this, it ignores the option and returns a wrong time. */
   for (const name of ["toLocaleString", "toLocaleDateString", "toLocaleTimeString"]) {
@@ -36,12 +38,6 @@
       configurable: true,
     });
   }
-  defineProperty(globalThis, "Intl", {
-    get() {
-      throw new Error("Intl is not available here. " + NO_TIME_ZONES);
-    },
-    configurable: true,
-  });
 
   /* Global properties, not parameters: the user's code can declare a variable of the same name. */
   const trade = JSON.parse(tradeJson);
@@ -76,8 +72,13 @@
     if (typeof message !== "string" || message === "") {
       return toErrorText("The code threw an object without a message", "");
     }
+    /* Intl is not defined, so `typeof Intl` answers. Code that uses it is told what to do instead. */
+    const reason =
+      name === "ReferenceError" && message === INTL_IS_NOT_DEFINED
+        ? "Intl is not available here. " + NO_TIME_ZONES
+        : message;
     return toErrorText(
-      typeof name === "string" && name !== "" ? name + ": " + message : message,
+      typeof name === "string" && name !== "" ? name + ": " + reason : reason,
       typeof stack === "string" ? stack : "",
     );
   }

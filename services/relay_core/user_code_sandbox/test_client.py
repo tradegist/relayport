@@ -64,7 +64,7 @@ StartSandbox = Callable[[Handler], FakeSandbox]
 @pytest.fixture
 def start_sandbox() -> Iterator[StartSandbox]:
     sandboxes: list[FakeSandbox] = []
-    with tempfile.TemporaryDirectory(prefix="cr-") as directory:
+    with tempfile.TemporaryDirectory(prefix="sandbox-") as directory:
         def start(handler: Handler) -> FakeSandbox:
             sandbox = FakeSandbox(str(Path(directory) / f"{len(sandboxes)}.sock"), handler)
             sandboxes.append(sandbox)

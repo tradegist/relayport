@@ -114,8 +114,8 @@ def parse_reply(
 ) -> list[SheetRow | SheetRowError]:
     """Return the result of each trade, in order.
 
-    A delivery stops at its first failed trade: its last result is then a
-    ``SheetRowError`` and the trades after it have none.
+    A delivery stops at its first failed trade: only its last result can be a
+    ``SheetRowError``, and the trades after it have none. A preview goes on.
 
     Raises:
         UserCodeError: When the user's code failed as a whole.
@@ -154,6 +154,8 @@ def parse_reply(
     )
     if not has_every_result and not stopped_at_error:
         raise InvalidReplyError(f"The reply has {len(results)} result(s) for {trade_count} trade(s)")
+    if kind == "delivery" and any(isinstance(result, SheetRowError) for result in results[:-1]):
+        raise InvalidReplyError("The reply of a delivery has a result after a failed trade")
     return results
 
 

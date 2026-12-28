@@ -15,7 +15,7 @@ async function start(test: TestContext, run: Run, requestTimeLimitMs?: number): 
   for (const method of ["log", "warn", "error"] as const) {
     test.mock.method(console, method, () => undefined);
   }
-  const directory = mkdtempSync(join(tmpdir(), "cr-"));
+  const directory = mkdtempSync(join(tmpdir(), "sandbox-"));
   const path = join(directory, "s");
   const server = createSupervisor(run, requestTimeLimitMs);
   server.listen(path);

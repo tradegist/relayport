@@ -1168,19 +1168,20 @@ What was found on the way:
 
 What was checked:
 
-- `make lint`, `make typecheck` and `make test` pass (1948 Python tests, 115 UI tests, 94 tests of the container's code).
-- The E2E suite passes with the attack tests in it (70 passed; the 2 listener tests are skipped as usual).
-- The attack tests also pass on the droplet (52 passed), and the check at the start of the container passes on its kernel.
+- `make lint`, `make typecheck` and `make test` pass (1958 Python tests, 115 UI tests, 105 tests of the container's code).
+- The E2E suite passed with the attack tests in it (70 passed; the 2 listener tests are skipped as usual).
+- The attack tests also passed on the droplet (52 passed), and the check at the start of the container passed on its kernel.
+- **The CI job** (`user-code-sandbox-attack`) ran on the pull request and passed, as did the job of the other tests.
 - **The attacks**: an endless loop, a runaway regular expression, endless recursion, excessive memory use in three ways, hostile results (getters, proxies, huge and nested values), a way out to the network, the files, the environment and the processes, something left behind for the next run, one run that tries to read, change, stop or outlive another or to use the socket, and a container that answers too slowly, too much, with garbage or not at all.
-- **98 protections were removed one at a time, and a test failed for each**: 36 against the real container, 62 in the tests of its code and of the relay's client. The collection between trades was first missed by the tests and got one of its own.
+- **107 protections were removed one at a time, and a test failed for each**: 36 against the real container, 71 in the tests of its code and of the relay's client. The collection between trades was first missed by the tests and got one of its own.
 - Type safety was checked by breaking it, in the container's code, the relay's client and the attack tests.
 
 What was not checked:
 
 - **Memory with a real broker connected.** The droplet had no broker adapter loaded, and one user.
 - **A full queue can take longer than the relay waits**, which is 25 s for a delivery and 15 s for a preview. Measured on the droplet with one run going on, 8 deliveries and 4 previews waiting, each with 25 trades (325 in all). With ordinary trades (9 KB for 25), the last delivery was answered after 18 s and the last preview after 26 s. With trades of about 37 KB each (1 MB for 25), it was 31 s and 44 s. The queue of pull request 5 must send a delivery that got no answer again later.
-- **The CI job itself**: it has not run yet. Its command, `make user-code-sandbox-attack`, was run by hand.
-- **A run that was cut off for no known reason.** Once, a test's run of 1.3 s ended after 14.9 s as over its time, about a minute after Docker's virtual machine had started on the Mac. 34 repeats passed. Probably a pause of the whole machine; not proven.
+- **The E2E suite and the droplet after the changes that followed the code review.** The E2E suite, the attack tests on the droplet and the CI job ran before them. The changes are: code that closes the function it is put in, how the relay counts code that holds half of a surrogate pair, what the relay keeps of a refusal, a run that could not be started, `Intl`, and a delivery's reply with a result after a failed trade. They were checked with `make lint`, `make typecheck` and `make test`, by removing their protections, and with the attack tests on the Mac (52 passed). CI runs the attack tests again for every push to the pull request.
+- **A run that was cut off for no known reason.** Once, a test's run of 1.3 s ended after 14.9 s as over its time, about a minute after Docker's virtual machine had started on the Mac. 34 repeats passed. Probably a pause of the whole machine; not proven. Something like it happened once more, in the first run of the attack tests after the changes that followed the code review, right after the images were built: deliveries of 908 KB, which take 1.3 s, ran out of their 10 s, and the tests behind them found the queue full. The same test alone and a second run of all the tests passed.
 - **Code that escapes the engine.** The tests act as such code from inside the container; no escape was found or tried against the engine's memory bug.
 - **Deploying it with the CLI**: the image was built and started on the droplet by hand, and the CLI's profile was only checked by unit tests.
 

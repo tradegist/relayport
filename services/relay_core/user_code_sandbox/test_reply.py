@@ -42,6 +42,14 @@ class TestAcceptedReplies:
         results = _parse({"results": [_ROW, _ERROR]}, kind="delivery", trade_count=5)
         assert results == [SheetRow(["AAPL"]), SheetRowError("no", 1)]
 
+    def test_delivery_can_fail_at_its_last_trade(self) -> None:
+        results = _parse({"results": [_ROW, _ERROR]}, kind="delivery", trade_count=2)
+        assert results == [SheetRow(["AAPL"]), SheetRowError("no", 1)]
+
+    def test_preview_goes_on_after_a_failed_trade(self) -> None:
+        results = _parse({"results": [_ERROR, _ROW, _ERROR]}, kind="preview", trade_count=3)
+        assert results == [SheetRowError("no", 1), SheetRow(["AAPL"]), SheetRowError("no", 1)]
+
 
 class TestRunErrors:
     @pytest.mark.parametrize("code", ["syntax_error", "timed_out", "crashed"])
@@ -117,6 +125,18 @@ class TestRefusedReplies:
     ) -> None:
         with pytest.raises(InvalidReplyError, match="result"):
             _parse({"results": results}, kind=kind, trade_count=trade_count)
+
+    @pytest.mark.parametrize(("results", "trade_count"), [
+        ([_ERROR, _ROW], 2),
+        ([_ERROR, _ERROR], 2),
+        ([_ROW, _ERROR, _ROW], 3),
+        ([_ERROR, _ERROR], 3),
+    ])
+    def test_delivery_with_a_result_after_a_failed_trade(
+        self, results: list[object], trade_count: int,
+    ) -> None:
+        with pytest.raises(InvalidReplyError, match="after a failed trade"):
+            _parse({"results": results}, kind="delivery", trade_count=trade_count)
 
     def test_refusal_does_not_repeat_the_reply(self) -> None:
         with pytest.raises(InvalidReplyError) as raised:
