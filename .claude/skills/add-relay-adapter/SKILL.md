@@ -78,6 +78,7 @@ Every `Fill.timestamp` must be `YYYY-MM-DDTHH:MM:SS` (UTC, no `Z`, no fractional
 ## 7. Option contracts
 
 If the broker supports options, populate `Fill.option` (`OptionContract`) when `assetClass == "option"`:
+
 - `rootSymbol: str` — underlying ticker
 - `strike: float`
 - `expiryDate: str` — ISO `YYYY-MM-DD`. Use `flex_date_to_iso()` (or broker equivalent)

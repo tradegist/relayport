@@ -6,24 +6,25 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 
 ## Where to find more guidance
 
-| When you are working in… | Read… |
-|---|---|
-| `cli/` | [cli/CLAUDE.md](cli/CLAUDE.md) — deploy modes, env files, rsync invariant, Makefile rules |
-| `services/` (anywhere) | [services/CLAUDE.md](services/CLAUDE.md) — test conventions, three-model layout |
-| `services/relay_core/` | [services/relay_core/CLAUDE.md](services/relay_core/CLAUDE.md) — registry, engines, notifier, dedup, auth |
-| `services/relays/` | [services/relays/CLAUDE.md](services/relays/CLAUDE.md) — fee + timestamp normalisation |
-| `services/relays/ibkr/` | [services/relays/ibkr/CLAUDE.md](services/relays/ibkr/CLAUDE.md) |
-| `services/relays/kraken/` | [services/relays/kraken/CLAUDE.md](services/relays/kraken/CLAUDE.md) |
-| `services/integrations/` | [services/integrations/CLAUDE.md](services/integrations/CLAUDE.md) — external services that are not brokers (Google accounts) |
-| `services/market_data/` | [services/market_data/CLAUDE.md](services/market_data/CLAUDE.md) — Yahoo client, error hierarchy |
-| `services/debug/` | [services/debug/CLAUDE.md](services/debug/CLAUDE.md) |
-| `services/console_ui/` | [services/console_ui/CLAUDE.md](services/console_ui/CLAUDE.md) — web console UI (React): generated API types, write-only secrets, tests, image |
+| When you are working in…      | Read…                                                                                                                                              |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cli/`                        | [cli/CLAUDE.md](cli/CLAUDE.md) — deploy modes, env files, rsync invariant, Makefile rules                                                          |
+| `services/` (anywhere)        | [services/CLAUDE.md](services/CLAUDE.md) — test conventions, three-model layout                                                                    |
+| `services/relay_core/`        | [services/relay_core/CLAUDE.md](services/relay_core/CLAUDE.md) — registry, engines, notifier, dedup, auth                                          |
+| `services/relays/`            | [services/relays/CLAUDE.md](services/relays/CLAUDE.md) — fee + timestamp normalisation                                                             |
+| `services/relays/ibkr/`       | [services/relays/ibkr/CLAUDE.md](services/relays/ibkr/CLAUDE.md)                                                                                   |
+| `services/relays/kraken/`     | [services/relays/kraken/CLAUDE.md](services/relays/kraken/CLAUDE.md)                                                                               |
+| `services/integrations/`      | [services/integrations/CLAUDE.md](services/integrations/CLAUDE.md) — external services that are not brokers (Google accounts)                      |
+| `services/market_data/`       | [services/market_data/CLAUDE.md](services/market_data/CLAUDE.md) — Yahoo client, error hierarchy                                                   |
+| `services/debug/`             | [services/debug/CLAUDE.md](services/debug/CLAUDE.md)                                                                                               |
+| `services/console_ui/`        | [services/console_ui/CLAUDE.md](services/console_ui/CLAUDE.md) — web console UI (React): generated API types, write-only secrets, tests, image     |
 | `services/user_code_sandbox/` | [services/user_code_sandbox/CLAUDE.md](services/user_code_sandbox/CLAUDE.md) — runs users' code (hostile): engine, limits, container, attack tests |
-| `services/shared/` | [services/shared/CLAUDE.md](services/shared/CLAUDE.md) |
-| `infra/` | [infra/CLAUDE.md](infra/CLAUDE.md) — Caddy snippets, `route_prefixes` |
-| `types/` | [types/CLAUDE.md](types/CLAUDE.md) — TS + Python types regeneration |
+| `services/shared/`            | [services/shared/CLAUDE.md](services/shared/CLAUDE.md)                                                                                             |
+| `infra/`                      | [infra/CLAUDE.md](infra/CLAUDE.md) — Caddy snippets, `route_prefixes`                                                                              |
+| `types/`                      | [types/CLAUDE.md](types/CLAUDE.md) — TS + Python types regeneration                                                                                |
 
 **Playbooks** (rare procedures) live as skills in [.claude/skills/](.claude/skills/):
+
 - `add-relay-adapter` — full 11-step procedure for adding a new broker
 - `refresh-flex-fixtures` — sanitize and commit Flex XML fixtures
 - `add-caddy-route` — add a new routed service (snippet + `route_prefixes` + token + alias)
@@ -36,7 +37,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 - **No unused imports.** After any edit, verify every `import` is used. Remove what isn't.
 - **No `__all__`.** All imports are explicit (`from module import X`); star-imports are never used.
 - **No `assert` for runtime guards.** `assert` is stripped under `python -O`. Use `if … raise RuntimeError(...)` (or `die()`) for invariants that must hold at runtime.
-- **Run `make lint` after every code change.** Ruff enforces unused imports (F401), import ordering (I001), unused variables, bugbear pitfalls, and modern idioms. `make lint FIX=1` auto-fixes safe issues. It also formats the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier — it rewrites files there — and CI fails if lint or tests leave any `git diff`.
+- **Run `make lint` after every code change.** Ruff enforces unused imports (F401), import ordering (I001), unused variables, bugbear pitfalls, and modern idioms. `make lint FIX=1` auto-fixes safe issues. It also formats, with Prettier, the web console (`services/console_ui/`), the user code sandbox (`services/user_code_sandbox/`) and **every Markdown file** of the repo (`make markdown-format`) — it rewrites those files — and CI fails if lint or tests leave any `git diff`. So run it after editing a `.md` file too: a table you aligned by hand, or did not align, is rewritten.
 - **Centralise env var reads into typed getter functions.** Each env var is read in exactly one place — a getter in the module that owns it (e.g. `_get_flex_token()` in `relays/ibkr/__init__.py`). Getters apply `.strip()` and type conversion. Never call `os.environ.get()` inline outside a getter.
 - **Getters must validate and fail fast.** Every getter must validate and `raise SystemExit("<descriptive message>")` on bad input — never propagate silently. Wrap `int()` / `float()` in `try/except ValueError`. Check emptiness on required strings. Callers should never have to validate a getter's return value.
 - **Prefer pure functions over side-effect functions.** Never write `apply_*()` / `set_*()` that silently mutates `os.environ`, globals, or module-level caches. Compute and return; let the caller decide. If a side-effect is truly unavoidable, add an inline comment at every call site: `# Mutates X to enable Y`.
@@ -109,7 +110,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 - **Correct pattern:** run `notify()` and `mark_processed_batch()` sequentially in the same execution context (same thread or same `asyncio.to_thread` call). If `notify()` raises, the fill stays unprocessed and is retried.
 - **Never separate mark from notify with an `await` boundary.** In async code, an `await` between mark and notify allows the process to crash between them. Keep atomic inside one synchronous block.
 - **Replay mode is the exception.** `poll --replay N` intentionally skips dedup — resends the last N fills without marking. By design for debugging/recovery.
-- **With the deliveries db (web console on), "notify succeeds" means delivered or durably queued.** When one notifier fails with a retryable error while another succeeds, `notify()` commits a `retrying` row holding the payload to the deliveries db *before* it returns, and only then are the fills marked. A retry that cannot be committed raises `RetryNotQueuedError` and nothing is marked. Never mark on a partial failure without that committed row, except where no retry is due: a non-retryable failure (such as a 4xx), or any failure with `DELIVERY_RETRY_DELAYS_S=none`, gets a best-effort `failed` row and the fills are marked. Never queue a retry of a webhook when every notifier failed (the fills stay unmarked and the engine re-sends them; queuing as well would send twice). **The trade queue is the exception**: for a notifier that is a `QueuedNotifier`, `notify()` commits the trades to the deliveries db in the state `waiting`, and that alone counts as handled, also when it is the only notifier, because the queue's worker writes them and the engine never does. Mark-after-notify still holds: nothing is marked before that commit, and a commit that fails raises `TradesNotQueuedError` and marks nothing. Details in [services/relay_core/CLAUDE.md](services/relay_core/CLAUDE.md).
+- **With the deliveries db (web console on), "notify succeeds" means delivered or durably queued.** When one notifier fails with a retryable error while another succeeds, `notify()` commits a `retrying` row holding the payload to the deliveries db _before_ it returns, and only then are the fills marked. A retry that cannot be committed raises `RetryNotQueuedError` and nothing is marked. Never mark on a partial failure without that committed row, except where no retry is due: a non-retryable failure (such as a 4xx), or any failure with `DELIVERY_RETRY_DELAYS_S=none`, gets a best-effort `failed` row and the fills are marked. Never queue a retry of a webhook when every notifier failed (the fills stay unmarked and the engine re-sends them; queuing as well would send twice). **The trade queue is the exception**: for a notifier that is a `QueuedNotifier`, `notify()` commits the trades to the deliveries db in the state `waiting`, and that alone counts as handled, also when it is the only notifier, because the queue's worker writes them and the engine never does. Mark-after-notify still holds: nothing is marked before that commit, and a commit that fails raises `TradesNotQueuedError` and marks nothing. Details in [services/relay_core/CLAUDE.md](services/relay_core/CLAUDE.md).
 - **SQLite commits must be explicit.** After any `INSERT`/`UPDATE`, call `conn.commit()` immediately. A crash without explicit commit loses the write silently.
 
 ## Concurrency Safety (MANDATORY)
@@ -165,7 +166,7 @@ Applies to every language in the repo — Python, TypeScript, Makefile, config. 
 - **A name must not promise something the code does not return.** `getRelayNotifiers()` reads as "the notifiers of a relay"; a function that returns the relays lacking one is `findRelaysWithoutNotifier()`.
 - **Functions start with a verb that says what they do** (`find…`, `describe…`, `build…`, `validate…`, `to…Payload`); booleans read as a statement (`isEnabled`, `hasSecret`); types and classes are nouns for what they hold.
 - **Use one word family for one concept, everywhere**: file, type, function, variable, prop, test titles, comments and docs. `relaysWithoutNotifier.ts` holds `RelaysWithoutNotifier`, `findRelaysWithoutNotifier()` and `relaysLeftWithoutNotifier()`. Renaming a concept means renaming all of them in the same change.
-- **Prefer a longer clear name to a short vague one.** Leave a qualifier out only when it would make the name unwieldy, and then state it in the doc comment (`RelaysWithoutNotifier` means without an *enabled* notifier).
+- **Prefer a longer clear name to a short vague one.** Leave a qualifier out only when it would make the name unwieldy, and then state it in the doc comment (`RelaysWithoutNotifier` means without an _enabled_ notifier).
 - **No abbreviations beyond the domain's own** (`fx`, `id`, `url`, `ws` are fine; `cfg2`, `tmpRes`, `mgr` are not). Single letters only as loop indices or in one-line lambdas.
 
 ## Sibling Project: ibkr_bridge

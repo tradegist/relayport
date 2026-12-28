@@ -54,9 +54,10 @@ During shared deploy, snippet files are **templated** — all `{$VAR}` placehold
 
 ## Critical invariant: keep `route_prefixes` in sync
 
-**When adding a new Caddy snippet (`infra/caddy/sites/*.caddy`), always update `route_prefixes` in [cli/__init__.py](../cli/__init__.py) in the same commit.** The CLI's `_validate_site_snippet_routes` checks every `handle` directive against `route_prefixes` during shared deploy — if a new snippet's prefix isn't listed, shared deployments abort.
+**When adding a new Caddy snippet (`infra/caddy/sites/*.caddy`), always update `route_prefixes` in [cli/**init**.py](../cli/__init__.py) in the same commit.** The CLI's `_validate_site_snippet_routes` checks every `handle` directive against `route_prefixes` during shared deploy — if a new snippet's prefix isn't listed, shared deployments abort.
 
 The full checklist for a new routed service:
+
 1. Add the `.caddy` snippet under `infra/caddy/sites/`.
 2. Add the prefix to `route_prefixes` in `cli/__init__.py`.
 3. Add the token to `required_env` in `cli/__init__.py` if the service has its own auth token.

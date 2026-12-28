@@ -7,7 +7,7 @@ description: Handle a round of code-review (CR) comments on a PR — fetch, cate
 
 The default failure mode is **reactive fixing**: read each comment, patch each item, push, repeat. Every round adds new code; new code has new edge cases; the next review finds them; the loop never ends.
 
-This skill enforces an adversarial audit *between* the fixing and the push, so the next round (if any) is about genuinely new findings, not about edge cases you should have caught yourself.
+This skill enforces an adversarial audit _between_ the fixing and the push, so the next round (if any) is about genuinely new findings, not about edge cases you should have caught yourself.
 
 ## The flow
 
@@ -79,7 +79,7 @@ Standard editing. Keep changes minimal and scoped to the comment. **Do not bundl
 
 ## Step 4 — Adversarial self-audit (THE step that breaks the loop)
 
-After the fixes, before staging anything, re-read the **full changed file(s)** end-to-end as if you were the reviewer. Do not just diff. The previous round's reviewer already read the diff; the next round's reviewer will too. Your job here is to read the *integrated result* and find what the next pass would flag.
+After the fixes, before staging anything, re-read the **full changed file(s)** end-to-end as if you were the reviewer. Do not just diff. The previous round's reviewer already read the diff; the next round's reviewer will too. Your job here is to read the _integrated result_ and find what the next pass would flag.
 
 Run through this checklist for every changed file:
 
@@ -90,7 +90,7 @@ You almost certainly added at least one new `try/except`, `if`, `elif`, or optio
 - Can the new branch crash? Does it propagate exceptions to a caller that documents "never aborts"?
 - Does the new branch have an output side-effect (print, log, file write) that fires in cases it shouldn't?
 - Are there parameter combinations that hit two new branches simultaneously and produce duplicated output (e.g. emitting `ConnectTimeout` twice)?
-- Does the new branch's *default* path do something safe when the new param is absent?
+- Does the new branch's _default_ path do something safe when the new param is absent?
 
 ### 4b. Contract drift
 
@@ -104,7 +104,7 @@ The docstring and the code must agree.
 ### 4c. Messages and labels
 
 - Does every operator-facing string accurately describe what just happened? Not "SSH failed" when the cause might be a remote command.
-- Does any `print()` fire *before* a skip gate that could make it untrue (e.g. "Running sanity check..." printing then immediately skipping)?
+- Does any `print()` fire _before_ a skip gate that could make it untrue (e.g. "Running sanity check..." printing then immediately skipping)?
 - Does the wording promise behavior the code doesn't enforce (e.g. "always", "exactly", "never" when there's a code path that violates it)?
 
 ### 4d. Edge cases the diff doesn't show

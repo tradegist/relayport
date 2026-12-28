@@ -48,6 +48,7 @@ make types
 ```
 
 This regenerates:
+
 - `types/typescript/<ns>/types.d.ts` (via `schema_gen.py`)
 - `types/typescript/<ns>/index.d.ts` (via `gen_ts_barrels.py`)
 - `types/python/relayport_types/<file>.py` (via `gen_python_types.py`)
@@ -55,12 +56,12 @@ This regenerates:
 
 ## Choosing the right key
 
-| Key | Maps to TypeScript namespace | Use for |
-| --- | --- | --- |
-| `"shared"` | `BrokerRelay` | CommonFill primitives (`Fill`, `Trade`, enums, `OptionContract`). Source: `services/shared/models.py` |
-| `"relay_core.relay_models"` | `RelayApi` | Notifier payload contracts + relay API responses. Source: `services/relay_core/relay_models.py` (which re-exports from `relay_core/notifier/models.py`) |
-| `"market_data.models.dividends"` | `MarketDataApi` | Market data endpoint types. Source: `services/market_data/models/dividends.py` |
-| `"relay_core.console.models"` | `ConsoleApi` | Web console API (UI ↔ backend). TypeScript only — not copied into the Python package. Source: `services/relay_core/console/models.py` |
+| Key                              | Maps to TypeScript namespace | Use for                                                                                                                                                 |
+| -------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"shared"`                       | `BrokerRelay`                | CommonFill primitives (`Fill`, `Trade`, enums, `OptionContract`). Source: `services/shared/models.py`                                                   |
+| `"relay_core.relay_models"`      | `RelayApi`                   | Notifier payload contracts + relay API responses. Source: `services/relay_core/relay_models.py` (which re-exports from `relay_core/notifier/models.py`) |
+| `"market_data.models.dividends"` | `MarketDataApi`              | Market data endpoint types. Source: `services/market_data/models/dividends.py`                                                                          |
+| `"relay_core.console.models"`    | `ConsoleApi`                 | Web console API (UI ↔ backend). TypeScript only — not copied into the Python package. Source: `services/relay_core/console/models.py`                   |
 
 If your model conceptually belongs to one of these layers but lives in a different file, **move the model to the right file** instead of registering a new key. Adding new top-level keys requires updating `gen_python_types.py` and `gen_ts_barrels.py` and is rarely correct.
 

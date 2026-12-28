@@ -8,17 +8,17 @@ The container that runs the JavaScript a user writes for the columns of a Google
 
 ## Layout
 
-| File | What it does |
-| --- | --- |
-| `src/supervisor.ts` | The container's main process: the socket, reading requests, the log. Never runs a user's code |
-| `src/runQueue.ts` | One run at a time, deliveries before previews, a limited number waiting |
-| `src/runProcess.ts` | Starts the process of one run, limits its time and output, kills it |
-| `src/runUser.ts` | The system user of each run, and the end of everything it started |
-| `src/separationCheck.ts`, `src/separationProbe.ts` | At every start: tries, as one run, to reach another run, the supervisor and the socket |
-| `src/run.ts` | That process: one request in, one reply out |
-| `src/engine.ts` | One trade in an engine made for it (QuickJS in WebAssembly) |
-| `src/insideEngine.js` | Evaluated inside the engine: gives the code its fields, checks what it returns, turns it into text |
-| `src/protocol.ts`, `src/limits.ts` | The messages, and every limit |
+| File                                               | What it does                                                                                       |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `src/supervisor.ts`                                | The container's main process: the socket, reading requests, the log. Never runs a user's code      |
+| `src/runQueue.ts`                                  | One run at a time, deliveries before previews, a limited number waiting                            |
+| `src/runProcess.ts`                                | Starts the process of one run, limits its time and output, kills it                                |
+| `src/runUser.ts`                                   | The system user of each run, and the end of everything it started                                  |
+| `src/separationCheck.ts`, `src/separationProbe.ts` | At every start: tries, as one run, to reach another run, the supervisor and the socket             |
+| `src/run.ts`                                       | That process: one request in, one reply out                                                        |
+| `src/engine.ts`                                    | One trade in an engine made for it (QuickJS in WebAssembly)                                        |
+| `src/insideEngine.js`                              | Evaluated inside the engine: gives the code its fields, checks what it returns, turns it into text |
+| `src/protocol.ts`, `src/limits.ts`                 | The messages, and every limit                                                                      |
 
 ## Protocol
 

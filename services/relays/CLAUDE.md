@@ -17,7 +17,7 @@ RelayPort departs from the FIX/exchange norm of "unsigned magnitude + side flag"
 
 **Adapters must NOT sign anything.** Forward the broker's native `volume` / `cost` untouched — a `model_validator` on `Fill` and `Trade` (`_apply_sign_convention` in [services/shared/models.py](../shared/models.py)) reduces each value to its magnitude and re-signs it from `side`. It is idempotent, so an already-correctly-signed broker value passes through unchanged.
 
-This is centralised precisely because brokers disagree, and not only about *whether* they sign:
+This is centralised precisely because brokers disagree, and not only about _whether_ they sign:
 
 - **IBKR Flex** signs `quantity` our way (buy +, sell −) but reports `cost` as a **cost-basis** delta (buy +, sell −) — inverted relative to a cash delta.
 - **IBKR bridge** (`ib_async`), **Kraken REST**, and **Kraken WS** all report unsigned magnitudes with direction only on the side field.

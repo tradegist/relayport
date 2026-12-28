@@ -67,12 +67,12 @@ developer portal before building.
 
 ## Other Candidates
 
-| Broker                 | Notes                                                               |
-| ---------------------- | ------------------------------------------------------------------- |
-| E\*TRADE               | Mature OAuth-based API                                              |
-| TradeStation           | Full REST API, equities/futures/options                             |
-| OANDA                  | FX-focused, clean REST API                                          |
-| IG Group               | REST + streaming, CFDs/spread betting, large international presence |
+| Broker       | Notes                                                               |
+| ------------ | ------------------------------------------------------------------- |
+| E\*TRADE     | Mature OAuth-based API                                              |
+| TradeStation | Full REST API, equities/futures/options                             |
+| OANDA        | FX-focused, clean REST API                                          |
+| IG Group     | REST + streaming, CFDs/spread betting, large international presence |
 
 ## Crypto Exchanges (also considered)
 

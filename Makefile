@@ -1,4 +1,4 @@
-.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill encryption-key test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down check-local-env local-up local-down dev logs stats ssh help user-code-sandbox-deps user-code-sandbox-lint user-code-sandbox-typecheck user-code-sandbox-test user-code-sandbox-attack console-deps console-lint console-typecheck console-test console-build console-dev
+.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill encryption-key test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint markdown-format e2e e2e-up e2e-run e2e-down check-local-env local-up local-down dev logs stats ssh help user-code-sandbox-deps user-code-sandbox-lint user-code-sandbox-typecheck user-code-sandbox-test user-code-sandbox-attack console-deps console-lint console-typecheck console-test console-build console-dev
 
 PROJECT = relayport
 PYTHON ?= .venv/bin/python3
@@ -203,7 +203,7 @@ typecheck: console-typecheck user-code-sandbox-typecheck ## Run mypy strict type
 	$(PYTHON) -m mypy types/python/relayport_types/
 	$(TSC) --noEmit -p types/typescript/
 
-lint: console-lint user-code-sandbox-lint ## Run ruff linter (use FIX=1 to auto-fix) + format (Prettier) and lint (ESLint) the web console and the user code sandbox
+lint: console-lint user-code-sandbox-lint markdown-format ## Run ruff linter (use FIX=1 to auto-fix) + format (Prettier) and lint (ESLint) the web console and the user code sandbox + format the Markdown files (Prettier)
 	$(PYTHON) -m ruff check services/shared/ services/relay_core/ services/relays/ services/integrations/ services/debug/ services/market_data/ services/user_code_sandbox/tests/ cli/ scripts/ schema_gen.py gen_python_types.py gen_ts_barrels.py types/python/relayport_types/ $(if $(FIX),--fix)
 	@if grep -rn '__all__' services/ types/ cli/ --include='*.py' --exclude-dir=node_modules; then echo "ERROR: __all__ is banned — use explicit re-exports"; exit 1; fi
 
@@ -216,6 +216,14 @@ console-deps: $(CONSOLE_DEPS) ## Install the web console's npm dependencies (onl
 
 console-lint: $(CONSOLE_DEPS) ## Format (Prettier, rewrites files) then lint (ESLint) the web console
 	cd $(CONSOLE_DIR) && npm run --silent lint
+
+# Every Markdown file that git tracks or would track, except those of the two
+# Node projects, which their own lint formats. With the web console's Prettier,
+# so that the repo has one version of it, and with its defaults: what an editor
+# that formats on save applies.
+markdown-format: $(CONSOLE_DEPS) ## Format the Markdown files (Prettier, rewrites files)
+	@git ls-files -z --cached --others --exclude-standard -- '*.md' ':!$(CONSOLE_DIR)' ':!$(USER_CODE_SANDBOX_DIR)' \
+		| xargs -0 $(CONSOLE_DIR)/node_modules/.bin/prettier --write --log-level warn
 
 console-typecheck: $(CONSOLE_DEPS) ## Type-check the web console (tsc)
 	cd $(CONSOLE_DIR) && npm run --silent typecheck

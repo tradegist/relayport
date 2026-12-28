@@ -10,7 +10,7 @@ Run this migration when **at least one** of these is true:
 - Generated TypeScript consumers are accumulating noise from `null`-checking fields that don't apply to their `assetClass` (e.g. always doing `trade.option!.strike` with non-null assertions because they "know" it's an option).
 - A type-system contract is desired where invalid combinations cannot be constructed — e.g. an equity fill with `option` populated must fail at validation, not just silently round-trip.
 
-If only the option variant ever grows new fields, **do not migrate**. The single-class `option: OptionContract | None` shape will keep working cleanly. Discriminated unions pay off when *multiple* asset classes carry per-class data.
+If only the option variant ever grows new fields, **do not migrate**. The single-class `option: OptionContract | None` shape will keep working cleanly. Discriminated unions pay off when _multiple_ asset classes carry per-class data.
 
 ## Starting point (assumed current state)
 
@@ -115,10 +115,10 @@ Fill = Annotated[
 
 ## Wire-format impact
 
-The serialized JSON shape **does not change** — `assetClass` was already the discriminator. What changes is the *schema*:
+The serialized JSON shape **does not change** — `assetClass` was already the discriminator. What changes is the _schema_:
 
 - Today's JSON Schema describes a single object where `option` is nullable.
-- After migration, the schema is a `oneOf` keyed by `assetClass`, with `option` *required* on the option variant and *forbidden* on every other variant.
+- After migration, the schema is a `oneOf` keyed by `assetClass`, with `option` _required_ on the option variant and _forbidden_ on every other variant.
 
 Generated TypeScript consumers move from a single `Trade` interface to `Trade = OptionTrade | EquityTrade | …`. Code using `trade.assetClass === "option"` gets free narrowing. Code that was using `trade.option!.strike` (non-null assertion) must switch to a discriminator check or `isinstance` (Python).
 
@@ -240,7 +240,7 @@ Roughly **3–4 hours of focused work** plus review:
 - **Empty variants are awkward but correct.** `EquityFill`, `CryptoFill`, `ForexFill`, `OtherFill` (and their `Trade` siblings) carry no per-class fields today. They're three-line classes that exist solely so the union is exhaustive. Keep them — deleting them collapses the discriminator's value. Document this in a one-line module comment.
 - **mypy narrowing on `Literal` discriminators is limited.** `isinstance(fill, OptionFill)` narrows correctly in mypy. `if fill.assetClass == "option": …` does **not** narrow in mypy (this is a known mypy limitation with Pydantic discriminated unions). Prefer `isinstance` in Python code. The TypeScript consumer side narrows via the discriminator string fine.
 - **`json_schema_extra=_all_fields_required` propagation.** Verify the hook is applied via `_BaseFill.model_config` and that variant classes inherit it correctly. Without it, generated JSON Schema marks fields as optional and TypeScript types become `field?: T | null`.
-- **The sign convention must survive the split — this is the easiest thing to silently drop.** `Fill` and `Trade` each carry a `@model_validator(mode="after")` calling `_apply_sign_convention`, which enforces the signed-delta contract (`volume` buy +/sell −, `cost` buy −/sell +, `fee` always +). The skeletons in *Target state* above omit it for brevity. Put the validator on `_BaseFill` (and the `Trade` equivalent) so every variant inherits it — declaring it per-variant invites one to be forgotten. Verify with a sell-side test **per variant**: a buy-only fixture passes under either convention, which is precisely how a positive-volume `sell` once reached production. See the sign convention section in [services/relays/CLAUDE.md](../services/relays/CLAUDE.md).
+- **The sign convention must survive the split — this is the easiest thing to silently drop.** `Fill` and `Trade` each carry a `@model_validator(mode="after")` calling `_apply_sign_convention`, which enforces the signed-delta contract (`volume` buy +/sell −, `cost` buy −/sell +, `fee` always +). The skeletons in _Target state_ above omit it for brevity. Put the validator on `_BaseFill` (and the `Trade` equivalent) so every variant inherits it — declaring it per-variant invites one to be forgotten. Verify with a sell-side test **per variant**: a buy-only fixture passes under either convention, which is precisely how a positive-volume `sell` once reached production. See the sign convention section in [services/relays/CLAUDE.md](../services/relays/CLAUDE.md).
 - **Discriminator default values.** Each variant declares `assetClass: Literal["option"] = "option"` (with a default). The default lets internal code construct without repeating the discriminator (`OptionFill(execId=…, …)`); the `Literal` keeps Pydantic and JSON Schema strict.
 - **Breaking change for internal callers.** Code that currently does `Fill(assetClass="option", …)` will not type-check after the refactor — callers must use `OptionFill(…)`. There's no shim. The wire format is unchanged for external consumers, so the break is internal-only.
 - **`raw: dict[str, Any]`** stays on `_BaseFill` and is not part of the discriminated contract — it remains a free-form bag for broker-specific debugging data.

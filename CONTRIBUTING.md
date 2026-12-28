@@ -149,12 +149,12 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 └────────────────────────────────┘ └─────────────────────────────┘
 ```
 
-| Layer          | Where it runs                                  | What it is for                                                                                        |
-| -------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `notify()`     | The thread that polls or listens               | Never waits for the slow destination. Once the trades are committed, the relay owes nothing to the broker's feed |
-| Deliveries db  | SQLite, on the `relay-config` volume           | The only thing the layers share. Every step that matters is one commit in it, so a crash leaves a state the next start understands |
-| Worker         | Four threads of its own, not those of the API  | Writes the trades. One user with a backlog, slow code or a slow destination holds up one thread for one part |
-| Upkeep         | One thread of its own                          | Deletes a trade when its time is up, whatever the worker is doing, and sends the emails               |
+| Layer         | Where it runs                                 | What it is for                                                                                                                     |
+| ------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `notify()`    | The thread that polls or listens              | Never waits for the slow destination. Once the trades are committed, the relay owes nothing to the broker's feed                   |
+| Deliveries db | SQLite, on the `relay-config` volume          | The only thing the layers share. Every step that matters is one commit in it, so a crash leaves a state the next start understands |
+| Worker        | Four threads of its own, not those of the API | Writes the trades. One user with a backlog, slow code or a slow destination holds up one thread for one part                       |
+| Upkeep        | One thread of its own                         | Deletes a trade when its time is up, whatever the worker is doing, and sends the emails                                            |
 
 **The path of a part**, from the queue to the destination:
 
@@ -213,7 +213,7 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make types             Regenerate TypeScript + Python types from Pydantic models
   make test              Run unit tests (pytest, the web console's Vitest, the user code sandbox's node:test)
   make typecheck         Run mypy strict type checking (+ tsc)
-  make lint              Run ruff linter (FIX=1 to auto-fix) + Prettier and ESLint on the web console and the user code sandbox
+  make lint              Run ruff linter (FIX=1 to auto-fix) + Prettier and ESLint on the web console and the user code sandbox + Prettier on the Markdown files
   make console-dev       Web console dev server with hot reload (API=http://localhost:15011)
   make console-build     Build the web console bundle into services/console_ui/dist/
   make e2e               Run E2E tests (starts/stops stack automatically)
@@ -291,7 +291,7 @@ This runs a full pre-deploy pipeline before anything reaches the droplet:
 1. Verify you're on `main` (aborts on feature branches)
 2. Verify working tree is clean (aborts on uncommitted changes)
 3. `make typecheck` — mypy strict type checking (and `tsc`)
-4. `make lint` — ruff, plus Prettier and ESLint on the web console and the user code sandbox
+4. `make lint` — ruff, plus Prettier and ESLint on the web console and the user code sandbox, and Prettier on the Markdown files
 5. `make test` — all unit tests
 6. `make e2e` — E2E tests (skip with `SKIP_E2E=1`)
 7. Build the web console bundle (`npm ci` + `npm run build` in `services/console_ui/`)
@@ -313,10 +313,10 @@ make sync LOCAL_FILES=1  # deploy to your droplet
 ```bash
 make test        # all unit tests: pytest, the web console's Vitest, the user code sandbox's node:test
 make typecheck   # strict mypy checking, plus tsc
-make lint        # run ruff, plus Prettier and ESLint on the web console and the user code sandbox
+make lint        # run ruff, plus Prettier and ESLint on the web console and the user code sandbox, and Prettier on the Markdown files
 ```
 
-`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted code cannot pass. A second CI job runs `make user-code-sandbox-attack`, also once a week, because a new version of the base image can come out while nothing changes here; the rest of the E2E tests run only on your machine.
+`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it, and every Markdown file of the repo (`make markdown-format`, with Prettier's defaults, which is what an editor that formats on save applies) — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted code cannot pass. A second CI job runs `make user-code-sandbox-attack`, also once a week, because a new version of the base image can come out while nothing changes here; the rest of the E2E tests run only on your machine.
 
 Node.js 24.12 or later is needed for the web console and the user code sandbox. Their packages are installed on first use.
 

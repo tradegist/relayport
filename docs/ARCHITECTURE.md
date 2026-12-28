@@ -6,13 +6,13 @@ Descriptive overview of how the system fits together. **Enforceable rules** live
 
 Up to six Docker containers in a single Compose stack on a DigitalOcean droplet (debug, console and user code sandbox are optional):
 
-| Service | Role |
-| --- | --- |
-| `caddy` | Reverse proxy with automatic HTTPS (Let's Encrypt) |
-| `relays` | Multi-relay service: loads broker adapters via the registry, runs pollers + listeners + HTTP API. Disabled when `RELAYS` is empty (API server still runs for health checks) |
-| `market_data` | Market data lookup service: REST API for dividend info via Yahoo Finance. Port 8001. Protected by its own `MD_API_TOKEN` |
-| `debug` | Debug webhook inbox — captures webhook payloads for inspection. Disabled by default (`DEBUG_REPLICAS=0`), enabled when `DEBUG_WEBHOOK_PATH` is set |
-| `console` | Web console UI — a pre-built static bundle behind a file server. Behind the `console` Compose profile, which the CLI activates when `WEB_CONSOLE_ENABLED` is on. Its API is served by `relays` |
+| Service             | Role                                                                                                                                                                                                                                                                          |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `caddy`             | Reverse proxy with automatic HTTPS (Let's Encrypt)                                                                                                                                                                                                                            |
+| `relays`            | Multi-relay service: loads broker adapters via the registry, runs pollers + listeners + HTTP API. Disabled when `RELAYS` is empty (API server still runs for health checks)                                                                                                   |
+| `market_data`       | Market data lookup service: REST API for dividend info via Yahoo Finance. Port 8001. Protected by its own `MD_API_TOKEN`                                                                                                                                                      |
+| `debug`             | Debug webhook inbox — captures webhook payloads for inspection. Disabled by default (`DEBUG_REPLICAS=0`), enabled when `DEBUG_WEBHOOK_PATH` is set                                                                                                                            |
+| `console`           | Web console UI — a pre-built static bundle behind a file server. Behind the `console` Compose profile, which the CLI activates when `WEB_CONSOLE_ENABLED` is on. Its API is served by `relays`                                                                                |
 | `user_code_sandbox` | Runs the JavaScript users write for sheet columns, isolated from everything else. Behind the `user-code-sandbox` Compose profile, which the CLI activates when the web console is on and a Google OAuth client is set. The console's preview uses it, a delivery does not yet |
 
 ## Relay registry pattern
@@ -148,6 +148,7 @@ terraform/                 # Infrastructure as code (DigitalOcean)
   - a 4xx or an exhausted retry budget drops the fills and alerts.
 
   Nothing stays buffered until the next reconnect. Registers orderIds in `inflight.py`'s `INFLIGHT_ORDERS` for the notify+mark span so the poller defers them (one-directional by design — see the `inflight.py` module docstring). Honours the relay's optional `BrokerRelay.dedup_aliases` hook: alias keys are marked alongside real exec IDs on notify, and a fill is treated as seen when a poller-written (NULL-`order_id`) alias row exists — reconciles brokers whose two feeds render the same execution under different IDs (IBKR combo legs).
+
 - **`health.py`** — `OutageTracker`, one per poller and per listener. A failure streak longer than `OUTAGE_ALERT_MINUTES` emails the operator (reminders per `ALERT_COOLDOWN_MINUTES`, recovery email when it clears). Pollers report each cycle — `FetchError` is a failure, `FetchConfigError` (broker rejected the configuration: expired token, invalid query) alerts on the first failure and pauses that poller for 2 h, a notify failure is not counted. Listeners report every minute from a watchdog — WS state plus the adapter's optional `ListenerConfig.health_check` (IBKR probes ibkr_bridge's `GET /health`, because a logged-out IB Gateway leaves the relay's WS open).
 - **`dedup/__init__.py`** — owns the SQLite schema. Four columns on `processed_fills`: `exec_id` (PK), `order_id`, `processed_at`, `fill_ts` (listener-written execution time, read by the poller's timestamp cross-check). Idempotent `ALTER TABLE` migrations on `init_db`.
 - **`relay_models.py`** — re-export shim for notifier payload contracts + relay-specific API types (`RunPollResponse`, `HealthResponse`). Listed in `schema_gen.py:SCHEMA_MODELS` under `"relay_core.relay_models"`.
@@ -216,12 +217,12 @@ Rules: [services/user_code_sandbox/CLAUDE.md](../services/user_code_sandbox/CLAU
 
 ## Models — three locations
 
-| File | Domain | Contains |
-| --- | --- | --- |
-| `services/shared/models.py` | CommonFill primitives | `Fill`, `Trade`, `OptionContract`, `BuySell`, `AssetClass`, `OrderType`, `Source`, `RelayName` |
-| `services/relay_core/notifier/models.py` | Notifier payload (outbound) | `WebhookPayloadTrades`, `WebhookPayload` |
-| `services/relay_core/relay_models.py` | Relay API (outbound) | Re-exports notifier payload + `RunPollResponse`, `HealthResponse` |
-| `services/relay_core/console/models.py` | Web console API (UI contract) | `NotifierView`, `NotifierCreate`, `NotifierPatch`, session and error models — TypeScript only. `WebhookSettings` and `WebhookSecrets` are defined in `notifier/webhook/settings.py` |
+| File                                     | Domain                        | Contains                                                                                                                                                                            |
+| ---------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `services/shared/models.py`              | CommonFill primitives         | `Fill`, `Trade`, `OptionContract`, `BuySell`, `AssetClass`, `OrderType`, `Source`, `RelayName`                                                                                      |
+| `services/relay_core/notifier/models.py` | Notifier payload (outbound)   | `WebhookPayloadTrades`, `WebhookPayload`                                                                                                                                            |
+| `services/relay_core/relay_models.py`    | Relay API (outbound)          | Re-exports notifier payload + `RunPollResponse`, `HealthResponse`                                                                                                                   |
+| `services/relay_core/console/models.py`  | Web console API (UI contract) | `NotifierView`, `NotifierCreate`, `NotifierPatch`, session and error models — TypeScript only. `WebhookSettings` and `WebhookSecrets` are defined in `notifier/webhook/settings.py` |
 
 `shared/models.py` (key `"shared"`) and `relay_core/relay_models.py` (key `"relay_core.relay_models"`) are both listed in `schema_gen.py:SCHEMA_MODELS` so they regenerate via `make types`.
 
@@ -268,11 +269,11 @@ See [cli/CLAUDE.md](../cli/CLAUDE.md) for the full deploy/sync rules and rsync i
 
 This repo splits AI instruction files into three layers:
 
-| Layer | Location | When loaded by Claude |
-| --- | --- | --- |
-| **Always-on rules** | Root `CLAUDE.md` | Every session |
-| **Directory-scoped rules** | `<dir>/CLAUDE.md` | On demand, when Claude reads a file in that subtree |
-| **Playbooks** | `.claude/skills/<name>/SKILL.md` | Only when the skill is invoked |
-| **Architecture prose** (this doc) | `docs/ARCHITECTURE.md` | Not auto-loaded — read on demand via Read/Grep |
+| Layer                             | Location                         | When loaded by Claude                               |
+| --------------------------------- | -------------------------------- | --------------------------------------------------- |
+| **Always-on rules**               | Root `CLAUDE.md`                 | Every session                                       |
+| **Directory-scoped rules**        | `<dir>/CLAUDE.md`                | On demand, when Claude reads a file in that subtree |
+| **Playbooks**                     | `.claude/skills/<name>/SKILL.md` | Only when the skill is invoked                      |
+| **Architecture prose** (this doc) | `docs/ARCHITECTURE.md`           | Not auto-loaded — read on demand via Read/Grep      |
 
 The same split is mirrored to GitHub Copilot via `.github/copilot-instructions.md` (universal) and `.github/instructions/*.instructions.md` (path-scoped with `applyTo:` frontmatter). See [docs/INSTRUCTION_FILES.md](INSTRUCTION_FILES.md) for the maintenance contract.
