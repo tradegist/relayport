@@ -418,7 +418,7 @@ The template (`env_examples/env.local`) sets:
 | `MD_API_TOKEN`        | `local-md-api-token`     | Required. Token of the local `/v1/market-data/*` endpoints                                       |
 | `SITE_DOMAIN`         | `unused`                 | Required by `docker-compose.yml`, not used locally                                               |
 | `WEB_CONSOLE_ENABLED` | `true`                   | Web console on locally. It starts with no notifier                                               |
-| `CONSOLE_PASSWORD`    | `local-console-password` | Local login password, for the user name `admin` — change it on a network you do not trust (the local ports are reachable) |
+| `CONSOLE_PASSWORD`    | `local-console-password` | Local login password, for the user name `admin`. The local ports listen on `127.0.0.1` only, so it is not reachable from your network |
 | `CONSOLE_PUBLIC_URL`  | `http://localhost:5173`  | Where `make dev` serves the console. Google sends people back there                              |
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | not set | No Google sign-in locally. Set a client made for development to try it |
 | `RELAYS`              | empty                    | No relay is loaded: no broker account is polled, no listener connects. To connect one, name it and copy its variables from `.env.relays` |

@@ -9,6 +9,7 @@ import contextlib
 import io
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -17,7 +18,7 @@ import unittest.mock
 from dataclasses import replace
 from pathlib import Path
 
-from cli import PROJECT_DIR, poll
+from cli import PROJECT_DIR, encryption_key, poll, reset_db, watermark
 from cli import test_webhook as webhook_command
 from cli.core import config, set_config
 from cli.env_files import LOCAL_COMPOSE_COMMAND, load_env_of_stack, load_local_env, read_env_file
@@ -113,6 +114,40 @@ class TestLocalCommands(EnvFilesTestCase):
         self.write_local_env()
         os.environ["CLI_ENV"] = "local"
 
+    def record_calls_of(
+        self, function: str, result: object,
+    ) -> list[tuple[list[str], dict[str, str]]]:
+        """Replace ``subprocess.<function>`` for the rest of the test.
+
+        Returns the list its calls are added to: the command, and the
+        environment its process would get.
+        """
+        calls: list[tuple[list[str], dict[str, str]]] = []
+
+        def record(
+            command: list[str], *, env: dict[str, str] | None = None, **_: object,
+        ) -> object:
+            calls.append((list(command), dict(os.environ if env is None else env)))
+            return result
+
+        patcher = unittest.mock.patch(f"subprocess.{function}", side_effect=record)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return calls
+
+    def assert_one_local_compose_call_without_production_value(
+        self, calls: list[tuple[list[str], dict[str, str]]], compose_arguments: list[str],
+    ) -> None:
+        ((command, environment),) = calls
+        self.assertEqual(command[:len(LOCAL_COMPOSE_COMMAND)], list(LOCAL_COMPOSE_COMMAND))
+        self.assertEqual(
+            command[len(LOCAL_COMPOSE_COMMAND):][:len(compose_arguments)], compose_arguments,
+        )
+        self.assertEqual(environment["API_TOKEN"], "local-api-token")
+        self.assertEqual(
+            [name for name, value in environment.items() if _PRODUCTION in value], [],
+        )
+
     def test_poll_sends_the_local_token_to_the_local_stack(self) -> None:
         response = unittest.mock.MagicMock()
         response.__enter__.return_value.read.return_value = b"{}"
@@ -131,6 +166,42 @@ class TestLocalCommands(EnvFilesTestCase):
         urlopen.assert_not_called()
         self.assertIn("TARGET_WEBHOOK_URL is not set in .env.local", printed.getvalue())
 
+    def test_verbose_poll_tails_the_local_logs_without_a_production_value(self) -> None:
+        calls = self.record_calls_of("Popen", unittest.mock.MagicMock())
+        response = unittest.mock.MagicMock()
+        response.__enter__.return_value.read.return_value = b"{}"
+        with unittest.mock.patch("urllib.request.urlopen", return_value=response), \
+             unittest.mock.patch("time.sleep"), contextlib.redirect_stdout(io.StringIO()):
+            poll.run(argparse.Namespace(relay="ibkr", poll_idx="1", verbose=True))
+        self.assert_one_local_compose_call_without_production_value(calls, ["logs", "-f"])
+
+    def test_watermark_reset_runs_in_the_local_stack_without_a_production_value(self) -> None:
+        calls = self.record_calls_of("run", subprocess.CompletedProcess([], 0))
+        with contextlib.redirect_stdout(io.StringIO()):
+            watermark.run(argparse.Namespace(relays_flag=None))
+        self.assert_one_local_compose_call_without_production_value(
+            calls, ["exec", "-T", "relays"],
+        )
+
+    def test_reset_db_runs_in_the_local_stack_without_a_production_value(self) -> None:
+        calls = self.record_calls_of("run", subprocess.CompletedProcess([], 0))
+        with contextlib.redirect_stdout(io.StringIO()):
+            reset_db.run(argparse.Namespace(yes=True))
+        self.assert_one_local_compose_call_without_production_value(
+            calls, ["exec", "-T", "relays"],
+        )
+
+    def test_finishing_a_key_change_asks_the_local_relay_without_a_production_value(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()):
+            encryption_key.run(argparse.Namespace(env="local", change=False, finish=False))
+            calls = self.record_calls_of(
+                "run", subprocess.CompletedProcess([], 0, stdout="unused\n"),
+            )
+            encryption_key.run(argparse.Namespace(env="local", change=False, finish=True))
+        self.assert_one_local_compose_call_without_production_value(
+            calls, ["exec", "-T", "relays"],
+        )
+
 
 class TestLocalTemplate(unittest.TestCase):
     def test_defines_no_notifier_and_no_broker_account(self) -> None:
@@ -144,6 +215,16 @@ class TestLocalTemplate(unittest.TestCase):
         )
 
 
+class TestLocalComposeFile(unittest.TestCase):
+    def test_every_port_is_published_on_this_machine_only(self) -> None:
+        """The template's tokens and password are public."""
+        compose_file = (PROJECT_DIR / "docker-compose.local.yml").read_text()
+        published_ports = re.findall(r'^\s+- "([^"]*\d+:\d+)"$', compose_file, re.MULTILINE)
+        self.assertEqual(len(published_ports), 3)
+        for published_port in published_ports:
+            self.assertTrue(published_port.startswith("127.0.0.1:"), published_port)
+
+
 class TestMakefile(unittest.TestCase):
     def test_uses_the_same_compose_command(self) -> None:
         makefile = (PROJECT_DIR / "Makefile").read_text()
@@ -152,6 +233,121 @@ class TestMakefile(unittest.TestCase):
         self.assertEqual(
             command.replace("$(LOCAL_ENV)", ".env.local").split(), list(LOCAL_COMPOSE_COMMAND),
         )
+
+
+@unittest.skipUnless(shutil.which("make"), "needs make")
+class TestMakefileRecipes(EnvFilesTestCase):
+    """Runs the recipes of the local targets on the made-up files.
+
+    One program stands in for ``docker`` and for ``$(PYTHON)``: it starts
+    nothing, and writes down its arguments and its environment.
+    """
+
+    _COMPOSE = " ".join(LOCAL_COMPOSE_COMMAND[1:])
+    # Each local target that calls Compose, and how the call starts.
+    _COMPOSE_TARGETS: tuple[tuple[tuple[str, ...], str], ...] = (
+        (("sync", "ENV=local"), "up -d --force-recreate"),
+        (("logs", "ENV=local"), "logs -f relays"),
+        (("local-up",), "up -d --build"),
+        (("local-down",), "down"),
+    )
+    # The local targets that only call the CLI.
+    _CLI_TARGETS: tuple[tuple[str, ...], ...] = (
+        ("poll", "ENV=local"),
+        ("reset-db", "ENV=local", "Y=1"),
+        ("test-webhook", "ENV=local"),
+        ("watermark-reset", "ENV=local"),
+        ("encryption-key", "ENV=local"),
+    )
+
+    def setUp(self) -> None:
+        super().setUp()
+        shutil.copy(PROJECT_DIR / "Makefile", self.project_dir)
+        self.write_local_env()
+        self.records_dir = self.project_dir / "records"
+        self.records_dir.mkdir()
+        self.stand_in = self.project_dir / "bin" / "docker"
+        self.stand_in.parent.mkdir()
+        self.stand_in.write_text(
+            "#!/bin/sh\n"
+            f"record=$(mktemp {shlex.quote(str(self.records_dir / 'XXXXXX'))})\n"
+            '{ echo "$*"; env; } > "$record"\n'
+        )
+        self.stand_in.chmod(0o755)
+
+    def run_make(self, *arguments: str) -> list[str]:
+        """Run a make target. Returns what each program it started wrote down."""
+        for record in self.records_dir.iterdir():
+            record.unlink()
+        path = f"{self.stand_in.parent}{os.pathsep}{_DOCKER_ENV.get('PATH', os.defpath)}"
+        result = subprocess.run(
+            ["make", *arguments, f"PYTHON={self.stand_in}"],
+            cwd=self.project_dir, env={"PATH": path}, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return [record.read_text() for record in self.records_dir.iterdir()]
+
+    def compose_call_of(self, records: list[str], compose_arguments: str) -> str:
+        """Return the record of the one Compose call that starts with *compose_arguments*."""
+        (record,) = [
+            record for record in records
+            if record.startswith(f"{self._COMPOSE} {compose_arguments}")
+        ]
+        return record
+
+    def test_no_production_value_reaches_a_program_of_a_local_target(self) -> None:
+        for arguments, compose_arguments in self._COMPOSE_TARGETS:
+            with self.subTest(target=" ".join(arguments)):
+                records = self.run_make(*arguments)
+                self.compose_call_of(records, compose_arguments)
+                for record in records:
+                    self.assertNotIn(_PRODUCTION, record)
+        for arguments in self._CLI_TARGETS:
+            with self.subTest(target=" ".join(arguments)):
+                (record,) = self.run_make(*arguments)
+                self.assertTrue(record.startswith(f"-m cli {arguments[0]}"), record)
+                # The stack is passed as CLI_ENV, or as --env by encryption-key.
+                self.assertRegex(record, r"\A[^\n]* --env local\n|\nCLI_ENV=local\n")
+                self.assertNotIn(_PRODUCTION, record)
+
+    def test_no_production_value_reaches_a_program_of_the_dev_session(self) -> None:
+        """``npm`` has a stand-in too, which returns at once: the session then ends."""
+        shutil.copy(self.stand_in, self.stand_in.parent / "npm")
+        (self.project_dir / "services" / "console_ui").mkdir(parents=True)
+        # CONSOLE_DEPS is emptied so that make does not install the console's packages.
+        records = self.run_make("dev", "CONSOLE_DEPS=")
+        self.assertIn("\nDEBUG_REPLICAS=1\n", self.compose_call_of(records, "up -d --build"))
+        self.compose_call_of(records, "down")
+        (npm_record,) = [record for record in records if record.startswith("run dev\n")]
+        self.assertIn(f"\nPWD={self.project_dir.resolve() / 'services' / 'console_ui'}\n", npm_record)
+        for record in records:
+            self.assertNotIn(_PRODUCTION, record)
+
+    def test_default_cli_env_is_read_without_exporting_the_production_files(self) -> None:
+        droplet_env = self.project_dir / ".env.droplet"
+        droplet_env.write_text(droplet_env.read_text().replace(
+            f"DEFAULT_CLI_ENV={_PRODUCTION}", "DEFAULT_CLI_ENV=local",
+        ))
+        records = self.run_make("sync")
+        self.compose_call_of(records, "up -d --force-recreate")
+        for record in records:
+            self.assertNotIn(_PRODUCTION, record)
+
+    def test_debug_inbox_is_started_from_the_local_file_only(self) -> None:
+        """The made-up .env sets DEBUG_WEBHOOK_PATH too."""
+        targets_that_start_services = [
+            target for target in self._COMPOSE_TARGETS if target[1].startswith("up ")
+        ]
+        self.assertEqual(len(targets_that_start_services), 2)
+        for arguments, compose_arguments in targets_that_start_services:
+            with self.subTest(target=" ".join(arguments), debug_webhook_path="set"):
+                self.write_local_env()
+                record = self.compose_call_of(self.run_make(*arguments), compose_arguments)
+                self.assertIn("\nDEBUG_REPLICAS=1\n", record)
+            with self.subTest(target=" ".join(arguments), debug_webhook_path="not set"):
+                self.write_local_env("API_TOKEN=a\nMD_API_TOKEN=b\nSITE_DOMAIN=unused\n")
+                record = self.compose_call_of(self.run_make(*arguments), compose_arguments)
+                self.assertNotIn("\nDEBUG_REPLICAS=", record)
 
 
 @unittest.skipUnless(_has_docker_compose(), "needs Docker Compose")

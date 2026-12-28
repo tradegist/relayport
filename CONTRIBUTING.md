@@ -283,6 +283,8 @@ Endpoints after startup:
 | Market data | http://localhost:15002 (Bearer token `MD_API_TOKEN`)                           |
 | Debug       | http://localhost:15003/debug/webhook/{path} (when `DEBUG_WEBHOOK_PATH` is set) |
 
+These ports listen on `127.0.0.1` only: another device on your network cannot open them. The `.env.local` template is committed, so its tokens and password are public.
+
 #### Updating the local stack after code changes
 
 `docker-compose.local.yml` adds read-only bind mounts that shadow the baked-in image files with your local source tree. This means **code changes are visible on container restart — no rebuild needed**:
