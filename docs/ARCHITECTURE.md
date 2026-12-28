@@ -13,7 +13,7 @@ Up to six Docker containers in a single Compose stack on a DigitalOcean droplet 
 | `market_data` | Market data lookup service: REST API for dividend info via Yahoo Finance. Port 8001. Protected by its own `MD_API_TOKEN` |
 | `debug` | Debug webhook inbox — captures webhook payloads for inspection. Disabled by default (`DEBUG_REPLICAS=0`), enabled when `DEBUG_WEBHOOK_PATH` is set |
 | `console` | Web console UI — a pre-built static bundle behind a file server. Behind the `console` Compose profile, which the CLI activates when `WEB_CONSOLE_ENABLED` is on. Its API is served by `relays` |
-| `user_code_sandbox` | Runs the JavaScript users write for sheet columns, isolated from everything else. Behind the `user-code-sandbox` Compose profile, which the CLI activates when the web console is on and a Google OAuth client is set. Nothing uses it yet |
+| `user_code_sandbox` | Runs the JavaScript users write for sheet columns, isolated from everything else. Behind the `user-code-sandbox` Compose profile, which the CLI activates when the web console is on and a Google OAuth client is set. The console's preview uses it, a delivery does not yet |
 
 ## Relay registry pattern
 

@@ -69,8 +69,9 @@ class _Deployment:
         self.fills = [_fill()]
         self.meta_db = sqlite3.connect(":memory:")
         self.meta_db.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT)")
+        self.notifier = _notifier()
         self.relay = BrokerRelay(
-            id=_IBKR, broker="ibkr", name="ibkr", notifiers=[_notifier()], owner_id=_OWNER,
+            id=_IBKR, broker="ibkr", name="ibkr", notifiers=[self.notifier], owner_id=_OWNER,
             records_deliveries=True,
             poller_configs=[PollerConfig(
                 fetch=lambda: "<xml/>", parse=lambda _raw: (list(self.fills), []), interval=600,
@@ -162,7 +163,7 @@ class TestNotKept:
             conn.execute("DELETE FROM latest_trades")
             conn.commit()
         deployment.poll(replay=1)
-        assert deployment.relay.notifiers[0].send.call_count == 2  # type: ignore[attr-defined]  # a mock
+        assert deployment.notifier.send.call_count == 2
         assert deployment.kept() == []
 
     def test_preliminary_fill(self, deployment: _Deployment) -> None:
@@ -216,7 +217,7 @@ class TestDeliveryIsNotAffected:
     """The trade is sent and marked, whatever becomes of its copy."""
 
     def _assert_delivered(self, deployment: _Deployment) -> None:
-        deployment.relay.notifiers[0].send.assert_called_once()  # type: ignore[attr-defined]  # a mock
+        deployment.notifier.send.assert_called_once()
         assert deployment.is_marked()
 
     def test_trade_that_is_too_large(self, deployment: _Deployment) -> None:

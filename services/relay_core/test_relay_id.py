@@ -7,7 +7,7 @@ Two guarantees:
   different key would make the relay send its trades again.
 * Keys are built from the id and never from the broker, so two relays on
   the same broker share nothing. The payload names both: ``broker`` and
-  ``relayId``.
+  ``relayId``. A stored latest trade names the id.
 """
 
 import sqlite3
@@ -26,10 +26,14 @@ from relay_core.dedup import (
     init_db,
     mark_processed_batch_with_orders,
 )
+from relay_core.deliveries import latest_trade_recorder
+from relay_core.deliveries.latest_trades import OwnedLatestTrades
+from relay_core.deliveries.store import connect
 from relay_core.health import OutageTracker
 from relay_core.inflight import INFLIGHT_ORDERS
 from relay_core.listener_engine import _send_and_mark, _send_no_mark
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.owner_id import OwnerId
 from relay_core.poller_engine import (
     _meta_key,
     _prefix_ids,
@@ -44,6 +48,7 @@ from shared import BuySell, Fill, to_epoch
 # broker with an id of its own, as relays stored in the console db will have.
 _ENV_RELAY = RelayId("ibkr")
 _SECOND_RELAY = RelayId("3f9c2a7d")
+_OWNER = OwnerId("a" * 32)
 
 
 def _fill(exec_id: str = "TX1", order_id: str = "ORD1") -> Fill:
@@ -78,6 +83,35 @@ def two_relays_on_one_broker() -> None:
             poller_configs=[config],
         ),
     ])
+
+
+@pytest.fixture()
+def deliveries_db_path(
+    two_relays_on_one_broker: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> Iterator[str]:
+    """Both relays record their deliveries, as with the web console on."""
+    db_path = str(tmp_path / "deliveries.sqlite")
+    # As the start does, before anything is sent: two threads that both
+    # make the file can find it locked.
+    with connect(db_path):
+        pass
+    monkeypatch.setenv("DELIVERIES_DB_PATH", db_path)
+    for relay_id in (_ENV_RELAY, _SECOND_RELAY):
+        relay = get_relay(relay_id)
+        relay.owner_id = _OWNER
+        relay.records_deliveries = True
+    latest_trade_recorder.start_latest_trade_recorder()
+    with patch("relay_core.notifier.log_payload"):
+        yield db_path
+    latest_trade_recorder._reset()
+
+
+def _relays_of_latest_trades(deliveries_db_path: str) -> list[RelayId]:
+    """The relay each stored latest trade names, once everything handed over is recorded."""
+    latest_trade_recorder._reset()
+    with connect(deliveries_db_path) as conn:
+        latest_trades = OwnedLatestTrades(conn, _OWNER).list_latest_trades()
+    return sorted(latest.relay_id for latest in latest_trades)
 
 
 @pytest.fixture()
@@ -232,6 +266,24 @@ class TestKeysAreBuiltFromTheIdNotTheBroker:
         _send_and_mark(_ENV_RELAY, [_fill()], db_path)
         _send_and_mark(_ENV_RELAY, [_fill()], db_path)  # the env relay's own repeat is dropped
         assert mock_notify.call_count == 2
+
+    def test_poller_keeps_the_latest_trade_of_each_relay_under_its_id(
+        self, deliveries_db_path: str,
+        dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+    ) -> None:
+        poll_once(_SECOND_RELAY, dedup_conn=dedup_db, meta_conn=meta_db)
+        poll_once(_ENV_RELAY, dedup_conn=dedup_db, meta_conn=meta_db)
+
+        assert _relays_of_latest_trades(deliveries_db_path) == ["3f9c2a7d", "ibkr"]
+
+    def test_listener_keeps_the_latest_trade_of_each_relay_under_its_id(
+        self, deliveries_db_path: str, tmp_path: Path,
+    ) -> None:
+        dedup_db_path = str(tmp_path / "dedup.db")
+        _send_and_mark(_SECOND_RELAY, [_fill()], dedup_db_path)
+        _send_and_mark(_ENV_RELAY, [_fill()], dedup_db_path)
+
+        assert _relays_of_latest_trades(deliveries_db_path) == ["3f9c2a7d", "ibkr"]
 
     def test_in_flight_orders_are_per_relay(self) -> None:
         INFLIGHT_ORDERS.register(_SECOND_RELAY, ["ORD1"])
