@@ -1,8 +1,8 @@
 """Key/value markers a database file keeps about itself.
 
 The console db has one such table (``console_meta``) for facts about the
-file and the deployment, never for what a user owns. No function here commits: a marker is written in the
-transaction of the change it records.
+file and the deployment, never for what a user owns. No function here
+commits: a marker is written in the transaction of the change it records.
 """
 
 import sqlite3

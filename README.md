@@ -899,7 +899,7 @@ The console db is a SQLite file (`console.sqlite`) on the `relay-config` Docker 
 
 Every notifier and every delivery record belongs to a user. The admin is the only user today and owns all of them.
 
-**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again). Deleting the deliveries db loses the delivery records and the retries that were waiting.
+**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again); the retries that were waiting are then not sent, and the console no longer shows the earlier delivery records. Deleting the deliveries db loses the delivery records and the retries that were waiting.
 
 ### Using it
 

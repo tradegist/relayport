@@ -25,8 +25,6 @@ from .notifiers import (
     notifier_value_place,
 )
 
-_NOTIFIERS_TABLE = "legacy_notifiers"
-
 _NOTIFIERS_TABLE = "notifiers"
 
 

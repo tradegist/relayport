@@ -122,6 +122,11 @@ class TestPrepareConsoleDbs(_StartTestCase):
                     self.assertIn(name, message)
                     self.assertIn(reason, message)
                     self.assertIn("delete the file", message)
+                    for env_var, default_file_name in (
+                        ("CONSOLE_DB_PATH", "console.sqlite"),
+                        ("DELIVERIES_DB_PATH", "deliveries.sqlite"),
+                    ):
+                        self.assertIn(f"the file {env_var} names ({default_file_name}", message)
                     self.assertNotIn(str(self.dir), message)
                     conn = sqlite3.connect(str(path))
                     found = conn.execute("PRAGMA user_version").fetchone()[0]

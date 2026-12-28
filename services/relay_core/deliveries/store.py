@@ -32,11 +32,11 @@ one owner and puts that owner in every statement. The two jobs that go
 through every owner's rows (finding the due retries, pruning) are in
 ``all_owners.py``.
 
-The file lives next to the console db on the ``relay-config``
-volume and carries a schema version (see ``relay_core.versioned_db``): a
-file with another version is refused. A new column or index means a new
-``SCHEMA_VERSION``. A ``retrying`` row holds a trade payload (account data): it is
-stored encrypted, and the file is created owner-only.
+The file lives next to the console db on the ``relay-config`` volume and
+carries a schema version (see ``relay_core.versioned_db``): a file with
+another version is refused. A new column or index means a new
+``SCHEMA_VERSION``. A ``retrying`` row holds a trade payload (account
+data): it is stored encrypted, and the file is created owner-only.
 
 Threading: a ``sqlite3.Connection`` is never shared across threads. Every
 caller opens its own connection inside the thread that uses it (see

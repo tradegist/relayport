@@ -181,10 +181,15 @@ def prepare_console_dbs(*, now: int) -> OwnerId:
             f"{exc}. RelayPort does not convert a file of another version. If a "
             "newer RelayPort wrote it, run that version again. Otherwise delete the "
             "file, with those next to it that have the same name plus -wal or -shm: "
-            "the next start creates a new one. Deleting the console db loses the "
-            "notifiers set up in the web console (those defined in env are imported "
-            "again); deleting the deliveries db loses the delivery records and the "
-            "retries that were waiting"
+            "the next start creates a new one. The console db is the file "
+            "CONSOLE_DB_PATH names (console.sqlite on the relay-config volume when it "
+            "is not set), and the deliveries db is the file DELIVERIES_DB_PATH names "
+            "(deliveries.sqlite on the same volume when it is not set). Deleting the "
+            "console db loses the notifiers set up in the web console (those defined "
+            "in env are imported again); the retries that were waiting are then not "
+            "sent, and the web console no longer shows the earlier delivery records. "
+            "Deleting the deliveries db loses the delivery records and the retries "
+            "that were waiting"
         ) from exc
     except StoreCorruptError as exc:
         raise SystemExit(
