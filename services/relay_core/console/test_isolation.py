@@ -18,6 +18,8 @@ from unittest.mock import MagicMock, patch
 import relay_core.console
 from relay_core import BrokerRelay
 from relay_core.console.api import CONSOLE_API_PREFIX
+from relay_core.console.sandbox_code import preview
+from relay_core.console.sandbox_code.sample_trades import SAMPLE_TRADES
 from relay_core.console.test_support import (
     NOTIFIERS_PATH,
     SESSION_PATH,
@@ -31,6 +33,7 @@ from relay_core.console.test_support import (
 )
 from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import OwnedNotifiers
+from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier import notify
@@ -38,6 +41,8 @@ from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.test_layers import find_modules_importing
+from relay_core.user_code_sandbox.reply import SheetRow
+from shared import BuySell, Trade
 
 _RELAYS_PATH = f"{CONSOLE_API_PREFIX}/relays"
 _NOTIFIER_PATH = f"{NOTIFIERS_PATH}/{{notifier_id}}"
@@ -46,6 +51,10 @@ _UNSAVED_TEST_PATH = f"{NOTIFIERS_PATH}/test"
 
 # The user's relay runs on the same broker as one of the admin's.
 _USERS_RELAY = "5d0c7e19"
+
+_RELAY_PATH = f"{_RELAYS_PATH}/{{relay_id}}"
+_PREVIEW_TRADES_PATH = f"{CONSOLE_API_PREFIX}/sandbox-code/preview-trades"
+_PREVIEW_PATH = f"{CONSOLE_API_PREFIX}/sandbox-code/preview"
 
 _ADMINS_URL = "https://example.com/admins-hook"
 _USERS_URL = "https://example.com/users-hook"
@@ -232,6 +241,108 @@ class TestRelaysOfAnotherUser(_TwoUsersTestCase):
             users["relays"],
             [{"id": _USERS_RELAY, "broker": "ibkr", "name": "User's account"}],
         )
+
+
+class TestLatestTradesOfAnotherUser(_TwoUsersTestCase):
+    """The admin and the user each have a latest trade, and a relay on the same broker."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self._store_trade(self.admin_owner_id, "ibkr", "admins-order")
+        self._store_trade(self.user_owner_id, _USERS_RELAY, "users-order")
+        self.user = await self._login_as_user()
+
+    def _store_trade(self, owner_id: OwnerId, relay_id: str, order_id: str) -> None:
+        trade = Trade(
+            source="flex", symbol="AAPL", assetClass="equity", side=BuySell.BUY,
+            volume=1, price=100, cost=100, fee=0, orderId=order_id,
+            timestamp="2026-01-02T10:00:00", execIds=["TX1"], fillCount=1, raw={},
+        )
+        with connect_deliveries_db(self.deliveries_db_path) as conn:
+            OwnedLatestTrades(conn, owner_id).record_trade(
+                RelayId(relay_id), trade, executed_at=100, is_made_up=False,
+            )
+
+    def _stored_order_ids(self, owner_id: OwnerId) -> list[str]:
+        with connect_deliveries_db(self.deliveries_db_path) as conn:
+            return [
+                latest.trade.orderId
+                for latest in OwnedLatestTrades(conn, owner_id).list_latest_trades()
+            ]
+
+    @_TRIED.covers("GET", _PREVIEW_TRADES_PATH)
+    async def test_list_holds_the_callers_relays_and_trades_only(self) -> None:
+        resp = await self.client.get(_PREVIEW_TRADES_PATH, headers=self.user)
+        body = await resp.json()
+        [relay] = body["relays"]
+        self.assertEqual(relay["relayId"], _USERS_RELAY)
+        [latest] = relay["latestTrades"]
+        self.assertEqual(latest["trade"]["orderId"], "users-order")
+        self.assertNotIn("admins-order", json.dumps(body))
+
+    async def test_trade_stored_for_a_relay_of_another_user_is_not_shown(self) -> None:
+        """Neither to its owner, who does not run that relay, nor to the relay's."""
+        self._store_trade(self.user_owner_id, "ibkr", "misplaced-order")
+        admin = await self._login()
+        for auth in (self.user, admin):
+            resp = await self.client.get(_PREVIEW_TRADES_PATH, headers=auth)
+            self.assertNotIn("misplaced-order", await resp.text())
+
+    @_TRIED.covers("PATCH", _RELAY_PATH)
+    async def test_setting_of_another_users_relay_answers_like_an_unknown_one(self) -> None:
+        body = {"keepsLatestTrade": False}
+        theirs = await self.client.patch(f"{_RELAYS_PATH}/ibkr", json=body, headers=self.user)
+        missing = await self.client.patch(f"{_RELAYS_PATH}/missing", json=body, headers=self.user)
+        self.assertEqual((theirs.status, missing.status), (404, 404))
+        self.assertEqual(await theirs.json(), await missing.json())
+        self.assertEqual(self._stored_order_ids(self.admin_owner_id), ["admins-order"])
+        with connect_deliveries_db(self.deliveries_db_path) as conn:
+            for owner_id in (self.admin_owner_id, self.user_owner_id):
+                self.assertEqual(
+                    OwnedLatestTrades(conn, owner_id).find_relays_keeping_none(), set(),
+                )
+
+    async def test_limits_per_minute_are_counted_per_user(self) -> None:
+        admin = await self._login()
+        change = {"keepsLatestTrade": True}
+        code = {"sandboxCode": "return [1]", "relays": []}
+        with patch.object(
+            preview, "run_user_code",
+            side_effect=lambda _code, inputs, **_: [SheetRow([1])] * len(inputs),
+        ), patch("relay_core.console.api.time.monotonic", return_value=1000.0):
+            previews, changes = [], []
+            # One more than a minute allows.
+            for _ in range(21):
+                answer = await self.client.post(_PREVIEW_PATH, json=code, headers=self.user)
+                previews.append(answer.status)
+                answer = await self.client.patch(
+                    f"{_RELAYS_PATH}/{_USERS_RELAY}", json=change, headers=self.user,
+                )
+                changes.append(answer.status)
+            self.assertEqual((previews[-1], changes[-1]), (429, 429))
+            admins_preview = await self.client.post(_PREVIEW_PATH, json=code, headers=admin)
+            admins_change = await self.client.patch(
+                f"{_RELAYS_PATH}/ibkr", json=change, headers=admin,
+            )
+        self.assertEqual((admins_preview.status, admins_change.status), (200, 200))
+
+    @_TRIED.covers("POST", _PREVIEW_PATH)
+    async def test_preview_runs_on_the_callers_trades_only(self) -> None:
+        for relays in (None, ["ibkr"], ["ibkr", _USERS_RELAY]):
+            with self.subTest(relays=relays), patch.object(
+                preview, "run_user_code",
+                side_effect=lambda _code, inputs, **_: [SheetRow([1])] * len(inputs),
+            ) as run:
+                resp = await self.client.post(
+                    _PREVIEW_PATH, json={"sandboxCode": "return [1]", "relays": relays},
+                    headers=self.user,
+                )
+                self.assertEqual(resp.status, 200, await resp.text())
+                order_ids = [
+                    user_code_input.trade.orderId
+                    for user_code_input in run.call_args.args[1][len(SAMPLE_TRADES):]
+                ]
+                self.assertEqual(order_ids, [] if relays == ["ibkr"] else ["users-order"])
 
 
 class TestDeliveriesOfAnotherUser(_TwoUsersTestCase):

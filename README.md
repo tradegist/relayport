@@ -814,6 +814,8 @@ Each call is a new trade unless `EXEC_ID` and `ORDER_ID` are given. A fill that 
 
 A relay must be loaded for the route to use. `FAKE_FILL_RELAYS=ibkr` loads one without its broker adapter (no poller, no listener, no credentials used); the `.env.local` template sets it. A relay listed in `RELAYS` accepts fake fills too, next to its real ones.
 
+A fake fill becomes the [latest trade](#latest-trades-and-the-preview-of-sandbox-code) of a relay of `FAKE_FILL_RELAYS`, marked as made up, until the next start of the relay. It never does on a relay listed in `RELAYS`.
+
 To see how the [delivery records and retries](#delivery-records-and-retries) behave, start `make dev`, open the console and add notifiers pointing anywhere (every webhook goes to the debug inbox):
 
 | You do                                                                                         | You should see in "Last delivery"                                            |
@@ -906,7 +908,7 @@ The console db is a SQLite file (`console.sqlite`) on the `relay-config` Docker 
 
 Every notifier, every connected Google account and every delivery record belongs to a user. The admin is the only user today and owns all of them.
 
-**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again) and the connected Google accounts; the retries that were waiting are then not sent, and the console no longer shows the earlier delivery records. Deleting the deliveries db loses the delivery records and the retries that were waiting.
+**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again) and the connected Google accounts; the retries that were waiting are then not sent, and the console no longer shows the earlier delivery records. Deleting the deliveries db loses the delivery records and the retries that were waiting, and turns the latest trade of every relay back on.
 
 ### Using it
 
@@ -932,7 +934,8 @@ With the console enabled, the relay encrypts these before it stores them (AES-25
 
 - the settings and secrets of every notifier: URL, signing secret, header name and value;
 - of every connected Google account: the token Google gave, the email address and Google's id of the account;
-- the payload of a delivery that waits for a retry.
+- the payload of a delivery that waits for a retry;
+- the [latest trade](#latest-trades-and-the-preview-of-sandbox-code) of each relay and source.
 
 It also replaces the dedup keys of option assignments, exercises and expiries, which contain the account id and the price, with a keyed hash. A Google account is recognised by a keyed hash of its id as well. Names, states, dates and short failure reasons stay readable, so **do not put a secret in a notifier's name**.
 
@@ -1018,6 +1021,38 @@ What this changes, and what it does not:
 
 If the deliveries db itself cannot be written, deliveries still go out. The one exception: when a notifier fails while another succeeds and the retry cannot be stored, the fills are left unmarked and the relay re-sends them, so the notifier that succeeded can receive the payload twice.
 
+### Latest trades and the preview of sandbox code
+
+> **Not visible in the console yet.** The Google Sheet notifier, for which users write this code, is being built ([plan](docs/console-plan.md)). The API below is there; the screens and the notifier are not.
+
+A user will write a little JavaScript that turns a trade into the row of a sheet. To write it, they need to see what their trades really hold: `raw` differs per broker and per source.
+
+**The latest trade.** With the console enabled, the relay keeps the latest trade it sent from each source (such as `flex` and `commissionReportEvent` for IBKR), for each relay. It is stored encrypted in the deliveries db, and only the relay's owner can read it.
+
+- The next trade from the same source replaces it. A trade over 32 KB is not kept: the earlier one stays.
+- **It can be turned off per relay** (`PATCH /relays/{id}`), which deletes what is stored for that relay. It is on by default.
+- Replays, test deliveries and preliminary fills are never kept.
+- When it cannot be stored, the trade is delivered all the same.
+- When a relay is removed from `RELAYS`, its latest trades are deleted at the next start. Whether it keeps them is remembered.
+
+**The preview** (`POST /sandbox-code/preview`) runs unsaved code on four invented trades (a stock buy, a stock sell, an option, a crypto trade) and on the user's latest trades. The code runs in the `user_code_sandbox` container, never in the relay. **On the droplet that container runs only when a Google OAuth client is set** ([Google accounts](#google-accounts)); without it a preview answers `503`. The local stack always has it.
+
+```bash
+# BASE and AUTH as in the example at the end of this section
+curl -s "$BASE/sandbox-code/preview-trades" -b "$AUTH"
+
+curl -s -X POST "$BASE/sandbox-code/preview" -b "$AUTH" \
+  -H 'X-RelayPort-Console: 1' -H 'Content-Type: application/json' \
+  -d '{"sandboxCode": "return [symbol, volume, raw.accountId ?? null]", "relays": null}'
+```
+
+- The code is the body of a function, at most 10 KB. The fields of the trade are its variables, with `broker` and `relayId`. It returns the cells of one row.
+- `relays` is `null` for the latest trades of all your relays, a list of relay ids, or `[]` for the invented trades only.
+- `results` has one entry per trade, with its `cells` or an `error` (`message`, `line`). When the code fails as a whole, for instance because it does not parse, `results` is empty and the `error` is at the top.
+- At most 25 trades fit in one run. `leftOutTradeCount` says how many of the oldest did not.
+- **A trade can have several fills** (`fillCount`). `raw` is that of the first one, while the price, volume, cost and fee cover all of them.
+- A user can run one preview at a time and 20 per minute, and change the settings of their relays 20 times per minute.
+
 ### Authentication
 
 `POST /console/api/session` with a user name and a password returns a session cookie (`HttpOnly`, `Secure`, `SameSite=Strict`, scoped to `/console`). Every other console route requires it. The relay `API_TOKEN` is **not** accepted on console routes.
@@ -1077,6 +1112,9 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | `POST`   | `/notifiers/test`       | Test delivery with the submitted, unsaved values                        |
 | `POST`   | `/notifiers/{id}/test`  | Test delivery with the saved values; an optional body is applied as a patch for the test only |
 | `GET`    | `/relays`               | Relays this instance runs, each with its `id`, `broker` and `name`      |
+| `PATCH`  | `/relays/{id}`          | Keep the relay's latest trades or not (`{"keepsLatestTrade": false}`); `false` deletes them |
+| `GET`    | `/sandbox-code/preview-trades` | The latest trades of your relays, whether each relay keeps them, and the invented trades |
+| `POST`   | `/sandbox-code/preview` | Run unsaved code on them (`{"sandboxCode": "...", "relays": null}`)     |
 | `POST`   | `/google/sign-in`       | Start a Google sign-in: returns the `address` to open and its `expiresAt` |
 | `POST`   | `/google/sign-in/complete` | Finish it with the `state`, `code` and `fileId` Google returned      |
 | `GET`    | `/google/connections`   | The Google accounts you connected                                       |

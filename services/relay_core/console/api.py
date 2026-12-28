@@ -1,13 +1,15 @@
 """What every console route handler is built with.
 
 The path prefix, the JSON error body, ``ApiError`` with ``json_errors`` (the
-top-level try/except of a handler), request-body parsing and JSON responses.
+top-level try/except of a handler), ``no_store``, the ``429`` of a limit,
+request-body parsing and JSON responses.
 Every feature's ``routes`` module imports from here; this module imports
 none of them.
 """
 
 import functools
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TypeVar
@@ -15,6 +17,7 @@ from typing import TypeVar
 from aiohttp import web
 from pydantic import BaseModel, ValidationError
 
+from .attempt_limit import AttemptLimit
 from .models import ConsoleErrorResponse
 
 log = logging.getLogger("console.api")
@@ -91,6 +94,32 @@ def json_errors(handler: Handler) -> Handler:
             return error_response(500, "Internal server error")
 
     return wrapper
+
+
+def no_store(handler: Handler) -> Handler:
+    """Forbid caching what the handler answers, its errors included.
+
+    Goes outside ``json_errors``, for an answer that holds account data.
+    """
+
+    @functools.wraps(handler)
+    async def wrapper(request: web.Request) -> web.StreamResponse:
+        response = await handler(request)
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    return wrapper
+
+
+def enforce_limit(limit: AttemptLimit, key: str, message: str) -> None:
+    """Count an attempt of *key*, and refuse it when there were too many.
+
+    Raises:
+        ApiError: The ``429``, which says when to try again.
+    """
+    wait_s = limit.register_attempt(key, time.monotonic())
+    if wait_s:
+        raise ApiError(429, message, headers={"Retry-After": str(wait_s)})
 
 
 def _field_errors(

@@ -71,6 +71,7 @@ class SandboxRefusedError(Exception):
 
     def __init__(self, code: RefusalCode) -> None:
         super().__init__(code)
+        self.code = code
 
 
 class _ReplyModel(BaseModel):

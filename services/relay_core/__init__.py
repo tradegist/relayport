@@ -78,6 +78,9 @@ class BrokerRelay:
     # its id.
     name: str
     notifiers: list[BaseNotifier]
+    # Loaded for fake fills only (FAKE_FILL_RELAYS, development only): it has
+    # no adapter, and every fill it gets is made up.
+    is_fake_fill_only: bool = False
     # Web console only (all three set by the registry, never by an adapter).
     # Whose relay it is: the admin, for a relay defined in env. Its
     # notifiers and its delivery rows have the same owner. None with the

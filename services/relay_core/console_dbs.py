@@ -9,6 +9,7 @@ polls or sends anything. With the web console off it does not run.
 import contextlib
 import logging
 import sqlite3
+from collections.abc import Collection
 from pathlib import Path
 
 from . import dedup
@@ -28,7 +29,12 @@ from .dedup.hashed_book_trade_keys import (
     has_plaintext_book_trade_keys,
     hash_stored_book_trade_keys,
 )
-from .deliveries.all_owners import encrypt_payloads_of_all_owners
+from .deliveries.all_owners import (
+    delete_made_up_latest_trades_of_all_owners,
+    encrypt_latest_trades_of_all_owners,
+    encrypt_payloads_of_all_owners,
+)
+from .deliveries.latest_trades import OwnedLatestTrades
 from .deliveries.retries import end_unreadable_retries
 from .deliveries.store import FILE_DESCRIPTION as DELIVERIES_DB_DESCRIPTION
 from .deliveries.store import connect as connect_deliveries_db
@@ -37,6 +43,7 @@ from .encryption.loaded_key import set_loaded_key
 from .encryption.stored_value import StoredValueError
 from .markers import delete_marker, read_marker, write_marker
 from .owner_id import OwnerId
+from .relay_id import RelayId
 from .stored_keys import find_stored_key_ids, refuse_unknown_keys
 from .versioned_db import (
     DeletedContentError,
@@ -110,20 +117,31 @@ def _encrypt_console_db(
         remove_deleted_content(conn, file_description=CONSOLE_DB_DESCRIPTION)
 
 
-def _encrypt_payloads(
+def _encrypt_deliveries_db(
     conn: sqlite3.Connection, keys: EncryptionKeys, *, is_key_changing: bool, now: int,
 ) -> None:
-    """The same for the payloads. A retry that cannot be read is ended."""
+    """The same for the deliveries db. A retry that cannot be read is ended.
+
+    A latest trade that cannot be read is deleted, without an alert: the next
+    trade takes its place. Made-up ones never outlive the run that made them.
+    """
     overwrite_deleted_content(conn)
     conn.execute("BEGIN IMMEDIATE")
     try:
-        result = encrypt_payloads_of_all_owners(conn, keys)
+        payloads = encrypt_payloads_of_all_owners(conn, keys)
+        delete_made_up_latest_trades_of_all_owners(conn)
+        emptied_slots = encrypt_latest_trades_of_all_owners(conn, keys)
     except BaseException:
         conn.rollback()
         raise
     conn.commit()
-    end_unreadable_retries(conn, result.unreadable, now=now)
-    if result.written_count or result.unreadable or is_key_changing:
+    end_unreadable_retries(conn, payloads.unreadable, now=now)
+    for slot in emptied_slots:
+        log.error(
+            "[%s] The latest trade from %s could not be read and was deleted",
+            slot.relay_id, slot.source,
+        )
+    if payloads.written_count or payloads.unreadable or is_key_changing:
         remove_deleted_content(conn, file_description=DELIVERIES_DB_DESCRIPTION)
 
 
@@ -166,7 +184,7 @@ def _prepare(keys: EncryptionKeys, *, is_key_changing: bool, now: int) -> OwnerI
 
     owner_id = owner_id_of_user(sync_admin_from_env(now=now))
     with connect_deliveries_db() as deliveries_conn, connect_console_db() as console_conn:
-        _encrypt_payloads(deliveries_conn, keys, is_key_changing=is_key_changing, now=now)
+        _encrypt_deliveries_db(deliveries_conn, keys, is_key_changing=is_key_changing, now=now)
         _name_key(console_conn, keys.current.key_id)
         _hash_stored_book_trade_keys(console_conn, keys)
     return owner_id
@@ -225,7 +243,7 @@ def prepare_console_dbs(*, now: int) -> OwnerId:
             "that were waiting are then not sent, and the web console no longer shows the "
             "earlier delivery records. "
             "Deleting the deliveries db loses the delivery records and the retries "
-            "that were waiting"
+            "that were waiting, and turns the latest trade of every relay back on"
         ) from exc
     except StoreCorruptError as exc:
         raise SystemExit(
@@ -251,3 +269,30 @@ def prepare_console_dbs(*, now: int) -> OwnerId:
             "needed — run `make encryption-key FINISH=1` to delete it"
         )
     return owner_id
+
+
+def delete_latest_trades_of_relays_not_loaded(
+    owner_id: OwnerId, loaded_relay_ids: Collection[RelayId],
+) -> None:
+    """Delete the latest trades of the relays *owner_id* no longer runs.
+
+    Whether such a relay keeps its latest trades stays stored, for when it
+    comes back. A failure is logged and does not stop the start: it must not
+    keep trades from being delivered, and the next start tries again.
+
+    Blocking (SQLite).
+    """
+    try:
+        with connect_deliveries_db() as conn:
+            deleted_count = OwnedLatestTrades(conn, owner_id).delete_trades_of_other_relays(
+                loaded_relay_ids,
+            )
+    except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+        # The type only: the message can hold a file path.
+        log.error(
+            "The latest trades of the relays that are not loaded could not be deleted (%s)",
+            type(exc).__name__,
+        )
+        return
+    if deleted_count:
+        log.info("Deleted %d latest trade(s) of relays that are not loaded", deleted_count)

@@ -52,7 +52,7 @@ How each package works is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### User code sandbox
 
-The Google Sheet notifier, which is being built, will let users write a little JavaScript that turns a trade into the row of a sheet:
+The Google Sheet notifier, which is being built, will let users write a little JavaScript that turns a trade into the row of a sheet. The console's API can already run it on their latest trades, as a preview:
 
 ```js
 return [symbol, volume, price];
@@ -534,9 +534,9 @@ The directories and what they are for. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 │   │   ├── notifier/              # Sends trades: what all types share, and webhook/
 │   │   ├── fx/                    # Exchange rates added to trades
 │   │   ├── routes/                # HTTP API of the relays
-│   │   ├── console/               # HTTP API of the web console: sign-in, sessions, notifiers
+│   │   ├── console/               # HTTP API of the web console: sign-in, sessions, notifiers, preview of sandbox code
 │   │   ├── console_db/            # What the console stores: users, sessions, notifiers, Google accounts
-│   │   ├── deliveries/            # What was sent to each notifier, and the retries
+│   │   ├── deliveries/            # What was sent to each notifier, the retries, and the latest trade per source
 │   │   ├── encryption/            # Encryption of the stored secrets
 │   │   ├── user_code_sandbox/     # Client of the user code sandbox
 │   │   └── tests/e2e/             # E2E tests of the relays

@@ -1,6 +1,9 @@
 """Deliveries db — SQLite persistence of what one owner's relays sent.
 
-One row per payload, relay and notifier, keyed by the owner, the relay
+This module opens the file and holds the ``deliveries`` table. The file's
+two other tables, which hold the latest trades, are in ``latest_trades.py``.
+
+``deliveries`` has one row per payload, relay and notifier, keyed by the owner, the relay
 that sent it, the payload's ``deliveryId`` and the notifier's store id.
 The relay is part of the key because ``deliveryId`` is not: two relays on
 one broker account send the same trades under the same ``deliveryId``,
@@ -57,6 +60,7 @@ from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.versioned_db import open_versioned_db
 
+from .latest_trades import create_latest_trades_schema
 from .settings import get_deliveries_db_path
 
 DeliveryState = Literal["delivered", "retrying", "failed", "skipped"]
@@ -66,13 +70,14 @@ SentDeliveryState = Literal["delivered", "retrying", "failed"]
 _STATES: tuple[DeliveryState, ...] = get_args(DeliveryState)
 _SENT_STATES: tuple[SentDeliveryState, ...] = get_args(SentDeliveryState)
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 FILE_DESCRIPTION = "The deliveries db"
 
 # Tables whose rows belong to a user: each has an ``owner_id`` column and is
-# read and written through ``OwnedDeliveries``. The file has no other table.
-OWNED_TABLES = frozenset({"deliveries"})
+# read and written through ``OwnedDeliveries`` or ``OwnedLatestTrades``. The
+# file has no other table.
+OWNED_TABLES = frozenset({"deliveries", "latest_trades", "latest_trade_settings"})
 
 # The summary counts the deliveries the relay gave up on over this window.
 RECENT_NOT_DELIVERED_WINDOW_S = 24 * 3600
@@ -155,6 +160,7 @@ def create_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS deliveries_by_notifier"
         " ON deliveries (owner_id, notifier_id, updated_at)"
     )
+    create_latest_trades_schema(conn)
 
 
 def init_db(db_path: str | None = None) -> sqlite3.Connection:

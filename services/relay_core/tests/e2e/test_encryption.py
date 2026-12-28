@@ -6,15 +6,10 @@ tests read the database files and run a command in the ``relays`` container.
 
 import json
 import secrets
-import shlex
-import subprocess
-from pathlib import Path
 
 import httpx
 
-from relay_core.tests.e2e.conftest import CONSOLE_API, E2E_COMPOSE
-
-_REPO_DIR = Path(__file__).resolve().parents[4]
+from relay_core.tests.e2e.conftest import CONSOLE_API, run_in_relays
 
 # Prints which of its arguments are readable in a file of the config volume:
 # the databases, their write-ahead files and anything else left there.
@@ -23,16 +18,6 @@ import json, pathlib, sys
 contents = [f.read_bytes() for f in pathlib.Path("/data/config").rglob("*") if f.is_file()]
 print(json.dumps([t for t in sys.argv[1:] if any(t.encode() in c for c in contents)]))
 """
-
-
-def _run_in_relays(*command: str) -> str:
-    """Run *command* in the relays container and return what it printed."""
-    result = subprocess.run(
-        [*shlex.split(E2E_COMPOSE), "exec", "-T", "relays", *command],
-        cwd=_REPO_DIR, capture_output=True, text=True, timeout=30,
-    )
-    assert result.returncode == 0, result.stderr[-2000:]
-    return result.stdout.strip()
 
 
 def test_notifier_secrets_are_not_readable_in_the_database_files(
@@ -56,7 +41,7 @@ def test_notifier_secrets_are_not_readable_in_the_database_files(
     })
     assert created.status_code == 201, created.text
     try:
-        readable = json.loads(_run_in_relays(
+        readable = json.loads(run_in_relays(
             "python", "-c", _FIND_READABLE_TEXTS,
             name, signing_secret, header_value, url_path,
         ))
@@ -70,4 +55,4 @@ def test_notifier_secrets_are_not_readable_in_the_database_files(
 
 def test_previous_key_check_runs_in_the_container() -> None:
     """``make encryption-key FINISH=1`` deletes the previous key on this answer."""
-    assert _run_in_relays("python", "-m", "relay_core.previous_key_check") == "unused"
+    assert run_in_relays("python", "-m", "relay_core.previous_key_check") == "unused"

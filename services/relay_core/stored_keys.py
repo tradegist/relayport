@@ -11,7 +11,10 @@ from relay_core.console_db.all_owners import find_key_ids_of_all_owners
 from relay_core.console_db.connection import KEY_ID_MARKER
 from relay_core.console_db.connection import MARKERS_TABLE as CONSOLE_MARKERS_TABLE
 from relay_core.console_db.settings import get_console_db_path
-from relay_core.deliveries.all_owners import find_payload_key_ids_of_all_owners
+from relay_core.deliveries.all_owners import (
+    find_latest_trade_key_ids_of_all_owners,
+    find_payload_key_ids_of_all_owners,
+)
 from relay_core.deliveries.settings import get_deliveries_db_path
 from relay_core.encryption.keys import EncryptionKeys
 from relay_core.markers import read_marker
@@ -38,6 +41,7 @@ def find_stored_key_ids() -> set[str]:
     if deliveries_db_path.exists():
         with open_read_only(deliveries_db_path) as conn:
             key_ids |= find_payload_key_ids_of_all_owners(conn)
+            key_ids |= find_latest_trade_key_ids_of_all_owners(conn)
     return key_ids
 
 

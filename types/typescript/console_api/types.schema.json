@@ -484,6 +484,511 @@
       "title": "RelayListResponse",
       "type": "object"
     },
+    "RelaySettingsPatch": {
+      "additionalProperties": false,
+      "properties": {
+        "keepsLatestTrade": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "keepsLatestTrade"
+      ],
+      "title": "RelaySettingsPatch",
+      "type": "object"
+    },
+    "RelaySettings": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "keepsLatestTrade": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "keepsLatestTrade"
+      ],
+      "title": "RelaySettings",
+      "type": "object"
+    },
+    "BuySell": {
+      "enum": [
+        "buy",
+        "sell"
+      ],
+      "title": "BuySell",
+      "type": "string"
+    },
+    "OptionContract": {
+      "additionalProperties": false,
+      "description": "Option-specific contract metadata.\n\nPopulated only on fills/trades whose ``assetClass == \"option\"``. Future\nderivatives (futures, FOPs, warrants) will get their own sibling\ncontract objects rather than reusing this one \u2014 see\n``docs/migrate-trade-models-to-discriminated-union.md`` for the planned\ndiscriminated-union evolution.",
+      "properties": {
+        "rootSymbol": {
+          "type": "string"
+        },
+        "strike": {
+          "type": "number"
+        },
+        "expiryDate": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "call",
+            "put"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "rootSymbol",
+        "strike",
+        "expiryDate",
+        "type"
+      ],
+      "title": "OptionContract",
+      "type": "object"
+    },
+    "PreviewLatestTrade": {
+      "additionalProperties": false,
+      "description": "The latest trade a relay sent from one source (``trade.source``).",
+      "properties": {
+        "isMadeUp": {
+          "type": "boolean"
+        },
+        "trade": {
+          "$ref": "#/$defs/Trade"
+        }
+      },
+      "required": [
+        "isMadeUp",
+        "trade"
+      ],
+      "title": "PreviewLatestTrade",
+      "type": "object"
+    },
+    "PreviewSampleTrade": {
+      "additionalProperties": false,
+      "description": "An invented trade. The code reads the fields of ``trade``, ``broker`` and ``relayId``.",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/SampleTradeName"
+        },
+        "broker": {
+          "$ref": "#/$defs/RelayName"
+        },
+        "relayId": {
+          "type": "string"
+        },
+        "trade": {
+          "$ref": "#/$defs/Trade"
+        }
+      },
+      "required": [
+        "name",
+        "broker",
+        "relayId",
+        "trade"
+      ],
+      "title": "PreviewSampleTrade",
+      "type": "object"
+    },
+    "RelayPreviewTrades": {
+      "additionalProperties": false,
+      "properties": {
+        "relayId": {
+          "type": "string"
+        },
+        "broker": {
+          "$ref": "#/$defs/RelayName"
+        },
+        "keepsLatestTrade": {
+          "type": "boolean"
+        },
+        "latestTrades": {
+          "items": {
+            "$ref": "#/$defs/PreviewLatestTrade"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "relayId",
+        "broker",
+        "keepsLatestTrade",
+        "latestTrades"
+      ],
+      "title": "RelayPreviewTrades",
+      "type": "object"
+    },
+    "Trade": {
+      "additionalProperties": false,
+      "description": "Aggregated trade (one or more fills for the same order).\n\nCarries the same signed-delta convention as :class:`Fill` \u2014 see the\n\"Sign convention\" table there. ``volume`` / ``cost`` / ``fee`` are the\nsums of the constituent fills, so the convention survives aggregation\nunchanged and a stream of Trades folds into a position by ``SUM``.",
+      "properties": {
+        "orderId": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        },
+        "assetClass": {
+          "enum": [
+            "equity",
+            "option",
+            "crypto",
+            "future",
+            "forex",
+            "other"
+          ],
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/BuySell"
+        },
+        "orderType": {
+          "anyOf": [
+            {
+              "enum": [
+                "market",
+                "limit",
+                "stop",
+                "stop_limit",
+                "trailing_stop"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "price": {
+          "type": "number"
+        },
+        "volume": {
+          "type": "number"
+        },
+        "cost": {
+          "type": "number"
+        },
+        "fee": {
+          "type": "number"
+        },
+        "fillCount": {
+          "type": "integer"
+        },
+        "execIds": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timestamp": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "currency": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "option": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OptionContract"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fxRate": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fxRateBase": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fxRateSource": {
+          "anyOf": [
+            {
+              "enum": [
+                "historical",
+                "latest"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "raw": {
+          "additionalProperties": true,
+          "type": "object"
+        }
+      },
+      "required": [
+        "orderId",
+        "symbol",
+        "assetClass",
+        "side",
+        "orderType",
+        "price",
+        "volume",
+        "cost",
+        "fee",
+        "fillCount",
+        "execIds",
+        "timestamp",
+        "source",
+        "currency",
+        "option",
+        "fxRate",
+        "fxRateBase",
+        "fxRateSource",
+        "raw"
+      ],
+      "title": "Trade",
+      "type": "object"
+    },
+    "PreviewTradesResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "relays": {
+          "items": {
+            "$ref": "#/$defs/RelayPreviewTrades"
+          },
+          "type": "array"
+        },
+        "samples": {
+          "items": {
+            "$ref": "#/$defs/PreviewSampleTrade"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "relays",
+        "samples"
+      ],
+      "title": "PreviewTradesResponse",
+      "type": "object"
+    },
+    "SandboxCodePreviewRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "sandboxCode": {
+          "type": "string"
+        },
+        "relays": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "sandboxCode",
+        "relays"
+      ],
+      "title": "SandboxCodePreviewRequest",
+      "type": "object"
+    },
+    "PreviewedTrade": {
+      "additionalProperties": false,
+      "description": "Which trade a result is for.",
+      "properties": {
+        "sampleName": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SampleTradeName"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "isMadeUp": {
+          "type": "boolean"
+        },
+        "relayId": {
+          "type": "string"
+        },
+        "broker": {
+          "$ref": "#/$defs/RelayName"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        },
+        "symbol": {
+          "type": "string"
+        },
+        "timestamp": {
+          "type": "string"
+        },
+        "fillCount": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "sampleName",
+        "isMadeUp",
+        "relayId",
+        "broker",
+        "source",
+        "symbol",
+        "timestamp",
+        "fillCount"
+      ],
+      "title": "PreviewedTrade",
+      "type": "object"
+    },
+    "SandboxCodeError": {
+      "additionalProperties": false,
+      "description": "Why the code gave nothing. The text comes from the user's code.",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "message",
+        "line"
+      ],
+      "title": "SandboxCodeError",
+      "type": "object"
+    },
+    "SandboxCodePreviewResult": {
+      "additionalProperties": false,
+      "description": "What the code gave for one trade: either ``cells`` or an ``error``.",
+      "properties": {
+        "trade": {
+          "$ref": "#/$defs/PreviewedTrade"
+        },
+        "cells": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "maxLength": 1000,
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SandboxCodeError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "trade",
+        "cells",
+        "error"
+      ],
+      "title": "SandboxCodePreviewResult",
+      "type": "object"
+    },
+    "SandboxCodePreviewResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "results": {
+          "items": {
+            "$ref": "#/$defs/SandboxCodePreviewResult"
+          },
+          "type": "array"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SandboxCodeError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "leftOutTradeCount": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "results",
+        "error",
+        "leftOutTradeCount"
+      ],
+      "title": "SandboxCodePreviewResponse",
+      "type": "object"
+    },
     "GoogleSignInRequest": {
       "additionalProperties": false,
       "properties": {
@@ -751,9 +1256,28 @@
       ],
       "type": "string"
     },
+    "Source": {
+      "enum": [
+        "commissionReportEvent",
+        "execDetailsEvent",
+        "flex",
+        "rest_poll",
+        "ws_execution"
+      ],
+      "type": "string"
+    },
     "NotifierType": {
       "enum": [
         "webhook"
+      ],
+      "type": "string"
+    },
+    "SampleTradeName": {
+      "enum": [
+        "crypto",
+        "option",
+        "stock_buy",
+        "stock_sell"
       ],
       "type": "string"
     },
@@ -803,6 +1327,21 @@
       "$ref": "#/$defs/RelayListResponse"
     },
     {
+      "$ref": "#/$defs/RelaySettingsPatch"
+    },
+    {
+      "$ref": "#/$defs/RelaySettings"
+    },
+    {
+      "$ref": "#/$defs/PreviewTradesResponse"
+    },
+    {
+      "$ref": "#/$defs/SandboxCodePreviewRequest"
+    },
+    {
+      "$ref": "#/$defs/SandboxCodePreviewResponse"
+    },
+    {
       "$ref": "#/$defs/GoogleSignInRequest"
     },
     {
@@ -834,6 +1373,12 @@
     },
     {
       "$ref": "#/$defs/RelayName"
+    },
+    {
+      "$ref": "#/$defs/SampleTradeName"
+    },
+    {
+      "$ref": "#/$defs/Source"
     }
   ]
 }

@@ -188,6 +188,8 @@ class _StartupMocks:
     build_integration: MagicMock
     integration: Integration
     integration_job: AsyncMock
+    delete_latest_trades: MagicMock
+    start_latest_trade_recorder: MagicMock
 
 
 async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _StartupMocks:
@@ -199,6 +201,10 @@ async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _St
          patch("relay_core.main.hide_request_urls_in_logs") as hide_urls, \
          patch("relay_core.main.prepare_console_dbs", return_value=_ADMIN) as prepare, \
          patch("relay_core.main.load_relays", return_value=[]) as load_relays, \
+         patch(
+             "relay_core.main.delete_latest_trades_of_relays_not_loaded",
+         ) as delete_latest_trades, \
+         patch("relay_core.main.start_latest_trade_recorder") as start_recorder, \
          patch("relay_core.main.init_relays"), \
          patch("relay_core.main.start_api_server", new_callable=AsyncMock) as start_api, \
          patch(
@@ -217,7 +223,7 @@ async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _St
             await task
     return _StartupMocks(
         hide_urls, prepare, load_relays, validate, worker, start_api, build_integration,
-        integration, integration_job,
+        integration, integration_job, delete_latest_trades, start_recorder,
     )
 
 
@@ -238,6 +244,18 @@ class TestDeliveryRetryWorkerStartup(unittest.IsolatedAsyncioTestCase):
         mocks = await _start_amain(self, "false")
         mocks.validate_delivery_settings.assert_not_called()
         mocks.delivery_retry_worker.assert_not_called()
+
+
+class TestLatestTradesAtStartup(unittest.IsolatedAsyncioTestCase):
+    async def test_kept_with_the_web_console_on(self) -> None:
+        mocks = await _start_amain(self, "true")
+        mocks.start_latest_trade_recorder.assert_called_once_with()
+        mocks.delete_latest_trades.assert_called_once_with(_ADMIN, [])
+
+    async def test_neither_kept_nor_deleted_with_the_web_console_off(self) -> None:
+        mocks = await _start_amain(self, "false")
+        mocks.start_latest_trade_recorder.assert_not_called()
+        mocks.delete_latest_trades.assert_not_called()
 
 
 class TestIntegrationsAtStartup(unittest.IsolatedAsyncioTestCase):

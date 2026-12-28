@@ -21,12 +21,11 @@ from integrations.google.errors import (
     WrongAccountError,
 )
 from relay_core.console.api import ApiError
+from relay_core.console.call_queue import CallQueueFullError
 from relay_core.console_db.google_connections import (
     OwnerNotFoundError,
     TooManyGoogleConnectionsError,
 )
-
-from .call_queue import GoogleCallQueueFullError
 
 log = logging.getLogger("console.google")
 
@@ -87,7 +86,7 @@ def google_errors_as_api_errors() -> Iterator[None]:
     except GoogleUnavailableError as exc:
         log.warning("Google could not be used: %s", exc)
         raise ApiError(502, "Google did not answer as expected. Try again later") from None
-    except GoogleCallQueueFullError:
+    except CallQueueFullError:
         log.warning("Request refused: too many calls to Google in progress")
         raise ApiError(
             429, "Too many requests at the moment. Try again in a few seconds",

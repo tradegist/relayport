@@ -31,6 +31,8 @@ class ConsoleState:
     # Login attempts, by client.
     login_limit: AttemptLimit
     password_checks: PasswordCheckQueue
+    # Changes of a relay's settings, by owner.
+    relay_change_limit: AttemptLimit
 
     def relays_of(self, owner_id: OwnerId) -> dict[RelayId, "BrokerRelay"]:
         """Return the running relays of one owner, keyed by relay id."""

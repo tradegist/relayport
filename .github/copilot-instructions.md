@@ -19,6 +19,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - **Verify Markdown table integrity after every edit.** Count column dividers on changed row(s) AND header/separator rows — all must match. Known failure modes: (1) bare `|` inside a cell splits the row — escape as `\|` or rewrite; (2) extra `| ----- |` in separator. Sanity check: `awk -F'\|' 'NR>=START && NR<=END { print NR": "NF" cells" }' file.md`.
 - **Update README.md when changing public interfaces.** CLI commands, Makefile targets, API endpoints, env vars.
 - **Update CONTRIBUTING.md when the project's shape changes.** It is how an outside developer learns how RelayPort is built. A new, renamed or removed service, package or make target, or a change in how the parts work together, updates its architecture section, diagrams, command list and structure in the same change.
+- **Update the `add-relay-adapter` skill when what an adapter needs changes.** It is the checklist for the next broker, and nothing fails when it is out of date. In the same change, update `.claude/skills/add-relay-adapter/SKILL.md` whenever you add something to one adapter that every adapter needs (a file, a test, a function), change the contract (`BrokerRelay`, `PollerConfig`, `ListenerConfig`, `Fill`, `Trade`), or add a table or list with one entry per broker, wherever it is. Something added to both `ibkr/` and `kraken/` is the usual sign.
 
 ## Security Rules (MANDATORY)
 

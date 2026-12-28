@@ -239,6 +239,7 @@ class TestFakeFillRelays(unittest.TestCase):
         with self._env(FAKE_FILL_RELAYS="kraken"):
             relays = load_relays()
         self.assertEqual([relay.name for relay in relays], ["ibkr", "kraken"])
+        self.assertEqual([relay.is_fake_fill_only for relay in relays], [False, True])
         self.assertGreaterEqual(len(relays[0].poller_configs), 1)
         self.assertEqual(relays[1].poller_configs, [])
 

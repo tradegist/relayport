@@ -4,9 +4,10 @@ Registers every feature's routes on the application. All of them are under
 ``CONSOLE_API_PREFIX``, and all but the login need a session, which
 ``auth.middleware.console_auth_middleware`` checks:
 
-    auth.routes       /session
-    notifiers.routes  /notifiers
-    relays            /relays
+    auth.routes          /session
+    notifiers.routes     /notifiers
+    relays               /relays
+    sandbox_code.routes  /sandbox-code
 
 A new feature adds its ``routes`` module and one call in ``setup_console``. The
 endpoints of an external service come with its ``Integration``.
@@ -29,7 +30,8 @@ from .auth.routes import register_session_routes
 from .auth.settings import get_admin_sign_in_name, get_console_password, get_session_ttl_s
 from .auth.sign_in_limits import LOGIN_WINDOW_S, MAX_LOGIN_ATTEMPTS, PasswordCheckQueue
 from .notifiers.routes import register_notifier_routes
-from .relays import register_relay_routes
+from .relays import MAX_RELAY_CHANGES_PER_MINUTE, register_relay_routes
+from .sandbox_code.routes import register_sandbox_code_routes
 from .state import CONSOLE_STATE_KEY, ConsoleState
 
 if TYPE_CHECKING:
@@ -64,11 +66,13 @@ def setup_console(
         mutation_lock=asyncio.Lock(),
         login_limit=AttemptLimit(MAX_LOGIN_ATTEMPTS, LOGIN_WINDOW_S),
         password_checks=PasswordCheckQueue(),
+        relay_change_limit=AttemptLimit(MAX_RELAY_CHANGES_PER_MINUTE, 60),
     )
 
     register_session_routes(app.router)
     register_notifier_routes(app.router)
     register_relay_routes(app.router)
+    register_sandbox_code_routes(app)
     for integration in integrations:
         integration.register_routes(app)
 

@@ -7,6 +7,8 @@ Stack must be up: make e2e-up
 """
 
 import os
+import shlex
+import subprocess
 from collections.abc import Iterator
 from http.cookies import SimpleCookie
 from pathlib import Path
@@ -14,13 +16,15 @@ from pathlib import Path
 import httpx
 import pytest
 
+_REPO_DIR = Path(__file__).resolve().parents[4]
+
 BASE_URL = "http://localhost:15011"
 API_TOKEN = "test-token"
 
 
 def _load_env_test() -> None:
     """Load .env.test into os.environ (simple key=value, no overwrite)."""
-    env_file = Path(__file__).resolve().parents[4] / ".env.test"
+    env_file = _REPO_DIR / ".env.test"
     if not env_file.is_file():
         return
     for line in env_file.read_text().splitlines():
@@ -56,6 +60,21 @@ E2E_COMPOSE = (
     "docker compose -f docker-compose.yml -f docker-compose.test.yml "
     "-p relayport-test --env-file .env.test"
 )
+
+
+def run_compose(*args: str) -> str:
+    """Run a Compose command on the test stack and return what it printed."""
+    result = subprocess.run(
+        [*shlex.split(E2E_COMPOSE), *args],
+        cwd=_REPO_DIR, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr[-2000:]
+    return result.stdout.strip()
+
+
+def run_in_relays(*command: str) -> str:
+    """Run *command* in the relays container and return what it printed."""
+    return run_compose("exec", "-T", "relays", *command)
 
 
 # ---------------------------------------------------------------------------

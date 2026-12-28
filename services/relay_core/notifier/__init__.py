@@ -9,6 +9,10 @@ from datetime import UTC, datetime
 from pydantic import BaseModel
 
 from relay_core.alerter import send_alert
+from relay_core.deliveries.latest_trade_recorder import (
+    LatestTradeKind,
+    hand_over_latest_trades,
+)
 from relay_core.deliveries.recorder import (
     DeliveryRecorder,
     PausedNotifier,
@@ -395,6 +399,7 @@ def notify(
     owner_id: OwnerId | None = None,
     record_deliveries: bool = False,
     paused_notifiers: Sequence[PausedNotifier] = (),
+    latest_trade_kind: LatestTradeKind | None = "real",
 ) -> None:
     """Dispatch payload to all configured notifiers.
 
@@ -413,7 +418,9 @@ def notify(
     fully optional (silent no-op when alert env vars are unset).
 
     ``record_deliveries`` (web console only) writes one deliveries db row
-    per notifier and changes two things:
+    per notifier. It also has the latest trade of each source kept for the
+    relay's owner, whatever becomes of the delivery: as *latest_trade_kind*,
+    or not at all when that is None. And it changes two things:
 
     * A notifier whose failure can be retried later while another succeeds
       is queued in the deliveries db, and the delivery retry worker sends
@@ -455,6 +462,10 @@ def notify(
         raise RuntimeError(
             f"Cannot record delivery {payload.deliveryId}: notify() was called "
             "with record_deliveries but without the relay id or its owner"
+        )
+    if latest_trade_kind is not None:
+        hand_over_latest_trades(
+            payload.data, owner_id=owner_id, relay_id=relay_id, kind=latest_trade_kind,
         )
     with open_delivery_recorder(
         owner_id=owner_id, relay_id=relay_id, delivery_id=payload.deliveryId,
