@@ -28,6 +28,7 @@ docs/
     market_data.instructions.md
     debug.instructions.md
     console_ui.instructions.md
+    user_code_sandbox.instructions.md
     shared.instructions.md
     infra.instructions.md
     types.instructions.md
@@ -40,6 +41,7 @@ services/relays/kraken/CLAUDE.md
 services/market_data/CLAUDE.md
 services/debug/CLAUDE.md
 services/console_ui/CLAUDE.md
+services/user_code_sandbox/CLAUDE.md
 services/shared/CLAUDE.md
 infra/CLAUDE.md
 types/CLAUDE.md
@@ -50,10 +52,11 @@ types/CLAUDE.md
   export-new-model-to-types/SKILL.md
 ```
 
-The `applyTo:` glob for each Copilot instruction file lives in its YAML frontmatter — that's the source of truth. Most match the obvious directory (e.g. `services/relays/ibkr/**`), but three intentionally cover paths beyond it:
+The `applyTo:` glob for each Copilot instruction file lives in its YAML frontmatter — that's the source of truth. Most match the obvious directory (e.g. `services/relays/ibkr/**`), but four intentionally cover paths beyond it:
 
 - `cli.instructions.md` → `cli/**,Makefile,docker-compose*.yml,env_examples/**,terraform/**` (the CLI owns deploy, env templates, and IaC, so the same rules apply to all of them).
 - `infra.instructions.md` → `infra/**,docker-compose*.yml` (Caddy snippet + compose changes are paired).
+- `user_code_sandbox.instructions.md` → `services/user_code_sandbox/**,services/relay_core/user_code_sandbox/**` (both ends of one socket, neither of which trusts the other).
 - `types.instructions.md` → `types/**,schema_gen.py,gen_ts_barrels.py,gen_python_types.py` (the generators are part of the same contract).
 
 When in doubt, read the frontmatter.

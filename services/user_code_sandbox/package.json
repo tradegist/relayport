@@ -1,0 +1,29 @@
+{
+  "name": "relayport-user-code-sandbox",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Runs the JavaScript that users write for their sheet columns, isolated from everything else",
+  "type": "module",
+  "engines": {
+    "node": ">=24.12.0"
+  },
+  "scripts": {
+    "start": "node src/supervisor.ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "prettier --write --log-level warn . && eslint . --max-warnings 0",
+    "test": "TZ=UTC node --expose-gc --test \"src/**/*.test.ts\""
+  },
+  "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.32.0",
+    "quickjs-emscripten-core": "0.32.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.0.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "prettier": "3.10.3",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}

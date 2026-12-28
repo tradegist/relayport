@@ -1,0 +1,4 @@
+# Installed packages are never formatted; the Python tests are ruff's.
+node_modules/
+package-lock.json
+tests/

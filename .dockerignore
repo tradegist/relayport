@@ -29,3 +29,10 @@ services/debug/**/__pycache__/
 # Web console: only the pre-built bundle and the file server config.
 !services/console_ui/Caddyfile
 !services/console_ui/dist/**
+
+# User code sandbox: its source and the locked list of its packages.
+!services/user_code_sandbox/package.json
+!services/user_code_sandbox/package-lock.json
+!services/user_code_sandbox/.npmrc
+!services/user_code_sandbox/src/**
+services/user_code_sandbox/src/**/*.test.ts

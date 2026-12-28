@@ -17,6 +17,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 | `services/market_data/` | [services/market_data/CLAUDE.md](services/market_data/CLAUDE.md) — Yahoo client, error hierarchy |
 | `services/debug/` | [services/debug/CLAUDE.md](services/debug/CLAUDE.md) |
 | `services/console_ui/` | [services/console_ui/CLAUDE.md](services/console_ui/CLAUDE.md) — web console UI (React): generated API types, write-only secrets, tests, image |
+| `services/user_code_sandbox/` | [services/user_code_sandbox/CLAUDE.md](services/user_code_sandbox/CLAUDE.md) — runs users' code (hostile): engine, limits, container, attack tests |
 | `services/shared/` | [services/shared/CLAUDE.md](services/shared/CLAUDE.md) |
 | `infra/` | [infra/CLAUDE.md](infra/CLAUDE.md) — Caddy snippets, `route_prefixes` |
 | `types/` | [types/CLAUDE.md](types/CLAUDE.md) — TS + Python types regeneration |
@@ -34,13 +35,14 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 - **No unused imports.** After any edit, verify every `import` is used. Remove what isn't.
 - **No `__all__`.** All imports are explicit (`from module import X`); star-imports are never used.
 - **No `assert` for runtime guards.** `assert` is stripped under `python -O`. Use `if … raise RuntimeError(...)` (or `die()`) for invariants that must hold at runtime.
-- **Run `make lint` after every code change.** Ruff enforces unused imports (F401), import ordering (I001), unused variables, bugbear pitfalls, and modern idioms. `make lint FIX=1` auto-fixes safe issues. It also formats the web console (`services/console_ui/`) with Prettier — it rewrites files there — and CI fails if lint or tests leave any `git diff`.
+- **Run `make lint` after every code change.** Ruff enforces unused imports (F401), import ordering (I001), unused variables, bugbear pitfalls, and modern idioms. `make lint FIX=1` auto-fixes safe issues. It also formats the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier — it rewrites files there — and CI fails if lint or tests leave any `git diff`.
 - **Centralise env var reads into typed getter functions.** Each env var is read in exactly one place — a getter in the module that owns it (e.g. `_get_flex_token()` in `relays/ibkr/__init__.py`). Getters apply `.strip()` and type conversion. Never call `os.environ.get()` inline outside a getter.
 - **Getters must validate and fail fast.** Every getter must validate and `raise SystemExit("<descriptive message>")` on bad input — never propagate silently. Wrap `int()` / `float()` in `try/except ValueError`. Check emptiness on required strings. Callers should never have to validate a getter's return value.
 - **Prefer pure functions over side-effect functions.** Never write `apply_*()` / `set_*()` that silently mutates `os.environ`, globals, or module-level caches. Compute and return; let the caller decide. If a side-effect is truly unavoidable, add an inline comment at every call site: `# Mutates X to enable Y`.
 - **Never bulk-set `os.environ` with empty-string fallbacks.** `os.environ[key] = env(name, "")` silently overrides downstream defaults (e.g. Terraform `variable` defaults, library config) with empty strings, breaking `tonumber()`, validation blocks, and non-string parsing. Only export when source value is present and non-empty; `os.environ.pop(key, None)` otherwise.
 - **Verify Markdown table integrity after every edit.** Insert/rewrite a `|`-delimited row → count column dividers on the changed row AND the header/separator rows. All must match. Two known failure modes: (1) a bare `|` inside a cell (`HH:MM AM|PM`) splits the row — escape as `\|` or rewrite (`HH:MM AM/PM`); (2) an extra `| ----- |` segment in a separator row. Sanity check: `awk -F'\|' 'NR>=START && NR<=END { print NR": "NF" cells" }' README.md` — every row must report the same `NF`.
 - **Update README.md when changing public interfaces.** CLI commands, Makefile targets, API endpoints, env vars — reflect the change.
+- **Update CONTRIBUTING.md when the project's shape changes.** It is how an outside developer learns how RelayPort is built. A new, renamed or removed service, package or make target, or a change in how the parts work together, updates its architecture section, diagrams, command list and structure in the same change.
 
 ## Security Rules (MANDATORY)
 
@@ -58,7 +60,7 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
 ## Type Safety (MANDATORY)
 
 - **Python >= 3.11.** Uses `X | None` union syntax natively (no `from __future__ import annotations`). Docker images use `python:3.11-slim`.
-- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. `make typecheck` also runs `tsc --noEmit` on `types/typescript/`. All three also cover the web console UI in `services/console_ui/` (tsc, Vitest, ESLint), which needs Node.js and installs its npm dependencies on first use.
+- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. `make typecheck` also runs `tsc --noEmit` on `types/typescript/`. All three also cover the web console UI in `services/console_ui/` (tsc, Vitest, ESLint) and `services/user_code_sandbox/` (tsc, node:test, ESLint), which need Node.js and install their npm dependencies on first use.
 - **Run E2E tests after modifying any E2E test OR infrastructure file** (`docker-compose*.yml`, `Dockerfile`, `Caddyfile`, anything under `infra/`). Workflow:
   1. `make e2e-up` — start the stack (idempotent).
   2. `make e2e-run` — run tests.

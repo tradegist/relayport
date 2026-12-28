@@ -11,13 +11,14 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - **No unused imports.** After any edit, verify every `import` is used. Remove what isn't.
 - **No `__all__`.** All imports are explicit (`from module import X`); star-imports are never used.
 - **No `assert` for runtime guards.** `assert` is stripped under `python -O`. Use `if … raise RuntimeError(...)` (or `die()`) for invariants that must hold at runtime.
-- **Run `make lint` after every code change.** Ruff enforces unused imports, import ordering, unused variables, bugbear pitfalls, modern idioms. `make lint FIX=1` auto-fixes safe issues. It also formats the web console (`services/console_ui/`) with Prettier — it rewrites files there — and CI fails if lint or tests leave any `git diff`.
+- **Run `make lint` after every code change.** Ruff enforces unused imports, import ordering, unused variables, bugbear pitfalls, modern idioms. `make lint FIX=1` auto-fixes safe issues. It also formats the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier — it rewrites files there — and CI fails if lint or tests leave any `git diff`.
 - **Centralise env var reads into typed getter functions.** Each env var is read in exactly one place — a getter in the module that owns it. Getters apply `.strip()` and type conversion. Never call `os.environ.get()` inline outside a getter.
 - **Getters must validate and fail fast.** Every getter must validate and `raise SystemExit("<descriptive message>")` on bad input. Wrap `int()`/`float()` in `try/except ValueError`. Check emptiness on required strings. Callers should never have to validate a getter's return value.
 - **Prefer pure functions over side-effect functions.** Never write `apply_*()` / `set_*()` that silently mutates `os.environ`, globals, or module-level caches. Compute and return; let the caller decide. If unavoidable, add an inline comment at every call site: `# Mutates X to enable Y`.
 - **Never bulk-set `os.environ` with empty-string fallbacks.** `os.environ[key] = env(name, "")` silently overrides downstream defaults with empty strings. Only export when source is present and non-empty; `os.environ.pop(key, None)` otherwise.
 - **Verify Markdown table integrity after every edit.** Count column dividers on changed row(s) AND header/separator rows — all must match. Known failure modes: (1) bare `|` inside a cell splits the row — escape as `\|` or rewrite; (2) extra `| ----- |` in separator. Sanity check: `awk -F'\|' 'NR>=START && NR<=END { print NR": "NF" cells" }' file.md`.
 - **Update README.md when changing public interfaces.** CLI commands, Makefile targets, API endpoints, env vars.
+- **Update CONTRIBUTING.md when the project's shape changes.** It is how an outside developer learns how RelayPort is built. A new, renamed or removed service, package or make target, or a change in how the parts work together, updates its architecture section, diagrams, command list and structure in the same change.
 
 ## Security Rules (MANDATORY)
 
@@ -35,7 +36,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 ## Type Safety (MANDATORY)
 
 - **Python >= 3.11.** Uses `X | None` natively (no `from __future__ import annotations`). Docker uses `python:3.11-slim`.
-- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. All three also cover the web console UI in `services/console_ui/` (tsc, Vitest, ESLint), which needs Node.js and installs its npm dependencies on first use.
+- **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. All three also cover the web console UI in `services/console_ui/` (tsc, Vitest, ESLint) and `services/user_code_sandbox/` (tsc, node:test, ESLint), which need Node.js and install their npm dependencies on first use.
 - **Run E2E tests after modifying any E2E test OR infrastructure file** (`docker-compose*.yml`, `Dockerfile`, `Caddyfile`, anything under `infra/`). Workflow: `make e2e-up` → `make e2e-run` → fix → repeat → `make e2e-down` only after pass.
 - **Every Python file must be covered by `make typecheck`.** New module → add to the mypy invocation in Makefile. Files inside an existing whole-directory target (`cli/`, `services/relay_core/`) are covered automatically.
 - **Register new modules in `pyproject.toml`** (`testpaths`, `tool.ruff.src`, `known-first-party`, Makefile `lint:`/`typecheck:`). Exception: `cli/` is already whole-directory.

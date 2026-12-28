@@ -1,4 +1,4 @@
-.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill encryption-key test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down local-up local-down dev logs stats ssh help console-deps console-lint console-typecheck console-test console-build console-dev
+.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill encryption-key test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint e2e e2e-up e2e-run e2e-down local-up local-down dev logs stats ssh help user-code-sandbox-deps user-code-sandbox-lint user-code-sandbox-typecheck user-code-sandbox-test user-code-sandbox-attack console-deps console-lint console-typecheck console-test console-build console-dev
 
 PROJECT = relayport
 PYTHON ?= .venv/bin/python3
@@ -13,6 +13,9 @@ CONSOLE_DIR = services/console_ui
 # npm rewrites this file on every install, so it is newer than the lockfile
 # exactly when node_modules matches it.
 CONSOLE_DEPS = $(CONSOLE_DIR)/node_modules/.package-lock.json
+# User code sandbox (Node, QuickJS). Its npm scripts are wrapped by the user-code-sandbox-* targets.
+USER_CODE_SANDBOX_DIR = services/user_code_sandbox
+USER_CODE_SANDBOX_DEPS = $(USER_CODE_SANDBOX_DIR)/node_modules/.package-lock.json
 E2E_ENV = .env.test
 # SITE_DOMAIN / API_TOKEN / MD_API_TOKEN live in $(E2E_ENV) (see env_examples/env.test):
 # the base compose ${VAR:?...} guards are satisfied via --env-file, so no inline exports.
@@ -177,24 +180,25 @@ types: ## Regenerate TypeScript + Python types from Pydantic models
 	$(PYTHON) gen_python_types.py
 	$(PYTHON) -m ruff check types/python/relayport_types/ --fix --quiet
 
-test: console-test ## Run unit tests (Python + web console)
+test: console-test user-code-sandbox-test ## Run unit tests (Python + web console + user code sandbox)
 	PYTHONPATH=.:services:services/relay_core:services/debug $(PYTHON) -m pytest -v
 
-typecheck: console-typecheck ## Run mypy strict type checking (+ tsc on the types package and the web console)
+typecheck: console-typecheck user-code-sandbox-typecheck ## Run mypy strict type checking (+ tsc on the types package, the web console and the user code sandbox)
 	MYPYPATH=services/relay_core:services $(PYTHON) -m mypy cli/
 	MYPYPATH=services $(PYTHON) -m mypy services/shared/
 	MYPYPATH=services $(PYTHON) -m mypy services/relay_core/
 	MYPYPATH=services $(PYTHON) -m mypy services/relays/
 	MYPYPATH=services/debug $(PYTHON) -m mypy services/debug/
 	MYPYPATH=services $(PYTHON) -m mypy services/market_data/
+	MYPYPATH=services $(PYTHON) -m mypy services/user_code_sandbox/tests/
 	$(PYTHON) -m mypy schema_gen.py
 	$(PYTHON) -m mypy gen_python_types.py
 	$(PYTHON) -m mypy gen_ts_barrels.py
 	$(PYTHON) -m mypy types/python/relayport_types/
 	$(TSC) --noEmit -p types/typescript/
 
-lint: console-lint ## Run ruff linter (use FIX=1 to auto-fix) + format (Prettier) and lint (ESLint) the web console
-	$(PYTHON) -m ruff check services/shared/ services/relay_core/ services/relays/ services/debug/ services/market_data/ cli/ schema_gen.py gen_python_types.py gen_ts_barrels.py types/python/relayport_types/ $(if $(FIX),--fix)
+lint: console-lint user-code-sandbox-lint ## Run ruff linter (use FIX=1 to auto-fix) + format (Prettier) and lint (ESLint) the web console and the user code sandbox
+	$(PYTHON) -m ruff check services/shared/ services/relay_core/ services/relays/ services/debug/ services/market_data/ services/user_code_sandbox/tests/ cli/ schema_gen.py gen_python_types.py gen_ts_barrels.py types/python/relayport_types/ $(if $(FIX),--fix)
 	@if grep -rn '__all__' services/ types/ cli/ --include='*.py' --exclude-dir=node_modules; then echo "ERROR: __all__ is banned — use explicit re-exports"; exit 1; fi
 
 $(CONSOLE_DEPS): $(CONSOLE_DIR)/package.json $(CONSOLE_DIR)/package-lock.json
@@ -218,6 +222,29 @@ console-build: $(CONSOLE_DEPS) ## Build the web console bundle into services/con
 
 console-dev: $(CONSOLE_DEPS) ## Run the web console dev server on :5173 (API=http://localhost:15011 to pick the backend)
 	cd $(CONSOLE_DIR) && $(if $(API),CONSOLE_API_TARGET=$(API)) npm run dev
+
+$(USER_CODE_SANDBOX_DEPS): $(USER_CODE_SANDBOX_DIR)/package.json $(USER_CODE_SANDBOX_DIR)/package-lock.json
+	@command -v npm >/dev/null 2>&1 || { echo "ERROR: npm not found — the user code sandbox's checks need Node.js 24.12+ (https://nodejs.org)"; exit 1; }
+	cd $(USER_CODE_SANDBOX_DIR) && npm ci
+	@touch $@
+
+user-code-sandbox-deps: $(USER_CODE_SANDBOX_DEPS) ## Install the user code sandbox's npm dependencies (only when the lockfile changed)
+
+user-code-sandbox-lint: $(USER_CODE_SANDBOX_DEPS) ## Format (Prettier, rewrites files) then lint (ESLint) the user code sandbox
+	cd $(USER_CODE_SANDBOX_DIR) && npm run --silent lint
+
+user-code-sandbox-typecheck: $(USER_CODE_SANDBOX_DEPS) ## Type-check the user code sandbox (tsc)
+	cd $(USER_CODE_SANDBOX_DIR) && npm run --silent typecheck
+
+user-code-sandbox-test: $(USER_CODE_SANDBOX_DEPS) ## Run the user code sandbox's unit tests (node:test)
+	cd $(USER_CODE_SANDBOX_DIR) && npm run --silent test
+
+# Needs Docker, no relay and no secret: CI runs it. The container stays up.
+user-code-sandbox-attack: ## Attack the real user code sandbox container (its E2E tests)
+	@test -f $(E2E_ENV) || { echo "ERROR: $(E2E_ENV) not found — cp env_examples/env.test .env.test"; exit 1; }
+	$(E2E_COMPOSE) build user_code_sandbox relays
+	$(E2E_COMPOSE) up -d --force-recreate --no-deps user_code_sandbox
+	PYTHONPATH=services $(PYTHON) -m pytest $(USER_CODE_SANDBOX_DIR)/tests/e2e/ -v
 
 local-up: ## Start full stack locally (no TLS, direct port access)
 	@$(auto_debug_replicas); $(LOCAL_COMPOSE) up -d --build && { $(local_urls); echo ""; }
@@ -253,7 +280,7 @@ dev: $(LOCAL_ENV) $(LOCAL_KEY) $(CONSOLE_DEPS) ## Local dev: stack + backend res
 	trap cleanup EXIT; trap 'exit 0' INT TERM; \
 	(cd $(CONSOLE_DIR) && npm run dev)
 
-e2e-up: $(E2E_KEY) ## Start E2E test stack (relays + debug)
+e2e-up: $(E2E_KEY) ## Start E2E test stack (relays + debug + user code sandbox)
 	@test -f $(E2E_ENV) || { echo "ERROR: $(E2E_ENV) not found — cp env_examples/env.test .env.test and set real paper-account values"; exit 1; }
 	@if curl -sf http://localhost:15011/health | grep -q '"status": "ok"'; then \
 		echo "Stack already running and connected"; \
@@ -278,8 +305,8 @@ e2e-down: ## Stop and remove E2E test stack
 	$(E2E_COMPOSE_DOWN) down
 
 e2e-run: $(E2E_KEY) ## Run E2E tests (stack must be up; recreates containers to pick up .env.test changes)
-	@$(E2E_COMPOSE) up -d --force-recreate --wait relays debug > /dev/null 2>&1
-	$(PYTHON) -m pytest services/relay_core/tests/e2e/ -v
+	@$(E2E_COMPOSE) up -d --force-recreate --wait relays debug user_code_sandbox > /dev/null 2>&1
+	$(PYTHON) -m pytest services/relay_core/tests/e2e/ $(USER_CODE_SANDBOX_DIR)/tests/e2e/ -v
 
 e2e: ## Run E2E tests (starts/stops stack automatically)
 	@test -f $(E2E_ENV) || { echo "ERROR: $(E2E_ENV) not found — cp env_examples/env.test .env.test and set real paper-account values"; exit 1; }

@@ -1,0 +1,172 @@
+"""What the relay accepts as a reply from the user code sandbox.
+
+The container runs hostile code, so its reply is read as if that code had
+written it: a strict model, a limited size, and no value that JSON or Python
+would let through and a later step would choke on.
+"""
+
+import unicodedata
+from dataclasses import dataclass
+from typing import Annotated, Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from relay_core.user_code_sandbox.limits import (
+    MAX_CELL_CHARACTERS,
+    MAX_CELLS,
+    MAX_ERROR_CHARACTERS,
+    MAX_ROW_CHARACTERS,
+    MAX_TRADES,
+)
+
+RunKind = Literal["delivery", "preview"]
+
+_Text = Annotated[str, Field(max_length=MAX_CELL_CHARACTERS)]
+_Number = Annotated[float, Field(allow_inf_nan=False)]
+Cell = _Text | _Number | bool | None
+
+
+@dataclass(frozen=True)
+class SheetRow:
+    """The cells the code returned for one trade."""
+
+    cells: list[Cell]
+
+
+@dataclass(frozen=True)
+class SheetRowError:
+    """Why the code gave no row for one trade. For the user, never for the logs."""
+
+    message: str
+    # The line of the user's code, when known.
+    line: int | None
+
+
+class InvalidReplyError(Exception):
+    """The container's reply is not one the relay accepts."""
+
+
+class UserCodeError(Exception):
+    """The user's code failed as a whole: no trade has a result.
+
+    The message comes from the user's code and can contain trade data. It is
+    for the user, never for the logs.
+    """
+
+    def __init__(self, message: str, line: int | None) -> None:
+        super().__init__(message)
+        self.line = line
+
+
+# The codes of a reply that say the container did not run the code.
+RefusalCode = Literal["invalid_request", "not_started", "busy"]
+
+
+class SandboxRefusedError(Exception):
+    """The container did not run the code. The user's code is not the cause.
+
+    The message is the code of the refusal and nothing else: the text the
+    container sent with it is not a ``RefusalCode``, so mypy refuses it here.
+    """
+
+    def __init__(self, code: RefusalCode) -> None:
+        super().__init__(code)
+
+
+class _ReplyModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class _CodeError(_ReplyModel):
+    message: str
+    line: Annotated[int, Field(ge=1, le=100_000)] | None
+
+
+class _RowResult(_ReplyModel):
+    cells: Annotated[list[Cell], Field(min_length=1, max_length=MAX_CELLS)]
+
+    @model_validator(mode="after")
+    def _limit_row_length(self) -> Self:
+        if sum(len(cell) for cell in self.cells if isinstance(cell, str)) > MAX_ROW_CHARACTERS:
+            raise ValueError("the row is too long")
+        return self
+
+
+class _ErrorResult(_ReplyModel):
+    error: _CodeError
+
+
+class _RunError(_CodeError):
+    code: Literal[
+        "invalid_request", "syntax_error", "timed_out", "crashed", "not_started", "busy",
+    ]
+
+
+class _Reply(_ReplyModel):
+    results: Annotated[
+        list[_RowResult | _ErrorResult], Field(max_length=MAX_TRADES),
+    ] | None = None
+    error: _RunError | None = None
+
+
+def parse_reply(
+    line: bytes, *, kind: RunKind, trade_count: int,
+) -> list[SheetRow | SheetRowError]:
+    """Return the result of each trade, in order.
+
+    A delivery stops at its first failed trade: only its last result can be a
+    ``SheetRowError``, and the trades after it have none. A preview goes on.
+
+    Raises:
+        UserCodeError: When the user's code failed as a whole.
+        SandboxRefusedError: When the container did not run the code.
+        InvalidReplyError: When the reply is not acceptable.
+    """
+    try:
+        # Read by Pydantic itself: it limits the nesting, refuses invalid
+        # Unicode and builds no object that the model does not describe.
+        reply = _Reply.model_validate_json(line)
+    except ValidationError as exc:
+        # Not the values, nor their place: a hostile reply chooses both.
+        raise InvalidReplyError(
+            f"The reply has {exc.error_count()} invalid field(s)"
+        ) from None
+    if (reply.error is None) == (reply.results is None):
+        raise InvalidReplyError("The reply must have either results or an error")
+    if reply.error is not None:
+        if reply.error.code in ("invalid_request", "not_started", "busy"):
+            # Its code only, which this test narrows to a `RefusalCode`. The text
+            # beside it is the container's, and this error ends up in a message
+            # that must hold nothing of the user's.
+            raise SandboxRefusedError(reply.error.code)
+        raise UserCodeError(clean_error_text(reply.error.message), reply.error.line)
+
+    results: list[SheetRow | SheetRowError] = [
+        SheetRow(result.cells) if isinstance(result, _RowResult)
+        else SheetRowError(clean_error_text(result.error.message), result.error.line)
+        for result in reply.results or []
+    ]
+    has_every_result = len(results) == trade_count
+    stopped_at_error = (
+        kind == "delivery"
+        and 0 < len(results) < trade_count
+        and isinstance(results[-1], SheetRowError)
+    )
+    if not has_every_result and not stopped_at_error:
+        raise InvalidReplyError(f"The reply has {len(results)} result(s) for {trade_count} trade(s)")
+    if kind == "delivery" and any(isinstance(result, SheetRowError) for result in results[:-1]):
+        raise InvalidReplyError("The reply of a delivery has a result after a failed trade")
+    return results
+
+
+def clean_error_text(text: str) -> str:
+    """One short line of *text* without characters that control a terminal or a display."""
+    # Cut first: the text can be as long as the whole reply.
+    printable = "".join(
+        " " if character.isspace()
+        # Cc: control characters. Cf: invisible ones, which can also reverse the text.
+        else "" if unicodedata.category(character) in ("Cc", "Cf")
+        else character
+        for character in text[:MAX_ERROR_CHARACTERS]
+    )
+    return " ".join(printable.split())

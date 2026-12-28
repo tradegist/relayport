@@ -17,6 +17,7 @@ from cli.core import CoreConfig, die, env, set_config
 from cli.encryption_key_files import KEY_DIRS, check_droplet_key, find_key_files_to_push
 from relay_core.console.auth.settings import get_admin_sign_in_name, get_console_password
 from relay_core.console.settings import is_web_console_enabled
+from relay_core.google_settings import is_google_client_set
 from relay_core.notifier import validate_notifier_env
 from relay_core.notifier.env_import import records_from_env
 from relay_core.notifier.records import now_iso
@@ -31,8 +32,10 @@ REMOTE_DIR = f"/opt/{PROJECT_NAME}"
 # the CLI builds from it and ships. The droplet never runs Node.
 CONSOLE_DIR = "services/console_ui"
 CONSOLE_BUNDLE_DIR = f"{CONSOLE_DIR}/dist"
-# Compose profile of the `console` service in docker-compose.yml.
+# Compose profiles of the `console` and `user_code_sandbox` services in
+# docker-compose.yml.
 CONSOLE_PROFILE = "console"
+USER_CODE_SANDBOX_PROFILE = "user-code-sandbox"
 
 # The only env vars the bundle build may see. The CLI's own environment
 # holds everything from .env (API tokens, webhook secrets, broker
@@ -62,11 +65,22 @@ def _compose_env():
 
 
 def _compose_profiles() -> str:
-    """COMPOSE_PROFILES for the droplet: the console UI runs only when it is on."""
+    """COMPOSE_PROFILES for the droplet, comma-separated.
+
+    The console UI runs only when the web console is on, and the user code sandbox
+    only when a Google OAuth client is set as well: it runs the code of Google
+    Sheet notifiers, and a deployment without them must not spend memory on it.
+    The client's id and secret are in .env.relays, which ``load_env()`` reads.
+    """
     try:
-        return CONSOLE_PROFILE if is_web_console_enabled() else ""
+        if not is_web_console_enabled():
+            return ""
     except SystemExit as exc:
         die(f"{exc} — check .env")
+    profiles = [CONSOLE_PROFILE]
+    if is_google_client_set():
+        profiles.append(USER_CODE_SANDBOX_PROFILE)
+    return ",".join(profiles)
 
 
 def _build_env() -> dict[str, str]:
@@ -255,6 +269,7 @@ _CONFIG = CoreConfig(
         "market_data": "market_data",
         "debug": "debug",
         "console": "console",
+        "user_code_sandbox": "user_code_sandbox",
     },
     compose_profiles_fn=_compose_profiles,
     compose_env_fn=_compose_env,

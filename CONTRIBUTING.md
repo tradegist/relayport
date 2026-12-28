@@ -1,11 +1,13 @@
 # Contributing to RelayPort
 
-Developer and contributor reference — setup, testing, project structure, type regeneration, and broker-adapter internals.
+Developer and contributor reference — architecture, setup, testing, project structure, type regeneration, and broker-adapter internals.
 
 For deployment and user-facing documentation, see the [README](README.md).
 
 ## Table of Contents
 
+- [Architecture](#architecture)
+  - [User code sandbox](#user-code-sandbox)
 - [Commands](#commands)
 - [Testing](#testing)
 - [Debug Webhook Inbox](#debug-webhook-inbox)
@@ -15,6 +17,95 @@ For deployment and user-facing documentation, see the [README](README.md).
 - [Project Structure](#project-structure)
 - [Flex XML Parsing](#flex-xml-parsing)
 - [IBKR ID Reference](#ibkr-id-reference)
+
+## Architecture
+
+RelayPort watches broker accounts and tells other systems about each trade. It runs as a few Docker containers on one small server, started by a single Compose file.
+
+```
+ Brokers                        relays container                       Receivers
+┌─────────┐   poll (reports)   ┌───────────────────────────────┐      ┌──────────┐
+│  IBKR   │ ─────────────────► │ adapter: broker format → fill │      │ your     │
+│  Kraken │ ─────────────────► │ engine:  skip what was sent,  │ ───► │ webhooks │
+└─────────┘  listen (live)     │          group into trades    │      └──────────┘
+                               │ notifier: send, then mark     │
+                               └───────────────────────────────┘
+```
+
+| Container           | Role                                                        | Runs                                                                 |
+| ------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------- |
+| `caddy`             | HTTPS and routing. The only one reachable from the internet | On the droplet, unless another project's Caddy is used (shared mode) |
+| `relays`            | Everything above, the HTTP API and the web console's API    | Always                                                               |
+| `market_data`       | A separate API for dividend dates                           | Always                                                               |
+| `console`           | The web console's pages (static files)                      | When `WEB_CONSOLE_ENABLED=true`                                      |
+| `user_code_sandbox` | Runs the JavaScript that users write                        | When the console is on and a Google OAuth client is set              |
+| `debug`             | Keeps webhooks so that you can look at them                 | When `DEBUG_WEBHOOK_PATH` is set                                     |
+
+Three ideas explain most of the code:
+
+- **Adapters are thin, engines are shared.** A broker adapter (`services/relays/<broker>/`) only fetches and translates. Polling, listening, deduplication, grouping and sending are the same for every broker (`services/relay_core/`).
+- **Mark after notify.** A fill is marked as sent only after a notifier delivered it, or after its retry was saved. A crash can send a trade twice, but never lose one. Receivers drop duplicates by `deliveryId`.
+- **What belongs to a user stays with that user.** With the web console on, notifiers, deliveries and sessions have an owner, stored secrets are encrypted, and code that users write is locked in a container of its own.
+
+How each package works is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### User code sandbox
+
+The Google Sheet notifier, which is being built, will let users write a little JavaScript that turns a trade into the row of a sheet:
+
+```js
+return [symbol, volume, price];
+```
+
+That code comes from people we do not know, so it is treated as hostile. It runs in `services/user_code_sandbox/` and nowhere else, inside three layers:
+
+```
+┌─ relays container ─────────────────┐
+│  run_user_code(code, trades)       │  has the secrets and the network
+│  checks every reply as hostile     │
+└───────────────┬────────▲───────────┘
+        request │        │ reply          Unix socket, one line
+                ▼        │                each way
+┌─ LAYER 1: user_code_sandbox container ─────────────────────┐
+│  no network · no secrets · read-only disk · little memory  │
+│                                                            │
+│  Supervisor (never runs users' code)                       │
+│   └─ queue: one run at a time, deliveries before previews  │
+│                │ starts one process per run,               │
+│                ▼ each as a system user of its own          │
+│  ┌─ LAYER 2: Node process ──────────────────────────────┐  │
+│  │  no privileges · empty environment · killed at 10 s  │  │
+│  │                                                      │  │
+│  │  ┌─ LAYER 3: QuickJS engine, new for each trade ──┐  │  │
+│  │  │  16 MB of memory · 300 ms                      │  │  │
+│  │  │                                                │  │  │
+│  │  │  the user's code:                              │  │  │
+│  │  │  return [symbol, volume]  ──►  ["AAPL", -3]    │  │  │
+│  │  └────────────────────────────────────────────────┘  │  │
+│  └──────────────────────────────────────────────────────┘  │
+└────────────────────────────────────────────────────────────┘
+```
+
+| Layer          | What it is                                          | What it is for                                                                                                           |
+| -------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Container      | An isolated Linux environment                       | If all else fails, there is no secret to steal and no network to send it over                                            |
+| Node process   | A temporary process that serves one request         | Can be killed from outside: the engine's own time limit is not exact. Its system user keeps it away from every other run |
+| QuickJS engine | A small JavaScript interpreter, inside that process | Has plain JavaScript and the trade's fields. No files, network or timers                                                 |
+
+**The path of a request:**
+
+1. The relay sends the code and up to 25 trades. More would not fit in the 10 s of a run if each took its full 300 ms.
+2. The supervisor queues the request. It reads only whether it is a delivery or a preview: the rest could be large or hostile, and a crash there would stop everyone's runs. When its turn comes, it starts a process with a system user that no other run has.
+3. For each trade, that process makes a new engine and runs the code in it. A script of ours inside the engine checks the row and turns it into plain text. Reading a hostile value from outside could run more of the user's code.
+4. The process checks that text again, and sends the reply.
+5. The relay checks the reply once more, as if the user had written it.
+6. The supervisor kills whatever is left of that system user, and only then starts the next run.
+
+**One user's trades never reach another user.** A process is given the trades of one user only. Even code that broke out of the engine could not read another run, the requests that wait in the supervisor, or the socket: Linux refuses it, because they belong to other system users. It would take a serious hole in the engine and a second one, in Linux itself or in the supervisor.
+
+**The sandbox checks this on every start.** Containers use the kernel of the machine they run on, so tests on another machine do not prove it for the droplet. The supervisor starts two harmless processes as different users, and one tries to reach the other, the supervisor and the socket. If Linux allows any of it, the supervisor writes what to the log and exits, and no user's code runs.
+
+**Every protection has a test that fails without it.** `make user-code-sandbox-attack` sends hostile code to the real container. When you change a protection, remove it once and check that a test fails. The rules are in [services/user_code_sandbox/CLAUDE.md](services/user_code_sandbox/CLAUDE.md).
 
 ## Commands
 
@@ -29,20 +120,24 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make sync              Push .env + .env.relays + restart (S=service B=1 LOCAL_FILES=1 ENV=local)
   make poll              Trigger an immediate poll (RELAY=ibkr IDX=1 V=1 REPLAY=N)
   make encryption-key    Create the key that encrypts the web console's stored secrets [CHANGE=1 | FINISH=1] [ENV=local]
+  make fake-fill         Send a made-up fill through a relay's notifiers (debug mode, local stack unless ENV=prod)
+  make watermark-reset   Reset the timestamp from which fills are polled [RELAY=ibkr] [ENV=local]
+  make sanity-check-deployment  Check the droplet's containers and logs with the claude CLI
   make reset-db          Drop dedup and metadata tables (fresh state) [ENV=local Y=1]
   make ibkr-flex-dump    Download and print the current IBKR Flex report
   make ibkr-flex-refresh Request a fresh IBKR Flex report, then download it
   make test-webhook      Send sample trades to webhook endpoint
   make types             Regenerate TypeScript + Python types from Pydantic models
-  make test              Run unit tests (pytest + the web console's Vitest)
+  make test              Run unit tests (pytest, the web console's Vitest, the user code sandbox's node:test)
   make typecheck         Run mypy strict type checking (+ tsc)
-  make lint              Run ruff linter (FIX=1 to auto-fix) + Prettier and ESLint on the web console
+  make lint              Run ruff linter (FIX=1 to auto-fix) + Prettier and ESLint on the web console and the user code sandbox
   make console-dev       Web console dev server with hot reload (API=http://localhost:15011)
   make console-build     Build the web console bundle into services/console_ui/dist/
   make e2e               Run E2E tests (starts/stops stack automatically)
-  make e2e-up            Start E2E test stack (relays + debug)
+  make e2e-up            Start E2E test stack (relays + debug + user code sandbox)
   make e2e-run           Run E2E tests (stack must be up)
   make e2e-down          Stop and remove E2E test stack
+  make user-code-sandbox-attack  Attack the real user code sandbox container (part of make e2e-run)
   make dev               Local dev: stack + backend restart on change + console UI with hot reload
   make local-up          Start full stack locally (no TLS, direct port access)
   make local-down        Stop local stack
@@ -113,7 +208,7 @@ This runs a full pre-deploy pipeline before anything reaches the droplet:
 1. Verify you're on `main` (aborts on feature branches)
 2. Verify working tree is clean (aborts on uncommitted changes)
 3. `make typecheck` — mypy strict type checking (and `tsc`)
-4. `make lint` — ruff, plus Prettier and ESLint on the web console
+4. `make lint` — ruff, plus Prettier and ESLint on the web console and the user code sandbox
 5. `make test` — all unit tests
 6. `make e2e` — E2E tests (skip with `SKIP_E2E=1`)
 7. Build the web console bundle (`npm ci` + `npm run build` in `services/console_ui/`)
@@ -133,16 +228,18 @@ make sync LOCAL_FILES=1  # deploy to your droplet
 ## Testing
 
 ```bash
-make test        # run pytest and the web console's Vitest (all unit tests)
+make test        # all unit tests: pytest, the web console's Vitest, the user code sandbox's node:test
 make typecheck   # strict mypy checking, plus tsc
-make lint        # run ruff, plus Prettier and ESLint on the web console
+make lint        # run ruff, plus Prettier and ESLint on the web console and the user code sandbox
 ```
 
-`make lint` **formats** the web console (`services/console_ui/`) with Prettier before linting it — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted console code cannot pass.
+`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted code cannot pass. A second CI job runs `make user-code-sandbox-attack`, also once a week, because a new version of the base image can come out while nothing changes here; the rest of the E2E tests run only on your machine.
+
+Node.js 24.12 or later is needed for the web console and the user code sandbox. Their packages are installed on first use.
 
 ### E2E tests
 
-E2E tests run against a local Docker stack (`docker-compose.test.yml`) with the relays and debug webhook services.
+E2E tests run against a local Docker stack (`docker-compose.test.yml`) with the relays, debug webhook and user code sandbox services.
 
 ```bash
 make e2e          # start stack → run tests → stop stack
@@ -152,7 +249,7 @@ make e2e-down     # stop and remove test stack
 ```
 
 - Credentials live in `.env.test` (gitignored). Template: `env_examples/env.test`.
-- `make e2e-run` restarts `relays` and `debug` containers to pick up code changes from volume mounts, then runs the E2E tests. Safe to call repeatedly — no rebuild needed.
+- `make e2e-run` restarts the `relays`, `debug` and `user_code_sandbox` containers to pick up code changes from volume mounts, then runs the E2E tests. Safe to call repeatedly — no rebuild needed.
 - Test relays service runs on `localhost:15011` with token `test-token`.
 
 #### Listener E2E tests
@@ -179,10 +276,11 @@ make local-down   # stop and remove containers
 
 Endpoints after startup:
 
-| Service | URL                                                                            |
-| ------- | ------------------------------------------------------------------------------ |
-| Relays  | http://localhost:15001/health                                                  |
-| Debug   | http://localhost:15003/debug/webhook/{path} (when `DEBUG_WEBHOOK_PATH` is set) |
+| Service     | URL                                                                            |
+| ----------- | ------------------------------------------------------------------------------ |
+| Relays      | http://localhost:15001/health                                                  |
+| Market data | http://localhost:15002 (Bearer token `MD_API_TOKEN`)                           |
+| Debug       | http://localhost:15003/debug/webhook/{path} (when `DEBUG_WEBHOOK_PATH` is set) |
 
 #### Updating the local stack after code changes
 
@@ -232,11 +330,11 @@ The container only starts when `DEBUG_WEBHOOK_PATH` is non-empty. When the webho
 
 All endpoints are at `/debug/webhook/{path}` where `{path}` must match `DEBUG_WEBHOOK_PATH`. Requests to any other path return 404. **There is no auth header** — the path segment itself acts as the shared secret.
 
-| Method   | Endpoint                    | Description                          |
-| -------- | --------------------------- | ------------------------------------ |
-| `POST`   | `/debug/webhook/{path}`     | Capture a payload (called by notifier) |
-| `GET`    | `/debug/webhook/{path}`     | Return all stored payloads           |
-| `DELETE` | `/debug/webhook/{path}`     | Clear the inbox                      |
+| Method   | Endpoint                | Description                            |
+| -------- | ----------------------- | -------------------------------------- |
+| `POST`   | `/debug/webhook/{path}` | Capture a payload (called by notifier) |
+| `GET`    | `/debug/webhook/{path}` | Return all stored payloads             |
+| `DELETE` | `/debug/webhook/{path}` | Clear the inbox                        |
 
 ### Viewing and clearing payloads
 
@@ -353,7 +451,7 @@ Webhook payload types are available as a TypeScript package under `types/typescr
 
 ```
 types/typescript/
-  index.d.ts                 # Barrel: exports BrokerRelay, RelayApi namespaces
+  index.d.ts                 # Barrel: exports BrokerRelay, RelayApi, MarketDataApi, ConsoleApi namespaces
   package.json               # @tradegist/relayport-types
   shared/
     index.d.ts               # Re-exports: BuySell, Fill, Trade
@@ -363,6 +461,8 @@ types/typescript/
     index.d.ts               # Re-exports: WebhookPayloadTrades, WebhookPayload, RunPollResponse, HealthResponse
     types.d.ts               # Generated from services/relay_core/relay_models.py (via schema_gen.py)
     types.schema.json         # Intermediate JSON Schema
+  market_data_api/           # Same files: requests and responses of the dividend API
+  console_api/               # Same files: the web console's API (TypeScript only)
 ```
 
 Usage:
@@ -388,6 +488,7 @@ types/python/
     __init__.py               # Re-exports all public types
     shared.py                 # CommonFill primitives (generated from services/shared/models.py)
     relay_api.py              # Relay API types (generated from services/relay_core/relay_models.py)
+    market_data_api.py        # Dividend API types (generated from services/market_data/models/dividends.py)
     notifier/
       __init__.py
       models.py               # Payload contracts (generated from relay_core/notifier/models.py)
@@ -405,104 +506,49 @@ Auto-generated by `gen_python_types.py` — each source file is copied verbatim 
 
 ## Project Structure
 
+The directories and what they are for. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) goes down to the files.
+
 ```
-├── Makefile                       # CLI shortcuts (make deploy, make sync, etc.)
-├── cli/                           # Python CLI (operator scripts, stdlib only)
-│   ├── __init__.py                # Shared helpers (env loading, SSH, DO API, validation)
-│   ├── __main__.py                # Entry point (python3 -m cli <command>)
-│   ├── poll.py                    # Trigger an immediate poll (relay + index)
-│   ├── reset_db.py                # Drop dedup and metadata tables (fresh state)
-│   ├── test_webhook.py            # Send sample trades to webhook endpoint
-│   └── core/                      # Project-agnostic (reusable across projects)
-│       ├── __init__.py            # CoreConfig, load_env() — loads .env.droplet + .env + .env.relays
-│       ├── deploy.py              # Standalone (Terraform + rsync) or shared (rsync + compose)
-│       ├── destroy.py             # Terraform destroy
-│       ├── pause.py               # Snapshot + delete droplet
-│       ├── resume.py              # Restore from snapshot
-│       └── sync.py                # rsync files + push .env + .env.relays + restart containers
-├── env_examples/                  # Env var templates (make setup copies to .<name>)
-│   ├── env                        # App config → .env
-│   ├── env.droplet                # CLI-only → .env.droplet
-│   ├── env.local                  # Local-only overrides → .env.local (never pushed)
-│   ├── env.relays                 # Relay vars → .env.relays
-│   └── env.test                   # E2E tests → .env.test
-├── docker-compose.yml             # Container orchestration (3 services)
-├── docker-compose.shared.yml      # Shared-mode overlay (disables Caddy, uses relay-net)
-├── docker-compose.local.yml       # Local dev override (direct port access, no TLS)
-├── docker-compose.test.yml        # Test stack override (env_file: !override)
-├── terraform/
-│   ├── main.tf                    # Droplet, firewall, reserved IP, SSH key
-│   ├── variables.tf               # Terraform variables
-│   ├── outputs.tf                 # Droplet IP, Site URL, SSH key
-│   └── cloud-init.sh              # Swap file, Docker install + creates project directory
+├── Makefile                       # Shortcuts for everything (make help)
+├── cli/                           # Operator commands: deploy, sync, poll, … (Python, stdlib only)
+│   └── core/                      # The part shared with the sibling project ibkr_bridge
+├── env_examples/                  # Templates of the env files (make setup copies them)
+├── docker-compose.yml             # All services
+├── docker-compose.local.yml       # Local stack: direct ports, no TLS, your source mounted
+├── docker-compose.test.yml        # E2E test stack
+├── docker-compose.shared*.yml     # Droplet shared with another project's Caddy and network
+├── terraform/                     # The droplet, its firewall and its address
+├── infra/caddy/                   # Reverse proxy: one file per routed service in sites/
 ├── services/
-│   ├── relay_core/                # Main container: registry + engines + HTTP API
-│   │   ├── __init__.py            # BrokerRelay dataclass, re-exports engine types
-│   │   ├── main.py                # Entrypoint (loads relays, starts pollers + listeners + API)
-│   │   ├── registry.py            # Relay registry (RELAYS env var → adapter loading)
-│   │   ├── poller_engine.py       # Generic poller (dedup, fetch, parse, notify, mark)
-│   │   ├── listener_engine.py     # Generic WS listener (connect, dedup, notify, reconnect)
-│   │   ├── relay_models.py        # Re-export shim (shared models + RunPollResponse, HealthResponse)
-│   │   ├── dedup/                 # SQLite dedup library
-│   │   │   └── __init__.py        # init_db(), is_processed(), mark_processed(), prune()
-│   │   ├── notifier/              # Pluggable notification backends
-│   │   │   ├── __init__.py        # Registry, load_notifiers(), validate_notifier_env(), notify()
-│   │   │   ├── base.py            # BaseNotifier ABC, NotifierSendError
-│   │   │   └── webhook/           # The webhook type
-│   │   │       └── notifier.py    # WebhookNotifier: HMAC-SHA256 signed HTTP POST
-│   │   ├── routes/                # HTTP API
-│   │   │   ├── __init__.py        # create_app(), start_api_server(), handle_health, handle_poll
-│   │   │   └── middlewares.py     # Auth middleware (Bearer token, AUTH_PREFIX=/relays)
-│   │   ├── tests/e2e/             # E2E tests (smoke + listener)
-│   │   │   └── conftest.py        # httpx fixtures + two-tier preflight
-│   │   ├── Dockerfile
-│   │   └── requirements.txt
-│   ├── relays/                    # Broker adapters (one package per broker)
-│   │   ├── ibkr/                  # IBKR adapter
-│   │   │   ├── __init__.py        # build_relay(), env getters, map_fill()
-│   │   │   ├── bridge_models.py   # Mirrored WsEnvelope types from ibkr_bridge
-│   │   │   ├── flex_fetch.py      # Flex Web Service two-step fetch
-│   │   │   └── flex_parser.py     # Flex XML parser (Activity + Trade Confirmation)
-│   │   └── kraken/                # Kraken crypto exchange adapter
-│   │       ├── __init__.py        # build_relay(), env getters, REST + WS adapters
-│   │       ├── rest_client.py     # KrakenClient: HMAC-SHA512 auth, trades, WS token
-│   │       ├── ws_parser.py       # WS v2 executions parser
-│   │       └── kraken_types.py    # TypedDicts for raw Kraken API shapes
-│   ├── shared/                    # Shared models and utilities (library, no container)
-│   │   ├── __init__.py            # Barrel: re-exports models + utilities
-│   │   ├── models.py              # Pydantic models (Fill, Trade, WebhookPayload, BuySell, RelayName)
-│   │   └── utilities.py           # aggregate_fills (only) — per-relay normalisers live in each adapter
-│   └── debug/                     # Debug webhook inbox service
-│       ├── debug_app.py           # aiohttp app: POST/GET/DELETE /debug/webhook/{path}
-│       ├── Dockerfile
-│       └── requirements.txt
-├── infra/
-│   └── caddy/
-│       ├── Caddyfile              # Reverse proxy config (SITE_DOMAIN)
-│       └── sites/
-│           ├── ibkr.caddy         # /relays/* routes → relays:8000
-│           └── debug.caddy        # /debug/webhook/* → debug:9000
-├── types/
-│   ├── typescript/                # @tradegist/relayport-types (BrokerRelay + RelayApi namespaces)
-│   │   ├── index.d.ts             # Barrel: exports BrokerRelay, RelayApi
-│   │   ├── package.json
-│   │   ├── shared/                # BrokerRelay namespace (CommonFill primitives)
-│   │   │   ├── index.d.ts
-│   │   │   └── types.d.ts         # Generated from services/shared/models.py
-│   │   └── relay_api/             # RelayApi namespace (payload contracts + API types)
-│   │       ├── index.d.ts
-│   │       └── types.d.ts         # Generated from services/relay_core/relay_models.py
-│   └── python/                    # relayport-types PyPI package
-│       ├── pyproject.toml
-│       └── relayport_types/
-│           ├── __init__.py        # Re-exports all public types
-│           ├── shared.py          # Generated from services/shared/models.py
-│           ├── relay_api.py       # Generated from services/relay_core/relay_models.py
-│           └── notifier/
-│               └── models.py      # Generated from relay_core/notifier/models.py
-├── schema_gen.py                  # JSON Schema generator (Pydantic → TS types)
-└── gen_python_types.py            # Python types generator (models → types/python/)
+│   ├── relay_core/                # The relays container: what every broker shares
+│   │   ├── main.py                # Start: loads the relays, starts engines and HTTP API
+│   │   ├── registry.py            # RELAYS → the adapters to load
+│   │   ├── poller_engine.py       # Asks a broker for new fills at an interval
+│   │   ├── listener_engine.py     # Receives fills live over a WebSocket
+│   │   ├── dedup/                 # Which fills were sent already (SQLite)
+│   │   ├── notifier/              # Sends trades: what all types share, and webhook/
+│   │   ├── fx/                    # Exchange rates added to trades
+│   │   ├── routes/                # HTTP API of the relays
+│   │   ├── console/               # HTTP API of the web console: sign-in, sessions, notifiers
+│   │   ├── console_db/            # What the console stores: users, sessions, notifiers
+│   │   ├── deliveries/            # What was sent to each notifier, and the retries
+│   │   ├── encryption/            # Encryption of the stored secrets
+│   │   ├── user_code_sandbox/     # Client of the user code sandbox
+│   │   └── tests/e2e/             # E2E tests of the relays
+│   ├── relays/                    # Broker adapters: ibkr/ and kraken/
+│   ├── shared/                    # Models that all services use: Fill, Trade, … (no container)
+│   ├── market_data/               # The dividend API
+│   ├── console_ui/                # Web console pages (React, Mantine, Vite)
+│   ├── user_code_sandbox/         # Runs users' JavaScript (Node, QuickJS)
+│   │   ├── src/                   # supervisor · run (one process) · engine (one per trade)
+│   │   └── tests/e2e/             # Attacks on the real container
+│   └── debug/                     # Debug webhook inbox
+├── types/                         # Generated TypeScript and Python types (make types)
+├── schema_gen.py, gen_*.py        # Their generators
+└── docs/                          # Architecture, plans
 ```
+
+Unit tests are next to the code they test (`registry.py` → `test_registry.py`, `engine.ts` → `engine.test.ts`). Most directories have a `CLAUDE.md` with the rules for working in them. They are written for AI assistants, and just as useful to people.
 
 ## Flex XML Parsing
 
