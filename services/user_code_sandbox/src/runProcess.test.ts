@@ -161,9 +161,9 @@ describe("runInOwnProcess", () => {
     assert.equal((await reply).error?.code, "timed_out");
   });
 
-  it("reports a process that cannot be started as a crash", async (test) => {
+  it("reports a process that cannot be started as a run that did not start", async (test) => {
     test.mock.method(console, "error", () => undefined);
     const reply = await runScript("console.log('{}')", { startCommand: ["/nowhere/command"] });
-    assert.equal(reply.error?.code, "crashed");
+    assert.equal(reply.error?.code, "not_started");
   });
 });

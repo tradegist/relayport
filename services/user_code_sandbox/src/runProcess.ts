@@ -125,7 +125,10 @@ export function runInOwnProcess(
     };
     child.on("error", (error) => {
       console.error("The process of a run could not be started:", error.message);
-      if (child.pid === undefined) finish(crashed("The run could not be started"));
+      // No code ran: the relay reports `not_started` as a failure of the container, not of the code.
+      if (child.pid === undefined) {
+        finish(toLine(runError("not_started", "The run could not be started")));
+      }
     });
     child.on("exit", (exitCode) => {
       // Whatever the process started itself does not outlive it.

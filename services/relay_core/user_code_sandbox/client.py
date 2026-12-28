@@ -98,7 +98,8 @@ def run_user_code(
 def _build_request(code: str, inputs: Sequence[UserCodeInput], kind: RunKind) -> bytes:
     if len(inputs) > MAX_TRADES:
         raise UserCodeRequestError(f"{len(inputs)} trades: at most {MAX_TRADES} fit in one run")
-    if len(code.encode("utf-8", errors="replace")) > MAX_CODE_BYTES:
+    # As the container counts: a surrogate without its other half takes 3 bytes there.
+    if len(code.encode("utf-8", errors="surrogatepass")) > MAX_CODE_BYTES:
         raise UserCodeRequestError(f"The code is longer than {MAX_CODE_BYTES} bytes")
     if "\0" in code:
         raise UserCodeRequestError("The code contains a NUL character")

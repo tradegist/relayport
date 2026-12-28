@@ -54,8 +54,9 @@ export type EngineResult = TradeResult | { syntaxError: CodeError };
  * Run `code` for the trade in `tradeJson`. With `null`, only check that the
  * code parses.
  *
- * Nothing here reads a property of a value that comes out of the engine:
- * insideEngine.js has turned the row or the error into one text.
+ * Nothing here reads a property of a value of the user's: insideEngine.js
+ * turns the row, or what the code threw, into one text. The one error read
+ * here is the parser's, made before any of the user's code has run.
  */
 export async function runInFreshEngine(
   code: string,
@@ -106,28 +107,39 @@ function runInContext(
   );
   if (buildRow.error) return stopped();
 
-  const userCode = context.evalCode(`(function () {\n${code}\n})`, USER_CODE_FILE_NAME);
-  if (userCode.error) {
-    if (clock.isOverTime) return stopped();
-    // Not a value of the user's: the code has not run, and the parser made this error.
+  const userCodeSource = `(function () {\n${code}\n})`;
+  // Compiled and not run: nothing of the user's has run in this engine yet, so
+  // this error is the parser's and not a value of the user's.
+  const compiled = context.evalCode(userCodeSource, USER_CODE_FILE_NAME, { compileOnly: true });
+  if (compiled.error) {
     const [message, stack] = ["message", "stack"].map((name) => {
-      const property = context.getProp(userCode.error, name);
+      const property = context.getProp(compiled.error, name);
       return context.typeof(property) === "string" ? context.getString(property) : "";
     });
-    return {
-      syntaxError: {
-        message: `The code cannot be read: ${message || "it is not valid JavaScript"}`,
-        line: findUserLine(stack ?? "", code),
-      },
-    };
+    return { syntaxError: describeSyntaxError(message ?? "", stack ?? "", code) };
   }
   if (tradeJson === null) return null;
 
-  const result = context.callFunction(buildRow.value, context.undefined, userCode.value);
+  // Code that closes the function it is put in runs here, before buildRow calls
+  // anything. What it throws is a value of the user's: insideEngine.js reads it.
+  const userCode = context.evalCode(userCodeSource, USER_CODE_FILE_NAME);
+  if (userCode.error && clock.isOverTime) return stopped();
+  const result = userCode.error
+    ? context.callFunction(buildRow.value, context.undefined, userCode.error, context.true)
+    : context.callFunction(buildRow.value, context.undefined, userCode.value, context.false);
   if (result.error || context.typeof(result.value) !== "string") return stopped();
   const text = context.getString(result.value);
   if (text.length > MAX_RESULT_CHARACTERS) return stopped();
   return parseResult(text, code);
+}
+
+/** What the parser said about code it could not read, cut like every other error text. */
+export function describeSyntaxError(message: string, stack: string, code: string): CodeError {
+  const reason = message || "it is not valid JavaScript";
+  return {
+    message: `The code cannot be read: ${reason}`.slice(0, MAX_ERROR_CHARACTERS),
+    line: findUserLine(stack, code),
+  };
 }
 
 /**

@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { parseResult } from "./engine.ts";
+import { describeSyntaxError, parseResult } from "./engine.ts";
 import type { RunKind, RunReply, TradeResult } from "./protocol.ts";
 import { runUserCode } from "./run.ts";
 
 const TRADE = { symbol: "AAPL", volume: -3, price: 10.5, raw: { note: "a\0b", "@x": null } };
+
+/** Code that closes the function it is put in, so that `statement` runs when the code is evaluated. */
+function closeFunctionThenRun(statement: string): string {
+  return `}); ${statement}; (function () {`;
+}
 
 async function run(
   code: string,
@@ -79,6 +84,22 @@ describe("code that fails", () => {
     const reply = await run("return [", []);
     assert.ok("error" in reply && reply.error.code === "syntax_error");
   });
+  it("does not run without a trade, even outside the function it is put in", async () => {
+    for (const statement of ["throw new Error('ran')", "while (true)"]) {
+      assert.deepEqual(await run(closeFunctionThenRun(statement), []), { results: [] });
+    }
+  });
+  it("fails the trade when it throws outside the function it is put in", async () => {
+    const code = `return [1]\n${closeFunctionThenRun("const a = null;\na.b")}`;
+    assert.deepEqual(await errorOf(code), {
+      message: "TypeError: cannot read property 'b' of null",
+      line: 3,
+    });
+    assert.equal(
+      (await errorOf(closeFunctionThenRun("throw 'no price'"))).message,
+      "The code threw no price",
+    );
+  });
   it("stops a delivery at its first failed trade, not a preview", async () => {
     const code = "if (n === 1) throw new Error('no'); return [n]";
     const trades = [{ n: 0 }, { n: 1 }, { n: 2 }];
@@ -97,6 +118,13 @@ describe("code that fails", () => {
   });
   it("cuts a long error", async () => {
     assert.equal((await errorOf("throw new Error('x'.repeat(100000))")).message.length, 500);
+    const thrownOutside = closeFunctionThenRun("throw { message: 'x'.repeat(100000) }");
+    assert.equal((await errorOf(thrownOutside)).message.length, 500);
+  });
+  it("cuts a long syntax error", () => {
+    const error = describeSyntaxError("x".repeat(100000), "    at userCode.js:3:1\n", "one\ntwo");
+    assert.equal(error.message.length, 500);
+    assert.equal(error.line, 2);
   });
 });
 
@@ -166,6 +194,22 @@ describe("hostile code", () => {
     ],
     ["a proxy that never ends", "return new Proxy([1], { get() { while (true); } })", tooSlow],
     ["an error whose message never ends", "throw { get message() { while (true); } }", tooSlow],
+    [
+      "an endless loop outside the function it is put in",
+      closeFunctionThenRun("while (true)"),
+      tooSlow,
+    ],
+    [
+      "an error whose message never ends, thrown outside the function it is put in",
+      closeFunctionThenRun("throw { get message() { while (true); } }"),
+      tooSlow,
+    ],
+    [
+      "an error that cannot be read, thrown outside the function it is put in",
+      closeFunctionThenRun("throw { get message() { throw 1 } }"),
+      /could not be read/,
+    ],
+    ["code that leaves something else than a function", "}); ({", /not a function/],
     [
       "1 MB strings without end",
       "const a = []; while (true) a.push('x'.repeat(1048576) + a.length)",

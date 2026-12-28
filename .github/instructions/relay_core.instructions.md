@@ -183,7 +183,7 @@ One row per payload (`deliveryId`), relay and notifier, in `/data/config/deliver
 - **The reply is hostile input**, as if the user's code had written it: limited in size, validated by strict models (`reply.py`), error texts cut and stripped of control characters. Never log an error text or a cell: they can hold trade data.
 - **One deadline covers the whole exchange**, the wait for a turn included. Never replace it with a timeout per read, which a slow reply would renew each time.
 - **It blocks**: call it from a worker thread.
-- **`UserCodeError` and a `SheetRowError` result mean that the user's code failed**, `SandboxError` that the container did, `UserCodeRequestError` that the request breaks a limit.
+- **`UserCodeError` and a `SheetRowError` result mean that the user's code failed**, `SandboxError` that the container did, `UserCodeRequestError` that the request breaks a limit. The message of a `SandboxError` is the relay's own and holds nothing of the user's: of a refusal by the container (`invalid_request`, `not_started`, `busy`) it keeps the code, never the text sent with it.
 - `limits.py` repeats the container's limits; `test_limits.py` compares the two. The container's own rules: `services/user_code_sandbox/CLAUDE.md`.
 
 ## Routes (`relay_core/routes/`)

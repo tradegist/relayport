@@ -148,9 +148,15 @@
     return '{"cells":[' + cells + "]}";
   }
 
-  return function buildRow(userCode) {
+  /*
+   * `evaluated` is what evaluating the user's code gave: the function to call
+   * for the row or, with `hasThrown`, what that evaluation threw. Code that
+   * closes the function it is put in runs during the evaluation.
+   */
+  return function buildRow(evaluated, hasThrown) {
     try {
-      return toCellsText(userCode());
+      if (hasThrown) throw evaluated;
+      return toCellsText(evaluated());
     } catch (thrown) {
       try {
         return describeThrown(thrown);

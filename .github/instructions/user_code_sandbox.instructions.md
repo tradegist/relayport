@@ -25,11 +25,11 @@ The container that runs the JavaScript a user writes for the columns of a Google
 One connection per run on `/run/relayport-user-code-sandbox/sandbox.sock`, one line each way, then it is closed. Closing it early cancels the run.
 
 - Request: `delivery` or `preview`, a space, then JSON with `code` (the body of a function) and `trades` (0 to 25 objects; their fields become globals). Without a trade the code is only parsed.
-- Reply: `results`, one per trade in order, each `cells` or `error` (`message`, `line`); or one `error` for the whole run, with a `code`: `invalid_request`, `syntax_error`, `timed_out`, `crashed`, `busy`. A delivery stops at its first failed trade.
+- Reply: `results`, one per trade in order, each `cells` or `error` (`message`, `line`); or one `error` for the whole run, with a `code`: `invalid_request`, `syntax_error`, `timed_out`, `crashed`, `not_started`, `busy`. With `invalid_request`, `not_started` and `busy` the code did not run: the relay reports those as a failure of the container, the others as a failure of the user's code. A delivery stops at its first failed trade.
 
 ## Rules (MANDATORY)
 
-- **Never read a property of a value that comes out of the engine.** A getter or a proxy then runs outside the time limit. Everything is read in `insideEngine.js`, and only a text primitive leaves.
+- **Never read a property of a value that comes out of the engine.** A getter or a proxy then runs outside the time limit. Everything is read in `insideEngine.js`, and only a text primitive leaves. The one error read outside is the parser's: the code is first compiled without being run (`compileOnly`), before anything of the user's has run in that engine. Code that closes the function it is put in runs when it is evaluated, so what that evaluation throws goes to `insideEngine.js` like any other error.
 - **`insideEngine.js` takes every built-in it uses before the user's code runs**, and builds text with `+` only. The user can replace anything on the built-in objects, so no method call on a value, no `for…of`, no spread and no template literal after that point.
 - **What leaves the engine is checked again outside it, then again by the relay.** Known bugs of the engine let code corrupt the engine's own memory, so a check inside it can be bypassed.
 - **The fixed-size `WebAssembly.Memory` is the memory limit.** `setMemoryLimit` of `quickjs-emscripten` 0.32.0 does not limit the total (its issue 271). Do not replace one with the other without the memory tests.

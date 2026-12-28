@@ -126,6 +126,10 @@ class TestRequestThatCannotBeSent:
     def test_too_much_code(self) -> None:
         self._refused("10240 bytes", "é" * 5121)
 
+    def test_too_much_code_in_unpaired_surrogates(self) -> None:
+        # 3 bytes each for the container, which would refuse the request.
+        self._refused("10240 bytes", "\ud800" * 3414)
+
     def test_code_with_a_nul_character(self) -> None:
         self._refused("NUL", "return [1]\0hidden")
 
@@ -202,7 +206,23 @@ class TestContainerThatMisbehaves:
 
     def test_is_busy(self, start_sandbox: StartSandbox) -> None:
         sandbox = start_sandbox(_reply({"error": {"code": "busy", "message": "m", "line": None}}))
-        self._refused(sandbox, "did not run the code: busy: m")
+        self._refused(sandbox, "did not run the code: busy$")
+
+    def test_cannot_start_the_run(self, start_sandbox: StartSandbox) -> None:
+        refusal = {"code": "not_started", "message": "m", "line": None}
+        sandbox = start_sandbox(_reply({"error": refusal}))
+        self._refused(sandbox, "did not run the code: not_started$")
+
+    def test_refusal_keeps_nothing_of_the_reply_but_its_code(
+        self, start_sandbox: StartSandbox,
+    ) -> None:
+        text = "AAPL sell 3 @ 10 account UXXXXXXX"
+        refusal = {"code": "invalid_request", "message": text, "line": None}
+        sandbox = start_sandbox(_reply({"error": refusal}))
+        with pytest.raises(SandboxError) as raised:
+            run_user_code("return [1]", [_input()], kind="delivery", socket_path=sandbox.path)
+        assert str(raised.value) == "The user code sandbox did not run the code: invalid_request"
+        assert str(raised.value.__cause__) == "invalid_request"
 
     def test_is_not_there(self) -> None:
         with pytest.raises(SandboxError, match="cannot be reached: No such file"):

@@ -58,8 +58,19 @@ class UserCodeError(Exception):
         self.line = line
 
 
+# The codes of a reply that say the container did not run the code.
+RefusalCode = Literal["invalid_request", "not_started", "busy"]
+
+
 class SandboxRefusedError(Exception):
-    """The container did not run the code. The user's code is not the cause."""
+    """The container did not run the code. The user's code is not the cause.
+
+    The message is the code of the refusal and nothing else: the text the
+    container sent with it is not a ``RefusalCode``, so mypy refuses it here.
+    """
+
+    def __init__(self, code: RefusalCode) -> None:
+        super().__init__(code)
 
 
 class _ReplyModel(BaseModel):
@@ -86,7 +97,9 @@ class _ErrorResult(_ReplyModel):
 
 
 class _RunError(_CodeError):
-    code: Literal["invalid_request", "syntax_error", "timed_out", "crashed", "busy"]
+    code: Literal[
+        "invalid_request", "syntax_error", "timed_out", "crashed", "not_started", "busy",
+    ]
 
 
 class _Reply(_ReplyModel):
@@ -121,10 +134,12 @@ def parse_reply(
     if (reply.error is None) == (reply.results is None):
         raise InvalidReplyError("The reply must have either results or an error")
     if reply.error is not None:
-        message = clean_error_text(reply.error.message)
-        if reply.error.code in ("invalid_request", "busy"):
-            raise SandboxRefusedError(f"{reply.error.code}: {message}")
-        raise UserCodeError(message, reply.error.line)
+        if reply.error.code in ("invalid_request", "not_started", "busy"):
+            # Its code only, which this test narrows to a `RefusalCode`. The text
+            # beside it is the container's, and this error ends up in a message
+            # that must hold nothing of the user's.
+            raise SandboxRefusedError(reply.error.code)
+        raise UserCodeError(clean_error_text(reply.error.message), reply.error.line)
 
     results: list[SheetRow | SheetRowError] = [
         SheetRow(result.cells) if isinstance(result, _RowResult)

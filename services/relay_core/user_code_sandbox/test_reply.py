@@ -50,9 +50,9 @@ class TestRunErrors:
             _parse({"error": {"code": code, "message": "why", "line": 7}})
         assert raised.value.line == 7
 
-    @pytest.mark.parametrize("code", ["busy", "invalid_request"])
-    def test_refusal_of_the_container(self, code: str) -> None:
-        with pytest.raises(SandboxRefusedError, match=f"^{code}: why$"):
+    @pytest.mark.parametrize("code", ["busy", "invalid_request", "not_started"])
+    def test_refusal_of_the_container_has_its_code_and_not_its_text(self, code: str) -> None:
+        with pytest.raises(SandboxRefusedError, match=f"^{code}$"):
             _parse({"error": {"code": code, "message": "why", "line": None}})
 
 

@@ -41,6 +41,12 @@ describe("a request that is not valid", () => {
     ["no object", "delivery null", /not an object/],
     ["code that is not text", request({ code: 1 }), /code/],
     ["code that is too long", request({ code: "x".repeat(10241) }), /longer than 10240/],
+    // An unpaired surrogate counts for 3 bytes: the relay's client counts the same.
+    [
+      "code that is too long in unpaired surrogates",
+      request({ code: "\ud800".repeat(3414) }),
+      /longer than 10240/,
+    ],
     ["code with a NUL character", request({ code: "a\0b" }), /NUL/],
     ["too many trades", request({ trades: Array(26).fill({}) }), /at most 25/],
     ["a trade that is not an object", request({ trades: [1] }), /objects/],

@@ -29,7 +29,13 @@ export interface CodeError {
 
 export type TradeResult = { cells: Cell[] } | { error: CodeError };
 
-export type RunErrorCode = "invalid_request" | "syntax_error" | "timed_out" | "crashed" | "busy";
+/**
+ * `invalid_request`, `not_started` and `busy` say that the code did not run:
+ * the relay reports those as a failure of the container, the others as a
+ * failure of the user's code.
+ */
+export type RunErrorCode =
+  "invalid_request" | "syntax_error" | "timed_out" | "crashed" | "not_started" | "busy";
 
 export interface RunError extends CodeError {
   code: RunErrorCode;
