@@ -47,7 +47,7 @@ async def handle_login(request: web.Request) -> web.StreamResponse:
 
     # Counted before the password is even read: check-and-record is one
     # call, so parallel guesses cannot outrun the limit.
-    wait_s = state.throttle.register_attempt(client, now)
+    wait_s = state.login_limit.register_attempt(client, now)
     if wait_s:
         log.warning("Console login throttled")
         raise ApiError(
@@ -73,7 +73,7 @@ async def handle_login(request: web.Request) -> web.StreamResponse:
         log.warning("Console login failed")
         raise ApiError(401, "Invalid user name or password")
 
-    state.throttle.reset(client)
+    state.login_limit.reset(client)
     log.info("Console login succeeded")
 
     response = json_response(_session_response(session.expires_at))

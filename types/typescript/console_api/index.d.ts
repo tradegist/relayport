@@ -3,6 +3,17 @@
 
 export type {
   ConsoleErrorResponse,
+  GoogleConnectionListResponse,
+  GoogleConnectionView,
+  GoogleSignInComplete,
+  GoogleSignInPurpose,
+  GoogleSignInRequest,
+  GoogleSignInResult,
+  GoogleSignInStarted,
+  GoogleSpreadsheet,
+  GoogleTab,
+  GoogleTabsRequest,
+  GoogleTabsResponse,
   LoginRequest,
   NotifierCreate,
   NotifierDeliverySummary,

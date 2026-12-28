@@ -1,3 +1,16 @@
+{
+	# Google sends people back to the web console with a code in the address,
+	# and a browser can repeat an address in the Referer of its next request.
+	# Caddy writes both to its log when a request fails: leave them out.
+	log {
+		format filter {
+			wrap json
+			request>uri regexp \?.* ?REDACTED
+			request>headers>Referer delete
+		}
+	}
+}
+
 {$SITE_DOMAIN} {
     import /etc/caddy/sites/*.caddy
     import /etc/caddy/shared-sites/*.caddy

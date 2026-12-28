@@ -188,9 +188,11 @@ typecheck: console-typecheck user-code-sandbox-typecheck ## Run mypy strict type
 	MYPYPATH=services $(PYTHON) -m mypy services/shared/
 	MYPYPATH=services $(PYTHON) -m mypy services/relay_core/
 	MYPYPATH=services $(PYTHON) -m mypy services/relays/
+	MYPYPATH=services $(PYTHON) -m mypy services/integrations/
 	MYPYPATH=services/debug $(PYTHON) -m mypy services/debug/
 	MYPYPATH=services $(PYTHON) -m mypy services/market_data/
 	MYPYPATH=services $(PYTHON) -m mypy services/user_code_sandbox/tests/
+	$(PYTHON) -m mypy scripts/
 	$(PYTHON) -m mypy schema_gen.py
 	$(PYTHON) -m mypy gen_python_types.py
 	$(PYTHON) -m mypy gen_ts_barrels.py
@@ -198,7 +200,7 @@ typecheck: console-typecheck user-code-sandbox-typecheck ## Run mypy strict type
 	$(TSC) --noEmit -p types/typescript/
 
 lint: console-lint user-code-sandbox-lint ## Run ruff linter (use FIX=1 to auto-fix) + format (Prettier) and lint (ESLint) the web console and the user code sandbox
-	$(PYTHON) -m ruff check services/shared/ services/relay_core/ services/relays/ services/debug/ services/market_data/ services/user_code_sandbox/tests/ cli/ schema_gen.py gen_python_types.py gen_ts_barrels.py types/python/relayport_types/ $(if $(FIX),--fix)
+	$(PYTHON) -m ruff check services/shared/ services/relay_core/ services/relays/ services/integrations/ services/debug/ services/market_data/ services/user_code_sandbox/tests/ cli/ scripts/ schema_gen.py gen_python_types.py gen_ts_barrels.py types/python/relayport_types/ $(if $(FIX),--fix)
 	@if grep -rn '__all__' services/ types/ cli/ --include='*.py' --exclude-dir=node_modules; then echo "ERROR: __all__ is banned — use explicit re-exports"; exit 1; fi
 
 $(CONSOLE_DEPS): $(CONSOLE_DIR)/package.json $(CONSOLE_DIR)/package-lock.json

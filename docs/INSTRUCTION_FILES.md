@@ -25,6 +25,7 @@ docs/
     relays.instructions.md
     relays-ibkr.instructions.md
     relays-kraken.instructions.md
+    integrations.instructions.md
     market_data.instructions.md
     debug.instructions.md
     console_ui.instructions.md
@@ -38,6 +39,7 @@ services/relay_core/CLAUDE.md
 services/relays/CLAUDE.md
 services/relays/ibkr/CLAUDE.md
 services/relays/kraken/CLAUDE.md
+services/integrations/CLAUDE.md
 services/market_data/CLAUDE.md
 services/debug/CLAUDE.md
 services/console_ui/CLAUDE.md

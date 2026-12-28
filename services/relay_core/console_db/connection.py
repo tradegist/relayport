@@ -10,7 +10,8 @@ with another version is refused. A new table, column or index means a new
 ``SCHEMA_VERSION``; a new table also adds its module, one call in
 ``create_schema`` and an entry in ``OWNED_TABLES`` or ``GLOBAL_TABLES``.
 
-Notifier settings and secrets are stored encrypted (``notifiers.py``), and
+Notifier settings and secrets are stored encrypted (``notifiers.py``), like
+the tokens and identity of a Google account (``google_connections.py``), and
 the file is created owner-only.
 
 Threading: a ``sqlite3.Connection`` is never shared across threads. Every
@@ -26,12 +27,13 @@ from pathlib import Path
 from relay_core.markers import create_markers_table
 from relay_core.versioned_db import open_versioned_db
 
+from .google_connections import create_google_connections_table
 from .notifiers import create_notifiers_table
 from .sessions import create_sessions_table
 from .settings import get_console_db_path
 from .users import create_users_table
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 FILE_DESCRIPTION = "The console db"
 
@@ -39,13 +41,13 @@ FILE_DESCRIPTION = "The console db"
 MARKERS_TABLE = "console_meta"
 
 # The marker that names the key the console db is encrypted with, so that a
-# start with another key is refused even when no notifier is stored.
+# start with another key is refused even when nothing encrypted is stored.
 KEY_ID_MARKER = "encryption_key_id"
 
 # Every table is one or the other. A table whose rows belong to a user has
 # an ``owner_id`` column and is read and written through a store object
-# bound to one owner (``notifiers.OwnedNotifiers``).
-OWNED_TABLES = frozenset({"notifiers"})
+# bound to one owner (such as ``notifiers.OwnedNotifiers``).
+OWNED_TABLES = frozenset({"notifiers", "google_connections"})
 # Not owned: the users themselves, their sessions (keyed on ``user_id``),
 # and the key/value markers of the deployment.
 GLOBAL_TABLES = frozenset({MARKERS_TABLE, "users", "sessions"})
@@ -55,6 +57,7 @@ def create_schema(conn: sqlite3.Connection) -> None:
     """Create every table that is missing. Does not commit."""
     create_markers_table(conn, MARKERS_TABLE)
     create_notifiers_table(conn)
+    create_google_connections_table(conn)
     create_users_table(conn)
     create_sessions_table(conn)
 

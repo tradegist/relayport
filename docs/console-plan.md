@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first of its eight pull requests is merged** (#85): room for a second type of notifier, with nothing visible changed. **The second is implemented, not merged**: the container that runs the user's code, which nothing uses yet. The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first two of its eight pull requests are merged**: room for a second type of notifier, with nothing visible changed (#85), and the container that runs the user's code, which nothing uses yet (#86). **The third is implemented, not merged**: Google accounts, on the API only. The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -427,7 +427,7 @@ Agreed with the project owner point by point on 2026-12-26, before any code was 
 | Flow | Server-side authorization code flow, in a popup, with Google's file picker inside the sign-in (`trigger_onepick=true`, `prompt=consent`, `access_type=offline`) | One trip signs in and picks the file. No Google script in the page, no token in the browser, no API key |
 | Known risk of that picker | Google's overview assigns it to desktop and mobile apps, and no text says that a web client may or may not use it. The project owner tested it with a web client on 2026-12-26: the picker appeared and `picked_file_ids` came back. If Google stops supporting it, existing notifiers keep writing, and only choosing a file breaks | The fallback is Google's JavaScript picker, on a page of its own with its own Content-Security-Policy |
 | `state` | Random, single use, valid for 10 minutes, tied to the session and the user that asked for it | Without it an attacker can attach their own Google account to someone else's notifier |
-| PKCE | `S256`, with the verifier kept next to the `state` on the relay | Without it, someone who steals a code can post it with their own valid `state` and get a token for another person's files. Google's metadata lists it; its web server guide does not mention it, so it is confirmed with a real client in pull request 3 |
+| PKCE | `S256`, with the verifier kept next to the `state` on the relay | Without it, someone who steals a code can post it with their own valid `state` and get a token for another person's files. Google's metadata lists it; its web server guide does not mention it. Confirmed with a real client on 2026-12-28: it works with the picker, and a wrong verifier is refused |
 | Way back | Google returns to a static console page, `/console/google/return`. It removes the code from its address, then posts the code, the `state` and the file id to the API | The `SameSite=Strict` cookie is not sent on Google's redirect, but it is on a request made by our own page |
 | What the relay checks | `state` against the session, then the granted scope, because a user can untick it. It then asks Google for the file with that user's token, shared drives included: it must be a spreadsheet, not in the bin, that the user can edit | The file id comes from the browser and is not trusted |
 | Which account it is | Google's `permissionId`, from the Drive `about.get` call, never the email. "Reconnect" refuses another account than the one it repairs. Changing the file with another account creates or uses that account's connection | `login_hint` is only a hint. Storing another account's token in a connection would break every notifier that uses it |
@@ -437,9 +437,9 @@ Agreed with the project owner point by point on 2026-12-26, before any code was 
 | Pending `state` values (implementation) | In memory, a small number per user | A restart only means starting the sign-in again |
 | Refresh | One at a time per connection, and storing a new token takes the same lock. `invalid_grant` marks the connection as ended only if the stored token is still the one that failed. A network error or a 5xx is temporary. `invalid_client` or `deleted_client` alerts the host and asks nothing of the user | A refresh that started before a reconnect must not end the new connection |
 | Quiet connections | Each connection is refreshed about once a week | Google ends a refresh token that was not used for six months |
-| Disconnect | Names the notifiers that will stop and deletes the row. The grant is revoked at Google only when no other connection of the deployment has the same Google account. A token replaced by a newer one is never revoked. Deleting a notifier does not disconnect. Deleting a user follows the same rule | A revocation ends every token our project holds for that Google account, those of another console user included |
-| When the grant ends | "Reconnect Google" on the notifier, and one email. Reconnecting asks Google for the files of all the notifiers of that connection (`file_ids`, `allow_multiple`), then checks each one and lists those that must be picked again | Google does not say whether the access to a file survives a revocation |
-| Redirect address | Built from one setting for the console's public address. To move the console to its own host name: register the new address next to the old one, switch, remove the old one. Google says a change takes 5 minutes to a few hours | A changed redirect address is not among Google's reasons for a token to stop working, so users should not have to reconnect |
+| Disconnect | Names the notifiers that will stop and deletes the row. The grant is revoked at Google only when no other connection of the deployment has the same Google account. A token replaced by a newer one is never revoked. Deleting a notifier does not disconnect. Deleting a user follows the same rule: it disconnects each of their accounts through the same function (`GoogleConnections.disconnect`) before the user's row goes | A revocation ends every token our project holds for that Google account, those of another console user included |
+| When the grant ends | "Reconnect Google" on the notifier, and one email. Reconnecting asks Google for the files of all the notifiers of that connection (`file_ids`, `allow_multiple`), then checks each one and lists those that must be picked again | Google does not say whether the access to a file survives a revocation. In the test of 2026-12-28 it did, but one test is not a promise |
+| Redirect address | Built from one setting for the console's public address (`CONSOLE_PUBLIC_URL`), followed by `/console/google/return`. To move the console to its own host name: register the new address next to the old one, switch, remove the old one. Google says a change takes 5 minutes to a few hours | A changed redirect address is not among Google's reasons for a token to stop working, so users should not have to reconnect |
 
 **Choosing the file and the tab**
 
@@ -517,7 +517,7 @@ Added after the reviews. In the first version, `notify()` ran the user's code an
 | Models | Create, patch and view become unions told apart by `type`. **A patch must name the type**, and it must be the stored one | Without it the server cannot tell which fields to check. Only the console uses this API |
 | Env | A Google Sheet notifier exists only in the console, never from env | It needs a user who signs in |
 | Available types | The notifier list says which types can be added | Google Sheet is hidden when the host has not configured Google |
-| Routes | Connections, files and tabs have their own package, `console/google/`, separate from the notifiers | |
+| Routes | Connections, files and tabs have their own package, separate from the notifiers and outside the core: `services/integrations/google/console/` | The core knows no external service. Decided with the project owner on 2026-12-28 |
 | Type picker | "Add notifier" shows two cards, each with its own address. With only webhooks available it opens the webhook form directly | |
 | Form | The shared parts (name, on or off, relays, test, save, delete) in one component; each type has its own fields. The sheet form is wider: code next to the trade's fields, and the resulting rows as a table | |
 | Before connecting | Next to "Choose a Google Sheet": the relay gets write access to the whole file, and what it uses it for | Google requires this inside the product, just before its own screen |
@@ -1001,7 +1001,7 @@ What was not checked:
 
 ### Removing the upgrade code
 
-**Implemented** (2026-12-28), not merged. Nobody uses the web console yet and no console db is in production, so the project owner decided that a database file of an earlier version is deleted, not converted. Removed: the upgrade steps from version 1 of both files, the copy of `console.db` and `deliveries.db`, the adoption of their notifiers by the admin, and the only code that accepted a readable value where an encrypted one is expected. What "Chosen during the tenancy foundation, part 3" and the two parts above say about the migration describes what was built then.
+**Merged** (#91, 2026-12-28), not deployed. Nobody uses the web console yet and no console db is in production, so the project owner decided that a database file of an earlier version is deleted, not converted. Removed: the upgrade steps from version 1 of both files, the copy of `console.db` and `deliveries.db`, the adoption of their notifiers by the admin, and the only code that accepted a readable value where an encrypted one is expected. What "Chosen during the tenancy foundation, part 3" and the two parts above say about the migration describes what was built then.
 
 - The relay refuses a file of another version, or one with tables and no version. The message says to delete it and what that loses.
 - The key check and the key change are unchanged.
@@ -1012,7 +1012,7 @@ What was checked: `make lint`, `make typecheck` and `make test` pass (1896 Pytho
 
 ### Before registration opens
 
-- Everything in "Tenancy design" that is not in the foundation or the encryption pull request. "Ownership of data" is included: deleting and disabling a user must work.
+- Everything in "Tenancy design" that is not in the foundation or the encryption pull request. "Ownership of data" is included: deleting and disabling a user must work. **Deleting a user must first disconnect each of their Google accounts** through `GoogleConnections.disconnect`, or RelayPort's access stays at Google.
 - **Upgrade steps for the database files.** Today a file of another version stops the start and must be deleted. From the first release whose data must be kept, every schema change needs a step that brings the previous version to the new one.
 - **No webhook or bridge URL in the logs.** Done for webhooks of the console by the encryption pull request. Bridge URLs come with users' relays (phase 5).
 - **The Google Sheet notifier's JavaScript runs in its own container**, not only its own process: a process in the relay's container shares its files and network and can read the relay's environment. No network, a read-only file system, a system user of its own for each run without any capability, and limits on memory, CPU and processes. The interpreter has no access to the host (QuickJS compiled to WebAssembly is the candidate), each run starts fresh and is never shared between users, the result is checked (an array of a limited number of plain values), and a run is stopped after a fixed time. Nobody but the admin uses that notifier before this exists. Designed: pull request 2 of part 2 of phase 2.
@@ -1084,7 +1084,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - `FAKE_FILL_RELAYS` loads a relay without its broker adapter, so the local stack has a relay to send through while `RELAYS` stays empty. The `.env.local` template sets it.
 - The debug inbox rejects a request that carries an `X-Debug-Respond-Status` header, which a webhook notifier can send as its custom header. That is how one notifier is made to fail while the others succeed.
 
-**Part 2, the Google Sheet notifier: pull request 1 merged (#85), 2 implemented and not merged, 3 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
+**Part 2, the Google Sheet notifier: pull requests 1 (#85) and 2 (#86) merged, 3 implemented and not merged, 4 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
 
 | Pull request | What it contains | Left for later |
 | --- | --- | --- |
@@ -1093,8 +1093,8 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 | 3. Google accounts | Settings and their checks in the CLI, the sign-in with its `state` and PKCE, `google_connections` (console db, next schema version), refresh, disconnect, the file check and the tab list, the limits on sign-ins and tab lists. The new table is covered by the key check and the key change, with a test that fails for any encrypted column that is not. Tested against a fake Google. **By hand, with a real client:** append a row to a picked file, PKCE with the picker, revoke and reconnect, a deleted and a protected tab | Every screen, the return page included |
 | 4. Latest trade and preview | The latest trade per relay and source (deliveries db, next schema version, covered by the key check and the key change), the relay's setting that turns it off, its route, and the preview route with its limits: the latest trades and the samples through the container. The mark for a cell whose code read a missing `raw` value, which the container does not report yet | The screen |
 | 5. The queue | The `waiting` state (deliveries db, next schema version), the worker, turns between users, parts and their progress, how long a trade is kept, the limit per user, the emails, the numbers per run and of the whole queue with the alert. Tested with a notifier made for the tests; webhooks behave as before. The rule in the `CLAUDE.md` files and their mirrors | Any use of it. Showing the numbers in the console (phase 5) |
-| 6. The notifier | Settings and record, building the rows, the write to Google, which failure means what, the direct send for 0 days, preliminary fills, the debug inbox, the test row, the size limits, the limit on saves, the engines' email about errors that no notifier can carry. The API accepts the type when Google is configured | The type picker and the form, the shared quota, the hard stop |
-| 7. The screens | The type picker, the sheet form with the popup, the return page, the tab dropdown, how long trades are kept, the relay's setting for the latest trade, the code box and the preview, the Google accounts section, "Reconnect Google" | A code editor |
+| 6. The notifier | Settings and record, the chosen file and tab, the names of the notifiers a disconnect stops, asking for the files again when reconnecting, the email when Google ended a connection, building the rows, the write to Google, which failure means what, the direct send for 0 days, preliminary fills, the debug inbox, the test row, the size limits, the limit on saves, the engines' email about errors that no notifier can carry. The API accepts the type when Google is configured | The type picker and the form, the shared quota, the hard stop |
+| 7. The screens | Showing the notifiers a disconnect stops, the type picker, the sheet form with the popup, the return page, the tab dropdown, how long trades are kept, the relay's setting for the latest trade, the code box and the preview, the Google accounts section, "Reconnect Google" | A code editor |
 | 8. Limits and stops | The guaranteed and shared writes, rows per hour, the hard stop with its emails | Changing the limits in the console |
 
 Pull requests 1, 2 and 3 do not depend on each other. 4 needs 2; 5 needs 1, and comes after 4 because both change the deliveries db; 6 needs 2, 3 and 5; 7 needs 4 and 6; 8 needs 6. The eighth must be merged before registration opens, not before the admin uses the notifier.
@@ -1137,7 +1137,7 @@ What was not checked:
 - **The forms in a browser.** Their HTML was compared in the test environment, which does no layout.
 - **No fill from a real broker, and not deployed.**
 
-**Pull request 2, the container that runs the user's code: implemented** (2026-12-27), not merged and not deployed. Its memory was measured on a droplet of 512 MB, see "The memory of the container" below.
+**Pull request 2, the container that runs the user's code: merged** (#86), not deployed. Its memory was measured on a droplet of 512 MB, see "The memory of the container" below.
 
 What was built:
 
@@ -1147,7 +1147,7 @@ What was built:
 - **Every run has a system user of its own.** Linux refuses it any access to another run, to the requests that wait in the main process, and to the socket. It can write nowhere. **The main process checks this at every start**, on the kernel it really runs on, and refuses to run any code when it does not hold.
 - **A run over its time is killed with everything it started**, and the next one starts when nothing of its system user is left. If something is still there after 2 s, the container stops and Docker starts it again. A client that closes its connection cancels its run.
 - **The relay's client**, `relay_core/user_code_sandbox/`: one deadline for the whole exchange (25 s for a delivery, 15 s for a preview), and strict checks of the reply.
-- **The Compose service** with a profile of its own, active when the console is on and `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are both set. Pull request 3 adds the other checks of these settings. The local and E2E stacks always start the container.
+- **The Compose service** with a profile of its own, active when the console is on and `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are both set. Pull request 3 added the other checks of these settings. The local and E2E stacks always start the container.
 - **Its image installs two locked packages with `npm ci` where it is built**, the droplet included, without install scripts. The rule that the droplet builds nothing is now about the console's bundle only.
 - **CI attacks the real container** in a job of its own (`make user-code-sandbox-attack`), which needs no secret and starts no relay, for every pull request and once a week. The rest of the E2E suite still does not run in CI.
 - No change to `cli/core`, the database schemas or the public webhook contract.
@@ -1196,6 +1196,56 @@ What was not checked:
 - **Code that escapes the engine.** The tests act as such code from inside the container; no escape was found or tried against the engine's memory bug.
 - **Deploying it with the CLI**: the image was built and started on the droplet by hand, and the CLI's profile was only checked by unit tests.
 
+**Pull request 3, Google accounts: implemented** (2026-12-28), not merged and not deployed. API only: no screen, no return page, no notifier, and nothing in the product writes to a sheet.
+
+What was built:
+
+- **`services/integrations/google/`**, outside `relay_core`: the requests to Google (one deadline and one size limit each), the sign-in, tokens, the file check, the tab list, and the rules of a connected account. Its `console/` package: the routes, the sign-ins under way, and a small thread pool of its own for the calls to Google, so that slow answers cannot hold the threads the engines use.
+- **The core does not import it.** `main.py` builds an `Integration` (its endpoints and background jobs) and passes it in; a test fails when another core module imports `services/integrations/`. The table and the API models stay in the core: the owner checks and the key change cover every table from one place, and the console has one contract.
+- **Five routes** under `/console/api/google`: `sign-in`, `sign-in/complete`, `connections` (list, disconnect) and `connections/{id}/sheets/get-tabs`.
+- **`google_connections`**, console db version 3. The refresh token, the email address and Google's id are encrypted. There is no upgrade step: a file of version 2 must be deleted.
+- **`CONSOLE_PUBLIC_URL`**, required as soon as a Google client is set, without a default. The relay does not start and `make sync` stops when it is missing or wrong, or when only one half of the client is set.
+- **One lock per Google account**, not per connection, around every refresh, sign-in and disconnect. The lock was planned per connection; two users can connect the same account, and Google treats their tokens as one grant. A sign-in that began before a revocation ended is refused, because the revocation may have ended its tokens.
+- **A connection that cannot be decrypted is deleted at the start**, with an email to the host. A notifier that cannot be decrypted still stops the start.
+- **`test_encrypted_columns.py`** lists every column of both databases as readable or encrypted. It fails for a column nobody listed, and for an encrypted one that the key check or the key change does not cover.
+- **The logs leave out the query and the referrer of every address**, in both Caddyfiles and in the relay's access log, because Google's way back holds a code. In shared mode the host project's Caddyfile needs the same block, by hand.
+- **`scripts/google_sign_in_check.py`**, the test by hand below.
+- No change to `cli/core`, the deliveries db or the public webhook contract.
+
+**What the real Google answered** (by hand on 2026-12-28, with a web client of a development project):
+
+| Question | Answer |
+| --- | --- |
+| PKCE with the picker | Works. A wrong verifier is refused (`invalid_grant`), and the code is then used up |
+| The same code twice | Refused (`invalid_grant`). The tokens it gave the first time keep working |
+| The code in the address | Always in the query. `response_mode=fragment` is ignored with the picker, hence the log filters |
+| Writing to a picked file | Works |
+| A file that was never picked, or was deleted | Drive answers `404 notFound`, Sheets `404 NOT_FOUND` |
+| A file in the bin | Drive reports it as trashed. **Sheets still accepts rows for it**, so our own check is needed |
+| A file the account can only view | `canEdit` is false, and a write is refused with `403 PERMISSION_DENIED` |
+| A deleted tab | `400 INVALID_ARGUMENT`, "No grid with id" |
+| A protected tab | `400 INVALID_ARGUMENT`, "protected cell or object". **Only the message tells it from a deleted tab**: pull request 6 must read the tab list to know which |
+| Revoking | Effective at once |
+| Signing in again after revoking, without the picker | The file picked earlier could be read and written again |
+| A tab turned into a table | A row appended by tab id lands below the last row with data. The table does not grow |
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass (2082 Python tests, 115 UI tests, 105 sandbox tests), and the E2E suite passes (75 passed, 2 listener tests skipped as usual). Five of the E2E tests are new. They run without a Google client.
+- Type safety was checked by breaking it: an owner and a connection id swapped in two places, and a wrong column name, each fail in mypy. So do the wrong objects passed to the core.
+- **81 protections were removed one at a time, and a test failed for each**: among them the checks of the `state` (unknown, used, expired, another session, another user), the scope, each reason to refuse a file, the owner in every statement, the revocation while another user has the account, each kind of failure of Google, the limits, each encrypted column in the key check and the key change, and the rule that the core imports no integration. The first run missed four; three tests were added or corrected, and one removal had not really removed anything.
+- **The product's own code against the real Google**, by hand on 2026-12-28 with the local stack and a development client: signing in and picking a spreadsheet, listing the account, reading its tabs, and disconnecting. The calls were made from the browser's developer tools, because there is no screen yet.
+- **The Caddy filters**, in both real containers with requests that fail: no code, `state` or referrer in the log.
+- Two bugs were found by the tests on the way: starting many sign-ins dropped the newest instead of the oldest, and a cancelled request gave its place in the queue back while its call was still running.
+
+What was not checked:
+
+- **Reconnecting, and every refusal, against the real Google with the product's own code.** They were tested against a fake Google that answers as the real one did.
+- **A shared drive**, an account of a Google Workspace whose administrator restricts apps, and a real quota error.
+- **The weekly refresh over a real week**, and what Google does after six months.
+- **The filter in the Caddyfile of a host project**, in shared mode.
+- Deploying it.
+
 ### Phase 3 — Trades history
 
 - Table of the latest trades and a detail drawer reading the deliveries db, with one outcome per notifier.
@@ -1226,12 +1276,10 @@ What was not checked:
 
 ## Open questions
 
-- **Google Sheet: writing with a picked file is not tested.** The test of 2026-12-26 showed that Google returns the file id. That the token can then write to the file is what Google's reference says, not something seen. Pull request 3 checks it by hand.
-- **Google Sheet: does revoking and reconnecting keep the files?** Google does not say. The design asks for the files again and checks each one. To see in pull request 3.
-- **Google Sheet: PKCE with this picker.** Google's metadata lists it, but no page shows the two together. To confirm in pull request 3. If the picker refuses it, decide again.
+- **Google Sheet: how its notifier plugs into the core.** Its code belongs in `services/integrations/google/`, but the core lists every type of notifier itself (`notifier/records.py` and the unions of `console/models.py`). To decide at the start of pull request 6.
 - **Google Sheet: "0 days" does not mean that nothing is stored.** The setting covers the queue. The latest trade of each source has its own setting on the relay, and the fill audit log keeps 30 days of trades, readable (see "The fill audit log is readable"). Until the audit log is settled, the form must say what the setting covers.
 - **Google Sheet: dates.** A cell is text, a number, a boolean or empty, so a timestamp is written as text. Real date cells, and in which time zone, were not decided.
-- **Google Sheet: a tab the user turned into a table.** Google can append to a table by its own id. What appending by tab id does below a table was not checked, nor which errors Google returns for a deleted or a protected tab. Pull request 3 looks at both.
+- **Google Sheet: a tab the user turned into a table.** A row appended by tab id lands below the last row that holds anything, and the table does not grow around it (tested on 2026-12-28). The user's rows then sit under the table, not in it. Whether the form should say so is for pull request 7.
 - **A hard stop for webhooks, and their short retries.** The queue and the pause are for the Google Sheet notifier only. A webhook that is the only notifier of a relay is sent the same trades by the poller with no end, and by the listener for about 21 minutes, after which its trades are dropped unless the relay also has a poller.
 - **One user's slow code or slow receiver delays others.** One run at a time in the user code sandbox, so each user with slow code can make the others wait up to 10 seconds per turn. Webhook retries of all users are sent one by one. The fair queue settles the second, before registration.
 - **Google Sheet duplicate row after a lost response.** A write that reached Google but whose response was lost is retried and written twice. The notifier does not deduplicate (decided), and per-notifier retries do not cover this case. Deferred by the project owner on 2026-12-21 as too rare to design for now.

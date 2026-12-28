@@ -41,8 +41,9 @@ RelayPort watches broker accounts and tells other systems about each trade. It r
 | `user_code_sandbox` | Runs the JavaScript that users write                        | When the console is on and a Google OAuth client is set              |
 | `debug`             | Keeps webhooks so that you can look at them                 | When `DEBUG_WEBHOOK_PATH` is set                                     |
 
-Three ideas explain most of the code:
+Four ideas explain most of the code:
 
+- **Google is outside the core.** It lives in `services/integrations/google/` and imports the core, never the other way round: `main.py` builds it and passes it in.
 - **Adapters are thin, engines are shared.** A broker adapter (`services/relays/<broker>/`) only fetches and translates. Polling, listening, deduplication, grouping and sending are the same for every broker (`services/relay_core/`).
 - **Mark after notify.** A fill is marked as sent only after a notifier delivered it, or after its retry was saved. A crash can send a trade twice, but never lose one. Receivers drop duplicates by `deliveryId`.
 - **What belongs to a user stays with that user.** With the web console on, notifiers, deliveries and sessions have an owner, stored secrets are encrypted, and code that users write is locked in a container of its own.
@@ -530,12 +531,13 @@ The directories and what they are for. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 │   │   ├── fx/                    # Exchange rates added to trades
 │   │   ├── routes/                # HTTP API of the relays
 │   │   ├── console/               # HTTP API of the web console: sign-in, sessions, notifiers
-│   │   ├── console_db/            # What the console stores: users, sessions, notifiers
+│   │   ├── console_db/            # What the console stores: users, sessions, notifiers, Google accounts
 │   │   ├── deliveries/            # What was sent to each notifier, and the retries
 │   │   ├── encryption/            # Encryption of the stored secrets
 │   │   ├── user_code_sandbox/     # Client of the user code sandbox
 │   │   └── tests/e2e/             # E2E tests of the relays
 │   ├── relays/                    # Broker adapters: ibkr/ and kraken/
+│   ├── integrations/              # Other external services: google/ (sign-in, connected accounts, files and tabs)
 │   ├── shared/                    # Models that all services use: Fill, Trade, … (no container)
 │   ├── market_data/               # The dividend API
 │   ├── console_ui/                # Web console pages (React, Mantine, Vite)
@@ -543,6 +545,7 @@ The directories and what they are for. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 │   │   ├── src/                   # supervisor · run (one process) · engine (one per trade)
 │   │   └── tests/e2e/             # Attacks on the real container
 │   └── debug/                     # Debug webhook inbox
+├── scripts/                       # Tools run by hand, not part of the product
 ├── types/                         # Generated TypeScript and Python types (make types)
 ├── schema_gen.py, gen_*.py        # Their generators
 └── docs/                          # Architecture, plans

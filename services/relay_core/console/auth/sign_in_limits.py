@@ -1,13 +1,12 @@
-"""Limits on sign-in: a per-client throttle on attempts, and a cap on the
+"""Limits on sign-in: how many attempts a client has, and a cap on the
 password checks running at once.
 
-Both are in memory, so a relay restart clears them, and both are only ever
-touched from the event-loop thread.
+The attempts are counted by an ``AttemptLimit``. The queue is in memory, so
+a relay restart clears it, and it is only ever touched from the event-loop
+thread.
 """
 
 import asyncio
-import math
-from collections import deque
 from collections.abc import Callable
 from typing import ParamSpec, TypeVar
 
@@ -21,71 +20,11 @@ MAX_LOGIN_ATTEMPTS = 5
 
 LOGIN_WINDOW_S = 15 * 60
 
-# Upper bound on tracked clients, so a flood of distinct addresses cannot
-# grow the throttle without limit.
-_MAX_TRACKED_CLIENTS = 4096
-
 # One password check is an Argon2 run: about 19 MiB and tens of milliseconds
 # of CPU, for a request anyone can send. Two at once, and a few waiting.
 MAX_CONCURRENT_PASSWORD_CHECKS = 2
 
 MAX_WAITING_PASSWORD_CHECKS = 8
-
-
-class LoginThrottle:
-    """Per-client sliding-window limit on login attempts.
-
-    In-memory, so a relay restart clears it. Only ever touched from the
-    event-loop thread, and ``register_attempt`` checks and records in one
-    call with no ``await`` in between — concurrent logins cannot all slip
-    past the limit before any of them is counted.
-    """
-
-    def __init__(
-        self,
-        max_attempts: int = MAX_LOGIN_ATTEMPTS,
-        window_s: float = LOGIN_WINDOW_S,
-    ) -> None:
-        self._max_attempts = max_attempts
-        self._window_s = window_s
-        self._attempts: dict[str, deque[float]] = {}
-
-    def _prune(self, client: str, now: float) -> deque[float]:
-        attempts = self._attempts.get(client)
-        if attempts is None:
-            return deque()
-        while attempts and attempts[0] <= now - self._window_s:
-            attempts.popleft()
-        if not attempts:
-            del self._attempts[client]
-        return attempts
-
-    def _prune_all(self, now: float) -> None:
-        for client in list(self._attempts):
-            self._prune(client, now)
-
-    def register_attempt(self, client: str, now: float) -> int:
-        """Count one login attempt.
-
-        Returns 0 when the attempt may proceed, otherwise the number of
-        seconds the client must wait. A successful login should call
-        ``reset()`` so only failures add up.
-        """
-        attempts = self._prune(client, now)
-        if len(attempts) >= self._max_attempts:
-            return max(1, math.ceil(attempts[0] + self._window_s - now))
-        if not attempts:
-            if len(self._attempts) >= _MAX_TRACKED_CLIENTS:
-                self._prune_all(now)
-            if len(self._attempts) >= _MAX_TRACKED_CLIENTS:
-                # Fail closed: refuse clients we cannot track.
-                return math.ceil(self._window_s)
-            attempts = self._attempts.setdefault(client, deque())
-        attempts.append(now)
-        return 0
-
-    def reset(self, client: str) -> None:
-        self._attempts.pop(client, None)
 
 
 def client_key(request: web.Request) -> str:

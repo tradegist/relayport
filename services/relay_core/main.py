@@ -12,6 +12,8 @@ import os
 import sys
 import time
 
+from integrations.google.integration import build_google_integration
+
 from . import BrokerRelay, StartupContext
 from .alerter import send_alert
 from .console.settings import is_web_console_enabled
@@ -21,6 +23,7 @@ from .dedup import get_retention_days
 from .deliveries.recorder import RetryNotQueuedError
 from .deliveries.retries import run_delivery_retries, validate_delivery_settings
 from .health import OutageAlert, OutageTracker, format_duration
+from .integration import Integration
 from .listener_engine import start_listener
 from .notifier import NotificationError
 from .poller_engine import (
@@ -140,18 +143,25 @@ async def _run_listener(relay: BrokerRelay) -> None:
 def hide_request_urls_in_logs() -> None:
     """Stop httpx from logging the URL of every request it sends.
 
-    It logs them at INFO. With the web console on, a webhook URL is a value
-    that is stored encrypted, so it must not be readable in the logs.
+    httpx logs them at INFO, and httpcore, below it, logs headers at DEBUG.
+    With the web console on, a webhook URL is a value that is stored
+    encrypted, the address of a request to an external service can hold a file
+    id, and a header can hold a token: none may be readable in the logs,
+    whatever LOG_LEVEL is.
     """
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
 async def amain() -> None:
     """Load all relays, start API server, pollers, and listeners."""
     configure_logging()
     env_relays_owner_id = None
+    integrations: list[Integration] = []
     if is_web_console_enabled():
         hide_request_urls_in_logs()
+        # First: a missing setting stops the start before anything is written.
+        integrations = [build_google_integration()]
         # The admin owns every relay defined in env.
         env_relays_owner_id = prepare_console_dbs(now=int(time.time()))
     relays = load_relays(env_relays_owner_id)
@@ -184,7 +194,7 @@ async def amain() -> None:
     if deliveries_db_enabled:
         validate_delivery_settings()
 
-    await start_api_server(relays)
+    await start_api_server(relays, integrations)
 
     # Held for the life of the process so the task is not garbage-collected.
     background_tasks: set[asyncio.Task[None]] = set()
@@ -193,6 +203,16 @@ async def amain() -> None:
         background_tasks.add(retries_task)
         retries_task.add_done_callback(background_tasks.discard)
         log.info("Deliveries db enabled — retry worker started")
+
+    for integration in integrations:
+        for job in integration.background_jobs:
+            job_task = asyncio.get_running_loop().create_task(job())
+            background_tasks.add(job_task)
+            job_task.add_done_callback(background_tasks.discard)
+        log.info(
+            "[%s] Integration ready (%d background job(s))",
+            integration.name, len(integration.background_jobs),
+        )
 
     # Start poll loops + listeners
     for relay in relays:

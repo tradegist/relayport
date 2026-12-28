@@ -2,17 +2,17 @@
 of the other's.
 
 Every route registered under the console API has a case here, declared with
-``@covers``. ``TestEveryRouteHasACase`` fails when a route is added without
-one, so a new endpoint cannot ship before its isolation was thought about.
+``@_TRIED.covers``. ``TestEveryRouteHasACase`` fails when a route is added without
+one, so a new endpoint cannot ship before its isolation was thought about. The
+endpoints of an external service have theirs next to them, in its package of
+``services/integrations/``.
 """
 
-import ast
 import json
 import time
 import unittest
-from collections.abc import Callable
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import relay_core.console
@@ -21,8 +21,12 @@ from relay_core.console.api import CONSOLE_API_PREFIX
 from relay_core.console.test_support import (
     NOTIFIERS_PATH,
     SESSION_PATH,
+    USER_NAME,
+    USER_PASSWORD,
     ConsoleTestCase,
+    RoutesTriedWithTwoUsers,
     create_body,
+    find_routes,
     make_relay,
 )
 from relay_core.console_db.connection import connect
@@ -33,14 +37,12 @@ from relay_core.notifier import notify
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
+from relay_core.test_layers import find_modules_importing
 
 _RELAYS_PATH = f"{CONSOLE_API_PREFIX}/relays"
 _NOTIFIER_PATH = f"{NOTIFIERS_PATH}/{{notifier_id}}"
 _NOTIFIER_TEST_PATH = f"{NOTIFIERS_PATH}/{{notifier_id}}/test"
 _UNSAVED_TEST_PATH = f"{NOTIFIERS_PATH}/test"
-
-_USER_NAME = "user@example.com"
-_USER_PASSWORD = "another-long-password"
 
 # The user's relay runs on the same broker as one of the admin's.
 _USERS_RELAY = "5d0c7e19"
@@ -48,10 +50,7 @@ _USERS_RELAY = "5d0c7e19"
 _ADMINS_URL = "https://example.com/admins-hook"
 _USERS_URL = "https://example.com/users-hook"
 
-_TestMethod = TypeVar("_TestMethod", bound=Callable[..., Any])
-
-# The routes a test in this module tries with two users: (method, path).
-_COVERED_ROUTES: set[tuple[str, str]] = set()
+_TRIED = RoutesTriedWithTwoUsers()
 
 # Routes that read or write nothing a user owns, with the reason. They act
 # on the caller's own session only, which the token in the cookie names.
@@ -62,19 +61,11 @@ _ROUTES_WITHOUT_OWNED_DATA = {
 }
 
 
-def covers(method: str, path: str) -> Callable[[_TestMethod], _TestMethod]:
-    """Declare that a test tries the route *method* *path* with two users."""
-    def register(test_method: _TestMethod) -> _TestMethod:
-        _COVERED_ROUTES.add((method, path))
-        return test_method
-    return register
-
-
 class _TwoUsersTestCase(ConsoleTestCase):
     """The admin with two relays, and a second user with one."""
 
     def make_relays(self) -> dict[str, BrokerRelay]:
-        self.user_owner_id: OwnerId = self.add_user(_USER_NAME, _USER_PASSWORD)
+        self.user_owner_id: OwnerId = self.add_user(USER_NAME, USER_PASSWORD)
         return {
             "ibkr": make_relay("ibkr"),
             "kraken": make_relay("kraken"),
@@ -84,7 +75,7 @@ class _TwoUsersTestCase(ConsoleTestCase):
         }
 
     async def _login_as_user(self) -> dict[str, str]:
-        return await self._login(_USER_PASSWORD, _USER_NAME)
+        return await self._login(USER_PASSWORD, USER_NAME)
 
     async def _create_admins_notifier(self, admin: dict[str, str], **overrides: Any) -> str:
         created = await self._create(admin, settings={"url": _ADMINS_URL}, **overrides)
@@ -100,7 +91,7 @@ class _TwoUsersTestCase(ConsoleTestCase):
 
 
 class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
-    @covers("GET", NOTIFIERS_PATH)
+    @_TRIED.covers("GET", NOTIFIERS_PATH)
     async def test_list_holds_the_callers_notifiers_only(self) -> None:
         admin, user = await self._login(), await self._login_as_user()
         admins_id = await self._create_admins_notifier(admin)
@@ -113,7 +104,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         self.assertEqual([n["id"] for n in users_list["notifiers"]], [users["id"]])
         self.assertNotIn(_ADMINS_URL, json.dumps(users_list))
 
-    @covers("POST", NOTIFIERS_PATH)
+    @_TRIED.covers("POST", NOTIFIERS_PATH)
     async def test_created_notifier_belongs_to_the_caller_and_reaches_their_relays_only(
         self,
     ) -> None:
@@ -137,7 +128,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         self.assertEqual((await resp.json())["fields"], {"relays.0": "Unknown relay"})
         self.assertEqual(self._stored_count(), 0)
 
-    @covers("GET", _NOTIFIER_PATH)
+    @_TRIED.covers("GET", _NOTIFIER_PATH)
     async def test_reading_another_users_notifier_answers_like_an_id_that_does_not_exist(
         self,
     ) -> None:
@@ -150,7 +141,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         self.assertEqual(theirs.status, 404)
         self.assertEqual(await theirs.json(), await missing.json())
 
-    @covers("PATCH", _NOTIFIER_PATH)
+    @_TRIED.covers("PATCH", _NOTIFIER_PATH)
     async def test_changing_another_users_notifier_changes_nothing(self) -> None:
         admin, user = await self._login(), await self._login_as_user()
         admins_id = await self._create_admins_notifier(admin)
@@ -177,7 +168,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         self.assertEqual(self._live_ids("kraken"), [])
         self.assertEqual(self._live_ids(_USERS_RELAY), [created["id"]])
 
-    @covers("DELETE", _NOTIFIER_PATH)
+    @_TRIED.covers("DELETE", _NOTIFIER_PATH)
     async def test_deleting_another_users_notifier_deletes_nothing(self) -> None:
         admin, user = await self._login(), await self._login_as_user()
         admins_id = await self._create_admins_notifier(admin)
@@ -188,7 +179,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         self.assertEqual(self._stored_ids_of(self.admin_owner_id), [admins_id])
         self.assertEqual(self._live_ids("ibkr"), [admins_id])
 
-    @covers("POST", _NOTIFIER_TEST_PATH)
+    @_TRIED.covers("POST", _NOTIFIER_TEST_PATH)
     @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_testing_another_users_notifier_sends_nothing(
         self, mock_post: MagicMock,
@@ -205,7 +196,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         self.assertEqual((resp.status, with_patch.status), (404, 404))
         mock_post.assert_not_called()
 
-    @covers("POST", _UNSAVED_TEST_PATH)
+    @_TRIED.covers("POST", _UNSAVED_TEST_PATH)
     @patch("relay_core.notifier.webhook.notifier.httpx.post")
     async def test_unsaved_test_delivery_is_sent_as_the_callers_own_relay(
         self, mock_post: MagicMock,
@@ -229,7 +220,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
 
 
 class TestRelaysOfAnotherUser(_TwoUsersTestCase):
-    @covers("GET", _RELAYS_PATH)
+    @_TRIED.covers("GET", _RELAYS_PATH)
     async def test_list_holds_the_callers_relays_only(self) -> None:
         admin, user = await self._login(), await self._login_as_user()
 
@@ -317,22 +308,18 @@ class TestEveryRouteHasACase(ConsoleTestCase):
         self,
     ) -> None:
         registered = {
-            (route.method, route.resource.canonical)
-            for route in self.app.router.routes()
-            if route.resource is not None
-            and route.resource.canonical.startswith(f"{CONSOLE_API_PREFIX}/")
-            # aiohttp adds a HEAD route to every GET route.
-            and route.method != "HEAD"
+            (method, path) for method, path in find_routes(self.app)
+            if path.startswith(f"{CONSOLE_API_PREFIX}/")
         }
         self.assertTrue(registered)
-        without_a_case = registered - _COVERED_ROUTES - set(_ROUTES_WITHOUT_OWNED_DATA)
+        without_a_case = registered - _TRIED.routes - set(_ROUTES_WITHOUT_OWNED_DATA)
         self.assertEqual(
             without_a_case, set(),
-            "Console routes with no two-user test in this module: add one with @covers, "
+            "Console routes with no two-user test in this module: add one with @_TRIED.covers, "
             "or declare in _ROUTES_WITHOUT_OWNED_DATA why the route needs none",
         )
         # A case for a route that is gone would hide a typo in a path.
-        self.assertEqual((_COVERED_ROUTES | set(_ROUTES_WITHOUT_OWNED_DATA)) - registered, set())
+        self.assertEqual((_TRIED.routes | set(_ROUTES_WITHOUT_OWNED_DATA)) - registered, set())
 
 
 class TestConsoleCodeDoesNotReachEveryOwnersRows(unittest.TestCase):
@@ -341,20 +328,7 @@ class TestConsoleCodeDoesNotReachEveryOwnersRows(unittest.TestCase):
 
     def test_no_console_module_imports_an_all_owners_module(self) -> None:
         console_dir = Path(relay_core.console.__file__).parent
-        offenders = []
-        for path in sorted(console_dir.rglob("*.py")):
-            if path.name.startswith("test_"):
-                continue
-            for node in ast.walk(ast.parse(path.read_text())):
-                if isinstance(node, ast.ImportFrom):
-                    imported = [node.module or "", *(alias.name for alias in node.names)]
-                elif isinstance(node, ast.Import):
-                    imported = [alias.name for alias in node.names]
-                else:
-                    continue
-                if any("all_owners" in name for name in imported):
-                    offenders.append(str(path.relative_to(console_dir)))
-        self.assertEqual(offenders, [])
+        self.assertEqual(find_modules_importing(console_dir, "all_owners"), [])
 
 
 if __name__ == "__main__":

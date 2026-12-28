@@ -1,0 +1,67 @@
+"""What can go wrong with Google, by what can be done about it.
+
+A message holds an HTTP status and Google's reason codes only. It can be
+logged: it never holds a token, a code, a file id, an email address or
+Google's own message, which can quote any of them.
+"""
+
+
+class GoogleError(Exception):
+    """Base of everything a call to Google can end with."""
+
+
+class GoogleUnavailableError(GoogleError):
+    """Temporary: no answer, an error of Google's own, a quota, or an answer
+    that cannot be understood. Trying again later may work."""
+
+
+class GoogleClientRefusedError(GoogleError):
+    """Google refuses this deployment's client or project. Only the host can
+    fix it: no user did anything wrong."""
+
+
+class GrantRefusedError(GoogleError):
+    """Google refuses the code or the refresh token (``invalid_grant``)."""
+
+
+class AccessTokenRefusedError(GoogleError):
+    """Google refuses the access token. A new one may be accepted."""
+
+
+class FileRefusedError(GoogleError):
+    """The user must choose another file, or change this one.
+
+    ``user_message`` says why, and is written for the user.
+    """
+
+    def __init__(self, user_message: str) -> None:
+        super().__init__("file refused")
+        self.user_message = user_message
+
+
+class ScopeNotGrantedError(GoogleError):
+    """The user signed in without giving access to the files they pick."""
+
+
+class GoogleNotConfiguredError(GoogleError):
+    """This deployment has no Google OAuth client."""
+
+
+class ConnectionNotFoundError(GoogleError):
+    """The owner has no connection with that id."""
+
+
+class ConnectionEndedError(GoogleError):
+    """The user must reconnect this Google account."""
+
+
+class WrongAccountError(GoogleError):
+    """The user reconnected with another Google account than the connection's."""
+
+
+class SignInOverlapsDisconnectError(GoogleError):
+    """The account was disconnected after this sign-in began.
+
+    A revocation ends every token our project holds for the account, so the
+    ones this sign-in got may already be dead.
+    """

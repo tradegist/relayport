@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 from relay_core import BrokerRelay, FetchConfigError, FetchError, PollerConfig
 from relay_core.deliveries.recorder import RetryNotQueuedError
 from relay_core.health import OutageAlert
+from relay_core.integration import Integration
 from relay_core.main import (
     NEEDS_ACTION_PAUSE_S,
     _poll_loop,
@@ -183,17 +184,26 @@ class _StartupMocks:
     load_relays: MagicMock
     validate_delivery_settings: MagicMock
     delivery_retry_worker: AsyncMock
+    start_api_server: AsyncMock
+    build_integration: MagicMock
+    integration: Integration
+    integration_job: AsyncMock
 
 
 async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _StartupMocks:
     """Run amain() until it waits forever, then stop it."""
+    integration_job = AsyncMock()
+    integration = Integration("example", MagicMock(), [integration_job])
     with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": web_console_enabled}), \
          patch("relay_core.main.configure_logging"), \
          patch("relay_core.main.hide_request_urls_in_logs") as hide_urls, \
          patch("relay_core.main.prepare_console_dbs", return_value=_ADMIN) as prepare, \
          patch("relay_core.main.load_relays", return_value=[]) as load_relays, \
          patch("relay_core.main.init_relays"), \
-         patch("relay_core.main.start_api_server", new_callable=AsyncMock), \
+         patch("relay_core.main.start_api_server", new_callable=AsyncMock) as start_api, \
+         patch(
+             "relay_core.main.build_google_integration", return_value=integration,
+         ) as build_integration, \
          patch("relay_core.main.validate_delivery_settings") as validate, \
          patch("relay_core.main.run_delivery_retries", new_callable=AsyncMock) as worker:
         task = asyncio.get_running_loop().create_task(amain())
@@ -205,7 +215,10 @@ async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _St
         task.cancel()
         with test.assertRaises(asyncio.CancelledError):
             await task
-    return _StartupMocks(hide_urls, prepare, load_relays, validate, worker)
+    return _StartupMocks(
+        hide_urls, prepare, load_relays, validate, worker, start_api, build_integration,
+        integration, integration_job,
+    )
 
 
 class TestDeliveryRetryWorkerStartup(unittest.IsolatedAsyncioTestCase):
@@ -227,6 +240,33 @@ class TestDeliveryRetryWorkerStartup(unittest.IsolatedAsyncioTestCase):
         mocks.delivery_retry_worker.assert_not_called()
 
 
+class TestIntegrationsAtStartup(unittest.IsolatedAsyncioTestCase):
+    async def test_api_gets_them_and_their_jobs_run(self) -> None:
+        mocks = await _start_amain(self, "true")
+        mocks.start_api_server.assert_awaited_once_with([], [mocks.integration])
+        mocks.integration_job.assert_awaited_once_with()
+
+    async def test_none_with_the_web_console_off(self) -> None:
+        mocks = await _start_amain(self, "false")
+        mocks.build_integration.assert_not_called()
+        mocks.start_api_server.assert_awaited_once_with([], [])
+
+    async def test_one_that_cannot_be_built_stops_the_start_before_anything_is_written(
+        self,
+    ) -> None:
+        with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "true"}), \
+             patch("relay_core.main.configure_logging"), \
+             patch("relay_core.main.hide_request_urls_in_logs"), \
+             patch(
+                 "relay_core.main.build_google_integration",
+                 side_effect=SystemExit("CONSOLE_PUBLIC_URL is required"),
+             ), \
+             patch("relay_core.main.prepare_console_dbs") as prepare, \
+             self.assertRaisesRegex(SystemExit, "CONSOLE_PUBLIC_URL"):
+            await amain()
+        prepare.assert_not_called()
+
+
 class TestConsoleDbsArePreparedAtStartup(unittest.IsolatedAsyncioTestCase):
     """The console's databases are prepared first — only with the web console on.
 
@@ -245,6 +285,7 @@ class TestConsoleDbsArePreparedAtStartup(unittest.IsolatedAsyncioTestCase):
     async def test_preparing_comes_first(self) -> None:
         """A failure must stop the start before anything else reads the console db."""
         with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "true"}), \
+             patch("relay_core.main.build_google_integration"), \
              patch("relay_core.main.configure_logging"), \
              patch("relay_core.main.hide_request_urls_in_logs"), \
              patch(
@@ -272,9 +313,13 @@ class TestRequestUrlsInLogs(unittest.IsolatedAsyncioTestCase):
         on.hide_request_urls_in_logs.assert_called_once_with()
         off.hide_request_urls_in_logs.assert_not_called()
 
-    def test_httpx_no_longer_logs_at_info(self) -> None:
-        logger = logging.getLogger("httpx")
-        self.addCleanup(logger.setLevel, logger.level)
+    def test_neither_httpx_nor_httpcore_logs_below_warning(self) -> None:
+        """httpcore logs request headers, tokens included, at DEBUG."""
+        loggers = [logging.getLogger(name) for name in ("httpx", "httpcore")]
+        for logger in loggers:
+            self.addCleanup(logger.setLevel, logger.level)
+            logger.setLevel(logging.DEBUG)
         hide_request_urls_in_logs()
-        self.assertFalse(logger.isEnabledFor(logging.INFO))
-        self.assertTrue(logger.isEnabledFor(logging.WARNING))
+        for logger in loggers:
+            self.assertFalse(logger.isEnabledFor(logging.INFO))
+            self.assertTrue(logger.isEnabledFor(logging.WARNING))

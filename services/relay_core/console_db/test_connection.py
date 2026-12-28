@@ -34,7 +34,9 @@ class TestInitDb(unittest.TestCase):
                 row[0]
                 for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
             }
-        self.assertEqual(tables, {"console_meta", "notifiers", "users", "sessions"})
+        self.assertEqual(
+            tables, {"console_meta", "notifiers", "google_connections", "users", "sessions"},
+        )
 
     def test_reopening_keeps_what_was_written(self) -> None:
         with connect(self.db_path) as conn:

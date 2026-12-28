@@ -70,6 +70,6 @@ src/
 ## Image
 
 - `Dockerfile` is `caddy:2-alpine` plus the pre-built `dist/` — **no Node stage, on purpose**: the droplet must never install `node_modules`. A missing `dist/` fails the image build; `make console-build` produces it locally, and the CLI builds and ships it on deploy (see [cli/CLAUDE.md](../../cli/CLAUDE.md)).
-- `Caddyfile` (inside the container) serves `/console/*`: hashed files under `/assets/` are cached forever and a missing one is a 404; every other path falls back to `index.html` with `no-cache`, so a deep link loads the app.
+- `Caddyfile` (inside the container) serves `/console/*`: hashed files under `/assets/` are cached forever and a missing one is a 404; every other path falls back to `index.html` with `no-cache`, so a deep link loads the app. Its global `log` block leaves the query and the referrer out of the log, as in `infra/caddy/Caddyfile`: keep the two the same.
 - The service sits behind the `console` Compose profile, so it is neither built nor started unless `WEB_CONSOLE_ENABLED` is on.
 - To check the image by hand: `make console-build`, `docker build -f services/console_ui/Dockerfile -t console-check .`, run it with `-p 18089:80`, then `curl -i http://localhost:18089/console/` and a deep link.
