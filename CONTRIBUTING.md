@@ -8,6 +8,7 @@ For deployment and user-facing documentation, see the [README](README.md).
 
 - [Architecture](#architecture)
   - [User code sandbox](#user-code-sandbox)
+  - [Trade queue](#trade-queue)
 - [Commands](#commands)
 - [Testing](#testing)
 - [Debug Webhook Inbox](#debug-webhook-inbox)
@@ -46,7 +47,7 @@ Five ideas explain most of the code:
 - **Google is outside the core.** It lives in `services/integrations/google/` and imports the core, never the other way round: `main.py` builds it and passes it in.
 - **Adapters are thin, engines are shared.** A broker adapter (`services/relays/<broker>/`) only fetches and translates. Polling, listening, deduplication, grouping and sending are the same for every broker (`services/relay_core/`).
 - **Mark after notify.** A fill is marked as sent only after a notifier delivered it, or after its retry was saved. A crash can send a trade twice, but never lose one. Receivers drop duplicates by `deliveryId`.
-- **A slow destination gets a queue.** A notifier whose destination is slow, or adds a row each time (none exists yet; the Google Sheet notifier will be the first), is not sent trades while the relay polls or listens. `notify()` stores them in the deliveries db, which counts as delivered, and the trade queue (`relay_core/deliveries/trade_queue/`) writes them afterwards: four threads, one part of 25 trades at a time per user, users taking turns. A second thread deletes trades whose time is up, every minute.
+- **A slow destination gets a queue.** A notifier whose destination is slow, or adds a row each time (none exists yet; the Google Sheet notifier will be the first), is not sent trades while the relay polls or listens. `notify()` stores them in the deliveries db, which counts as delivered, and the trade queue (`relay_core/deliveries/trade_queue/`) writes them afterwards: four threads, one part of 25 trades at a time per user, users taking turns. A second thread deletes trades whose time is up, every minute. See [Trade queue](#trade-queue).
 - **What belongs to a user stays with that user.** With the web console on, notifiers, deliveries and sessions have an owner, stored secrets are encrypted, and code that users write is locked in a container of its own.
 
 How each package works is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -108,6 +109,86 @@ That code comes from people we do not know, so it is treated as hostile. It runs
 **The sandbox checks this on every start.** Containers use the kernel of the machine they run on, so tests on another machine do not prove it for the droplet. The supervisor starts two harmless processes as different users, and one tries to reach the other, the supervisor and the socket. If Linux allows any of it, the supervisor writes what to the log and exits, and no user's code runs.
 
 **Every protection has a test that fails without it.** `make user-code-sandbox-attack` sends hostile code to the real container. When you change a protection, remove it once and check that a test fails. The rules are in [services/user_code_sandbox/CLAUDE.md](services/user_code_sandbox/CLAUDE.md).
+
+### Trade queue
+
+A webhook receives a payload while the relay polls or listens. A destination that is slow, or that adds a row each time it is sent a trade, cannot be served that way: a write of a minute would hold up the relay, and a write that is repeated adds the row twice. A notifier for such a destination is a `QueuedNotifier`. None exists yet; the Google Sheet notifier will be the first. Its trades are stored first and written afterwards, by `services/relay_core/deliveries/trade_queue/`:
+
+```
+  broker ──► engine thread (poller or listener)
+                  │ a payload of trades
+                  ▼
+┌─ LAYER 1: notify(), in the engine's thread ────────────────────┐
+│ 1. webhooks and other notifiers are sent the payload           │
+│ 2. direct send, only with 0 days or a full queue               │
+│ 3. one commit: the trades not queued before, encrypted,        │
+│    in parts of 25                    fails → nothing is marked │
+└────────────────────────────────────────────────────────────────┘
+                  │ committed → the engine marks the fills
+                  ▼
+┌─ LAYER 2: deliveries db (SQLite, one file) ────────────────────┐
+│ deliveries              one row per delivery: waiting, counts, │
+│                         until when it is kept                  │
+│ trade_queue_parts       the trades, encrypted, 25 per row      │
+│ trade_queue_seen_trades a hash per trade that was queued       │
+│ trade_queue_notifiers   held until when, failures in a row     │
+└────────────────────────────────────────────────────────────────┘
+        ▲ │ reads and commits                  ▲ │ reads and commits
+        │ ▼                                    │ ▼
+┌─ LAYER 3: worker ──────────────┐ ┌─ upkeep ────────────────────┐
+│ 4 threads of its own           │ │ 1 thread, every minute      │
+│ 1 part at a time per user      │ │ deletes trades out of time  │
+│ user served longest ago first  │ │ emails the owner, the host  │
+└────────────────────────────────┘ └─────────────────────────────┘
+        │ prepare_part        │ write_part
+        │                     └──────────────────────┐
+        ▼                                            ▼
+┌─ user code sandbox ────────────┐ ┌─ destination ───────────────┐
+│ runs the user's code,          │ │ one request per part        │
+│ one user after the other       │ │ (a Google Sheet, later)     │
+└────────────────────────────────┘ └─────────────────────────────┘
+```
+
+| Layer          | Where it runs                                  | What it is for                                                                                        |
+| -------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `notify()`     | The thread that polls or listens               | Never waits for the slow destination. Once the trades are committed, the relay owes nothing to the broker's feed |
+| Deliveries db  | SQLite, on the `relay-config` volume           | The only thing the layers share. Every step that matters is one commit in it, so a crash leaves a state the next start understands |
+| Worker         | Four threads of its own, not those of the API  | Writes the trades. One user with a backlog, slow code or a slow destination holds up one thread for one part |
+| Upkeep         | One thread of its own                          | Deletes a trade when its time is up, whatever the worker is doing, and sends the emails               |
+
+**The path of a part**, from the queue to the destination:
+
+```
+  worker thread            deliveries db          sandbox      destination
+       │                         │                   │              │
+       │  1. who is due?         │                   │              │
+       ├────────────────────────►│                   │              │
+       │  2. read the notifier (console db) and the first part      │
+       ├────────────────────────►│                   │              │
+       │  3. prepare_part: build the rows            │              │
+       ├────────────────────────────────────────────►│              │
+       │  4. begin_send: "about to send", committed  │              │
+       ├────────────────────────►│                   │              │
+       │  5. write_part: one request                 │              │
+       ├───────────────────────────────────────────────────────────►│
+       │  6. delete the part and count its trades, in one commit    │
+       ├────────────────────────►│                   │              │
+       │  7. release the user: the next one has its turn            │
+```
+
+1. A thread claims a user who has something due and whom no other thread serves. Of those, the user served longest ago.
+2. The notifier is read as it is stored now, so a correction, a pause or a deletion applies to the next part.
+3. `prepare_part` runs the user's code. Nothing has left the relay yet, so this step can be repeated any number of times.
+4. `begin_send` commits that the part is about to be sent. It succeeds only if the delivery still waits and its time is not up, which is what keeps expiry, a deletion and a second sender out.
+5. `write_part` makes the one request to the destination.
+6. The part is deleted and its trades are counted in one commit: a trade is deleted as soon as it is written.
+7. The user is released. A failure is recorded instead of step 6, and the part is tried again after 1, 5 and 15 minutes, 1 hour, then every 6 hours.
+
+**What a crash can do.** Before step 4 and after step 6, nothing: the part is still there, or it is gone. Between 4 and 6 nobody can know whether the destination wrote the part, so it is sent again, and after three sends in a row without an answer it is given up and recorded as not delivered. That is the one place where a trade can be written twice, three times at most.
+
+**A trade is queued once.** The poller and the listener can both send the same trade, in payloads that hold different trades. So the queue remembers each trade by a hash of the identifiers its broker gave it, and the check is in the same transaction as the commit.
+
+**Every protection has a test that fails without it**, as for the sandbox. The crash tests (`test_crashes.py`) run each step in a process that kills itself, then start again. The rules, with the full table of what `notify()` does in each case, are in [services/relay_core/CLAUDE.md](services/relay_core/CLAUDE.md) ("The trade queue").
 
 ## Commands
 
