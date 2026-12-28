@@ -22,6 +22,9 @@
   const NO_TIME_ZONES =
     "Time zones are not available here: dates are in UTC. " +
     "Use toISOString(), or the getUTC… methods, and add the hours yourself";
+  const NO_INTL =
+    "Intl is not available here. Format numbers and dates yourself: toFixed() for numbers, " +
+    "toISOString() or the getUTC… methods for dates (dates are in UTC)";
   /* What the engine's ReferenceError says when the code names Intl, which the engine does not have. */
   const INTL_IS_NOT_DEFINED = "'Intl' is not defined";
 
@@ -73,10 +76,7 @@
       return toErrorText("The code threw an object without a message", "");
     }
     /* Intl is not defined, so `typeof Intl` answers. Code that uses it is told what to do instead. */
-    const reason =
-      name === "ReferenceError" && message === INTL_IS_NOT_DEFINED
-        ? "Intl is not available here. " + NO_TIME_ZONES
-        : message;
+    const reason = name === "ReferenceError" && message === INTL_IS_NOT_DEFINED ? NO_INTL : message;
     return toErrorText(
       typeof name === "string" && name !== "" ? name + ": " + reason : reason,
       typeof stack === "string" ? stack : "",

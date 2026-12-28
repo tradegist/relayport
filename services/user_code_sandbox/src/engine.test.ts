@@ -168,7 +168,6 @@ describe("dates", () => {
     "return [new Date().toLocaleString('en-US', { timeZone: 'America/New_York' })]",
     "return [new Date().toLocaleDateString(undefined, { timeZone: 'Asia/Tokyo' })]",
     "return [new Date().toLocaleTimeString([], { timeZone: 'Europe/Paris' })]",
-    "return [new Intl.DateTimeFormat('en').format(new Date())]",
   ]) {
     it(`refuse a time zone: ${code.slice(8, 50)}`, async () => {
       assert.match((await errorOf(code)).message, /Time zones are not available/);
@@ -186,13 +185,20 @@ describe("Intl", () => {
       "no Intl",
     ]);
   });
-  it("fails the trade with what to do, and the line, when it is used", async () => {
-    const error = await errorOf(
-      "const price = 1;\nreturn [new Intl.NumberFormat('en').format(price)]",
-    );
-    assert.match(error.message, /^ReferenceError: Intl is not available here\. Time zones are not/);
-    assert.equal(error.line, 2);
-  });
+  for (const code of [
+    "const price = 1;\nreturn [new Intl.NumberFormat('en').format(price)]",
+    "const date = new Date();\nreturn [new Intl.DateTimeFormat('en').format(date)]",
+  ]) {
+    it(`fails the trade with what to do, and the line: ${code.slice(code.indexOf("Intl"), -1)}`, async () => {
+      const error = await errorOf(code);
+      assert.equal(
+        error.message,
+        "ReferenceError: Intl is not available here. Format numbers and dates yourself: " +
+          "toFixed() for numbers, toISOString() or the getUTC… methods for dates (dates are in UTC)",
+      );
+      assert.equal(error.line, 2);
+    });
+  }
   it("is the only missing name that gets that text", async () => {
     assert.equal(
       (await errorOf("return [Intl2]")).message,
