@@ -1,8 +1,8 @@
-"""Bounds the calls to Google that the console makes at once.
+"""Bounds the slow calls that the console makes at once.
 
-A call can last as long as Google takes to answer. It runs in threads of its
-own, so that a slow Google never takes the ones the engines, the session
-check and the rest of the console share.
+A call to another program can last as long as that program takes to answer.
+It runs in threads of its own, so that a slow one never takes those the
+engines, the session check and the rest of the console share.
 """
 
 import asyncio
@@ -18,18 +18,20 @@ from relay_core.owner_id import OwnerId
 _Params = ParamSpec("_Params")
 _ResultT = TypeVar("_ResultT")
 
-MAX_CONCURRENT_CALLS = 4
-MAX_WAITING_CALLS = 8
-# Running and waiting together, so that one user cannot take every place.
-MAX_CALLS_PER_OWNER = 3
+
+class CallQueueFullError(Exception):
+    """There is no place for another call."""
 
 
-class GoogleCallQueueFullError(Exception):
-    """Too many calls to Google are already running or waiting."""
+class OwnerCallLimitError(CallQueueFullError):
+    """The user already has as many calls running or waiting as one user may have."""
 
 
-class GoogleCallQueue:
+class CallQueue:
     """Used from the event-loop thread only.
+
+    At most *max_concurrent* calls run and *max_waiting* wait.
+    *max_per_owner* counts both, so that one user cannot take every place.
 
     ``start`` checks the room left and takes a place with no ``await`` in
     between. The thread that ran the call gives the place back, so a request
@@ -38,11 +40,15 @@ class GoogleCallQueue:
 
     def __init__(
         self,
-        max_concurrent: int = MAX_CONCURRENT_CALLS,
-        max_waiting: int = MAX_WAITING_CALLS,
-        max_per_owner: int = MAX_CALLS_PER_OWNER,
+        *,
+        max_concurrent: int,
+        max_waiting: int,
+        max_per_owner: int,
+        thread_name_prefix: str,
     ) -> None:
-        self._executor = ThreadPoolExecutor(max_concurrent, thread_name_prefix="google")
+        self._executor = ThreadPoolExecutor(
+            max_concurrent, thread_name_prefix=thread_name_prefix,
+        )
         self._max_accepted = max_concurrent + max_waiting
         self._max_per_owner = max_per_owner
         # Changed by the worker threads too, under the lock.
@@ -53,15 +59,16 @@ class GoogleCallQueue:
         """Raise when a call of *owner_id* would find no place.
 
         Raises:
-            GoogleCallQueueFullError
+            OwnerCallLimitError: When their own calls are the reason.
+            CallQueueFullError: When every place is taken.
         """
         with self._accepted_lock:
-            is_full = (
-                self._accepted.total() >= self._max_accepted
-                or self._accepted[owner_id] >= self._max_per_owner
-            )
+            is_owner_at_limit = self._accepted[owner_id] >= self._max_per_owner
+            is_full = self._accepted.total() >= self._max_accepted
+        if is_owner_at_limit:
+            raise OwnerCallLimitError
         if is_full:
-            raise GoogleCallQueueFullError
+            raise CallQueueFullError
 
     def start(
         self,
@@ -73,7 +80,7 @@ class GoogleCallQueue:
         """Run the blocking *call* in a worker thread.
 
         Raises:
-            GoogleCallQueueFullError: When there is no place. Nothing ran.
+            CallQueueFullError: When there is no place. Nothing ran.
         """
         self.refuse_if_full(owner_id)
         running = self._executor.submit(functools.partial(call, *args, **kwargs))

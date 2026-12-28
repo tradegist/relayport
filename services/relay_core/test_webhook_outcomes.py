@@ -37,7 +37,7 @@ from relay_core.dedup import get_processed_ids, init_db
 from relay_core.deliveries.retries import retry_due_deliveries
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
-from relay_core.listener_engine import send_fills_and_mark
+from relay_core.listener_engine import send_made_up_fills_and_mark
 from relay_core.notifier import (
     NotificationError,
     is_transient_failure,
@@ -481,7 +481,7 @@ def _dispatch_through_the_listener(relay: BrokerRelay) -> None:
     """Run the listener's real dedup → notify → mark pass for one fill."""
     _reset()
     init_relays([relay])
-    send_fills_and_mark(relay.id, [_fill()])
+    send_made_up_fills_and_mark(relay.id, [_fill()])
 
 
 def _is_marked(dedup_path: Path) -> bool:

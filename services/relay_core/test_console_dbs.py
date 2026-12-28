@@ -12,9 +12,10 @@ from relay_core.console_db.connection import connect as connect_console_db
 from relay_core.console_db.google_connections import OwnedGoogleConnections, SignedInAccount
 from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
 from relay_core.console_db.users import get_admin, owner_id_of_user
-from relay_core.console_dbs import prepare_console_dbs
+from relay_core.console_dbs import delete_latest_trades_of_relays_not_loaded, prepare_console_dbs
 from relay_core.dedup import get_processed_ids, init_db, mark_book_trade_keys, mark_processed_batch
 from relay_core.dedup.hashed_book_trade_keys import hash_book_trade_key
+from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.encryption import loaded_key
@@ -30,6 +31,7 @@ from relay_core.owner_id import OwnerId
 from relay_core.previous_key_check import UNUSED, USED, check_previous_key
 from relay_core.relay_id import RelayId
 from relay_core.versioned_db import DeletedContentError
+from shared import BuySell, Trade
 
 _IBKR = RelayId("ibkr")
 _DELIVERY = DeliveryKey(relay_id=_IBKR, delivery_id="d2", notifier_id="n1")
@@ -38,6 +40,11 @@ _SECRET = "0123456789abcdef-signing-key"
 _ACCOUNT = "UXXXXXXX"
 _GOOGLE_EMAIL = "person@google.example.com"
 _GOOGLE_TOKEN = "1//refresh-token-value"
+_LATEST_TRADE = Trade(
+    source="flex", symbol="AAPL", assetClass="equity", side=BuySell.BUY,
+    volume=1, price=100, cost=100, fee=0, orderId="ORD1", timestamp="2026-01-02T10:00:00",
+    execIds=["TX1"], fillCount=1, raw={"accountId": _ACCOUNT},
+)
 _BOOK_TRADE_KEY = f"{_ACCOUNT}:AAPL:BUY:100"
 
 
@@ -129,6 +136,7 @@ class TestPrepareConsoleDbs(_StartTestCase):
                     self.assertIn(name, message)
                     self.assertIn(reason, message)
                     self.assertIn("delete the file", message)
+                    self.assertIn("turns the latest trade of every relay back on", message)
                     for env_var, default_file_name in (
                         ("CONSOLE_DB_PATH", "console.sqlite"),
                         ("DELIVERIES_DB_PATH", "deliveries.sqlite"),
@@ -157,8 +165,8 @@ class TestPrepareConsoleDbs(_StartTestCase):
 
 
 class _FilledTestCase(_StartTestCase):
-    """A deployment that already ran, with one notifier, one Google account
-    and one queued retry."""
+    """A deployment that already ran, with one notifier, one Google account,
+    one queued retry and one latest trade."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -180,7 +188,22 @@ class _FilledTestCase(_StartTestCase):
                 error="HTTP 503", now=100, payload_json=f'{{"account":"{_ACCOUNT}"}}',
                 next_attempt_at=160,
             )
+            self._record_latest_trade(conn)
         loaded_key._reset()
+
+    def _record_latest_trade(
+        self, conn: sqlite3.Connection, relay_id: RelayId = _IBKR, *, is_made_up: bool = False,
+    ) -> None:
+        OwnedLatestTrades(conn, self.admin).record_trade(
+            relay_id, _LATEST_TRADE, executed_at=100, is_made_up=is_made_up,
+        )
+
+    def _latest_trades(self) -> dict[str, Trade]:
+        with connect_deliveries_db() as conn:
+            return {
+                latest.relay_id: latest.trade
+                for latest in OwnedLatestTrades(conn, self.admin).list_latest_trades()
+            }
 
     def _change_key(self) -> None:
         write_key_file(self.key_path, OTHER_SECRET)
@@ -189,6 +212,7 @@ class _FilledTestCase(_StartTestCase):
     def _assert_everything_reads(self) -> None:
         self.assertEqual(self._notifier_ids_of(self.admin), ["n1"])
         self.assertEqual(self._retry_payload(self.admin), f'{{"account":"{_ACCOUNT}"}}')
+        self.assertEqual(self._latest_trades(), {"ibkr": _LATEST_TRADE})
         with connect_console_db() as conn:
             connections = OwnedGoogleConnections(conn, self.admin)
             self.assertEqual(
@@ -330,6 +354,56 @@ class TestDamagedValues(_FilledTestCase):
         # Told once, not at every start.
         prepare_console_dbs(now=300)
         self.mock_google_alert.assert_called_once()
+
+
+    def test_damaged_latest_trade_is_deleted_without_an_alert_and_the_start_goes_on(
+        self,
+    ) -> None:
+        with connect_deliveries_db() as conn:
+            conn.execute("UPDATE latest_trades SET trade = substr(trade, 1, length(trade) - 4)")
+            conn.commit()
+        with self.assertLogs("relays", level="ERROR") as logs:
+            self.assertEqual(prepare_console_dbs(now=200), self.admin)
+        self.assertEqual(
+            logs.output,
+            ["ERROR:relays:[ibkr] The latest trade from flex could not be read and was deleted"],
+        )
+        with connect_deliveries_db() as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM latest_trades").fetchone(), (0,),
+            )
+        self.mock_alert.assert_not_called()
+        self.mock_google_alert.assert_not_called()
+
+
+class TestLatestTradesAtTheStart(_FilledTestCase):
+    def test_made_up_ones_are_deleted_and_the_real_ones_stay(self) -> None:
+        loaded_key.set_loaded_key(TEST_KEY)
+        with connect_deliveries_db() as conn:
+            self._record_latest_trade(conn, RelayId("kraken"), is_made_up=True)
+        prepare_console_dbs(now=200)
+        self.assertEqual(set(self._latest_trades()), {"ibkr"})
+
+    def test_those_of_a_relay_that_is_not_loaded_are_deleted_but_not_its_setting(self) -> None:
+        prepare_console_dbs(now=200)
+        kraken = RelayId("kraken")
+        with connect_deliveries_db() as conn:
+            self._record_latest_trade(conn, kraken)
+            OwnedLatestTrades(conn, self.admin).set_keeps_latest_trade(RelayId("off"), False)
+        delete_latest_trades_of_relays_not_loaded(self.admin, [kraken])
+        self.assertEqual(set(self._latest_trades()), {"kraken"})
+        with connect_deliveries_db() as conn:
+            self.assertEqual(
+                OwnedLatestTrades(conn, self.admin).find_relays_keeping_none(), {"off"},
+            )
+
+    def test_failure_to_delete_them_does_not_stop_the_start(self) -> None:
+        prepare_console_dbs(now=200)
+        self.deliveries_db_path.write_bytes(b"not a database" * 100)
+        with self.assertLogs("relays", level="ERROR") as logs:
+            delete_latest_trades_of_relays_not_loaded(self.admin, [])
+        self.assertIn("(DatabaseError)", logs.output[0])
+        self.assertNotIn(str(self.dir), logs.output[0])
 
 
 class TestKeyChange(_FilledTestCase):

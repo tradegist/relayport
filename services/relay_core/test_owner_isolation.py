@@ -36,6 +36,7 @@ from relay_core.console_db.test_support import insert_user
 from relay_core.console_db.users import UserId
 from relay_core.context import _reset, get_relay, init_relays
 from relay_core.dedup import get_processed_ids, init_db
+from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.listener_engine import _send_and_mark
@@ -45,7 +46,7 @@ from relay_core.poller_engine import poll_once
 from relay_core.registry import load_relays
 from relay_core.relay_id import RelayId
 from relay_core.routes import create_app
-from shared import BuySell, Fill
+from shared import BuySell, Fill, aggregate_fills
 
 _IBKR = RelayId("ibkr")
 
@@ -171,6 +172,25 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 ),
             })
         _assert_every_statement_names_the_owner(OwnedDeliveries, statements)
+
+    def test_owned_latest_trades(self, tmp_path: Path) -> None:
+        [trade] = aggregate_fills([_fill()])
+        with connect_deliveries_db(str(tmp_path / "deliveries.sqlite")) as conn:
+            latest_trades = OwnedLatestTrades(conn, _OWNER)
+            statements = _record_statements(conn, {
+                "record_trade": lambda: latest_trades.record_trade(
+                    _IBKR, trade, executed_at=_NOW, is_made_up=False,
+                ),
+                "list_latest_trades": latest_trades.list_latest_trades,
+                "find_relays_keeping_none": latest_trades.find_relays_keeping_none,
+                "set_keeps_latest_trade": lambda: latest_trades.set_keeps_latest_trade(
+                    _IBKR, False,
+                ),
+                "delete_trades_of_other_relays": (
+                    lambda: latest_trades.delete_trades_of_other_relays([_IBKR])
+                ),
+            })
+        _assert_every_statement_names_the_owner(OwnedLatestTrades, statements)
 
 
 def _fill() -> Fill:

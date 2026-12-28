@@ -17,9 +17,10 @@ from integrations.google.integration import build_google_integration
 from . import BrokerRelay, StartupContext
 from .alerter import send_alert
 from .console.settings import is_web_console_enabled
-from .console_dbs import prepare_console_dbs
+from .console_dbs import delete_latest_trades_of_relays_not_loaded, prepare_console_dbs
 from .context import init_relays
 from .dedup import get_retention_days
+from .deliveries.latest_trade_recorder import start_latest_trade_recorder
 from .deliveries.recorder import RetryNotQueuedError
 from .deliveries.retries import run_delivery_retries, validate_delivery_settings
 from .health import OutageAlert, OutageTracker, format_duration
@@ -166,6 +167,10 @@ async def amain() -> None:
         env_relays_owner_id = prepare_console_dbs(now=int(time.time()))
     relays = load_relays(env_relays_owner_id)
     init_relays(relays)
+    if env_relays_owner_id is not None:
+        delete_latest_trades_of_relays_not_loaded(
+            env_relays_owner_id, [relay.id for relay in relays],
+        )
     if not relays:
         log.info("No relays configured (RELAYS is empty) — running API server only")
 
@@ -193,6 +198,8 @@ async def amain() -> None:
     deliveries_db_enabled = is_web_console_enabled()
     if deliveries_db_enabled:
         validate_delivery_settings()
+        # Before the API server: a fake fill can arrive as soon as it listens.
+        start_latest_trade_recorder()
 
     await start_api_server(relays, integrations)
 

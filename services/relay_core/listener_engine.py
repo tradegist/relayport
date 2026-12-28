@@ -26,6 +26,7 @@ from relay_core.dedup import (
     mark_processed_batch_with_orders,
 )
 from relay_core.dedup import init_db as _init_dedup_db
+from relay_core.deliveries.latest_trade_recorder import LatestTradeKind
 from relay_core.env import get_env, get_env_int
 from relay_core.fx import enrich_if_enabled
 from relay_core.health import OutageTracker
@@ -232,6 +233,8 @@ def _send_and_mark(
     fills: list[Fill],
     db_path: str | None,
     parse_errors: list[str] | None = None,
+    *,
+    are_made_up: bool = False,
 ) -> None:
     """Dedup, aggregate, notify, and mark fills as processed.
 
@@ -242,6 +245,9 @@ def _send_and_mark(
     *parse_errors* are fills that were dropped before reaching this function
     (e.g. bad timestamp format).  They are included in the payload's
     ``errors`` field so consumers know a fill was skipped and why.
+
+    *are_made_up* is True for fills of the fake-fill route. On a relay that
+    also receives real ones, they are not kept as its latest trades.
 
     If all notifiers fail, ``NotificationError`` propagates — fills stay
     unprocessed and will be retried on the next event or reconnect. With
@@ -349,6 +355,9 @@ def _send_and_mark(
         # Fill times for the poller's timestamp cross-check — computed
         # before notify so a bad timestamp cannot break the mark below.
         fill_epochs = _fill_epochs(relay_id, new_fills, aliases)
+        latest_trade_kind: LatestTradeKind | None = "real"
+        if are_made_up:
+            latest_trade_kind = "made_up" if relay.is_fake_fill_only else None
         in_flight_orders = {t.orderId for t in trades}
         INFLIGHT_ORDERS.register(relay_id, in_flight_orders)
         try:
@@ -360,6 +369,7 @@ def _send_and_mark(
                 owner_id=relay.owner_id,
                 record_deliveries=relay.records_deliveries,
                 paused_notifiers=relay.paused_notifiers,
+                latest_trade_kind=latest_trade_kind,
             )
 
             # Mark processed AFTER notify (relay-prefixed keys + orderId).
@@ -391,13 +401,13 @@ def _send_and_mark(
         conn.close()
 
 
-def send_fills_and_mark(relay_id: RelayId, fills: list[Fill]) -> None:
+def send_made_up_fills_and_mark(relay_id: RelayId, fills: list[Fill]) -> None:
     """Run one dedup → notify → mark pass for *fills*, outside the WS loop.
 
-    The entry point for fills that do not come from a websocket (the
-    development-only fake-fill route). No debounce buffer is involved, so
-    the listener's retry and drop policy does not apply: a failure
-    propagates to the caller, and the fills stay unprocessed.
+    The entry point of the development-only fake-fill route. No debounce
+    buffer is involved, so the listener's retry and drop policy does not
+    apply: a failure propagates to the caller, and the fills stay
+    unprocessed.
 
     Blocking (SQLite + HTTP) — call from a worker thread.
 
@@ -405,7 +415,7 @@ def send_fills_and_mark(relay_id: RelayId, fills: list[Fill]) -> None:
         NotificationError: Every notifier failed — nothing was marked.
         RetryNotQueuedError: See ``_send_and_mark``.
     """
-    _send_and_mark(relay_id, fills, None)
+    _send_and_mark(relay_id, fills, None, are_made_up=True)
 
 
 def _send_no_mark(

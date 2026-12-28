@@ -15,6 +15,7 @@ from collections.abc import Iterator
 
 from relay_core.console_db.connection import connect as connect_console_db
 from relay_core.console_dbs import prepare_console_dbs
+from relay_core.deliveries.store import OWNED_TABLES as DELIVERIES_DB_TABLES
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.encryption.stored_value import find_key_id
 from relay_core.encryption.test_support import OTHER_KEY, TEST_KEY
@@ -25,6 +26,7 @@ _ENCRYPTED = {
     "notifiers": {"settings", "secrets"},
     "google_connections": {"google_account_id", "email", "refresh_token"},
     "deliveries": {"payload"},
+    "latest_trades": {"trade"},
 }
 
 _READABLE = {
@@ -48,6 +50,8 @@ _READABLE = {
         "attempts", "retry_count", "is_resent_by_engine", "has_debug_override", "last_error",
         "created_at", "updated_at", "next_attempt_at",
     },
+    "latest_trades": {"owner_id", "relay_id", "source", "executed_at", "is_made_up"},
+    "latest_trade_settings": {"owner_id", "relay_id", "keeps_latest_trade"},
 }
 
 _ENCRYPTED_COLUMNS = [
@@ -57,7 +61,8 @@ _ENCRYPTED_COLUMNS = [
 
 @contextlib.contextmanager
 def _open_db_of(table: str) -> Iterator[sqlite3.Connection]:
-    with (connect_deliveries_db() if table == "deliveries" else connect_console_db()) as conn:
+    is_in_deliveries_db = table in DELIVERIES_DB_TABLES
+    with (connect_deliveries_db() if is_in_deliveries_db else connect_console_db()) as conn:
         yield conn
 
 

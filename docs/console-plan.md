@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first three of its eight pull requests are merged**: room for a second type of notifier, with nothing visible changed (#85), the container that runs the user's code, which nothing uses yet (#86), and Google accounts, on the API only (#92). The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first three of its eight pull requests are merged**: room for a second type of notifier, with nothing visible changed (#85), the container that runs the user's code (#86), and Google accounts, on the API only (#92). The fourth, the latest trade and the preview, is built and not merged (#94): its preview is the first thing that uses that container. The eight are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -470,9 +470,9 @@ Agreed with the project owner point by point on 2026-12-26, before any code was 
 | When the code fails | No row of that part is written, and it is tried again with the notifier's code of that moment. The user sees the error and its line in the console; it is stored encrypted. The logs only say that the user's code failed | A user who fixes the code while the trades are kept loses nothing. An error text can contain trade data |
 | Preview | "Run" runs the unsaved code in the same container, on the latest trade of each source and on samples: a stock buy, a stock sell, an option, a crypto trade. Code that does not parse cannot be saved; a trade that fails is a warning | Someone who trades only options may write code that fails on a stock |
 | Protecting the relay from previews | A second preview of the same user is refused at once, before it takes a thread. Previews and saves are limited from the pull request that adds them. Parsing the code and checking the file happen outside the lock that guards changes | The engines, the console and the session check share five threads |
-| Latest trade | For each relay, the latest trade from each source, encrypted, of limited size, replaced by the next one. Only its owner sees it. Deleted with the relay or the user. Made-up fills are not kept. If it cannot be stored, the trade is delivered all the same | `raw` differs per broker and per source, so the user must see real values to write code for them. This is an exception to "Trade content" under "Chosen during phase 2, part 1" |
+| Latest trade | For each relay, the latest trade from each source, encrypted, of limited size, replaced by the next one. Only its owner sees it. Deleted with the relay or the user; for a relay defined in env, at the first start without it. Made-up fills are kept only for a relay loaded for fake fills, marked as made up and until the next start, so that the preview can be tried without a broker. If it cannot be stored, the trade is delivered all the same | `raw` differs per broker and per source, so the user must see real values to write code for them. This is an exception to "Trade content" under "Chosen during phase 2, part 1" |
 | Turning off the latest trade | A setting of the relay, on by default, separate from how long a notifier keeps unsent trades. Turning it off deletes what is stored for that relay, and the preview then uses the samples only. Relays are still defined in env, so the choice is stored by owner and relay id, and the sheet form shows it next to the latest trade (implementation) | Decided by the project owner: what is stored of a user's trades is their choice |
-| Shown with it | A warning when a trade has several fills: `raw` is that of the first fill, while the price, volume, cost and fee cover all of them. A cell whose code read a missing `raw` value is marked | Otherwise a quantity taken from `raw` is wrong and nobody notices |
+| Shown with it | A warning when a trade has several fills: `raw` is that of the first fill, while the price, volume, cost and fee cover all of them. **Nothing marks a cell whose code read a missing `raw` value** (project owner, 2026-12-28): the user sees the empty cell, and writes code that looks at the source first. A later notifications section of the console could report it: see phase 4 | Otherwise a quantity taken from `raw` is wrong and nobody notices |
 
 **The queue of trades to write**
 
@@ -697,6 +697,7 @@ Decided with the project owner on 2026-12-25, after part 1 of the tenancy founda
 
 Implemented in the first part of phase 2, in `services/relay_core/deliveries/`. Rules for working on it are in [services/relay_core/CLAUDE.md](../services/relay_core/CLAUDE.md); operator-facing behaviour is in the README's "Delivery records and retries".
 
+- `latest_trades.py`, `latest_trade_recorder.py` — the latest trade of each relay and source, and the thread that writes them (phase 2, part 2, pull request 4).
 - `store.py` — SQLite, one row per `(owner_id, relay_id, delivery_id, notifier_id)`, read and written through `OwnedDeliveries`. `all_owners.py` — the worker's jobs over every owner's rows. `recorder.py` — what `notify()` writes while it dispatches. `retries.py` — the worker. `settings.py` — env getters.
 - `notify()` takes `record_deliveries` and `paused_notifiers`. Only the two call sites that mark fills afterwards pass them (`poll_once`'s main send and the listener's `_send_and_mark`), from `BrokerRelay.records_deliveries` and `BrokerRelay.paused_notifiers`, which the registry and `apply_notifiers()` set.
 - A `delivered` row is committed right after each send; a `retrying` row (with the payload) is committed before `notify()` returns, which is before the fills are marked.
@@ -731,6 +732,9 @@ Implemented in phase 0. All under `/console/api`, all returning structured JSON 
 | `POST /notifiers/test`      | Send a test with unsaved values                                                          |
 | `POST /notifiers/{id}/test` | Send a test with the saved values; an optional body is a patch applied for the test only |
 | `GET /relays`               | Relay names, for the scope selector                                                      |
+| `PATCH /relays/{id}`        | Keep the relay's latest trades or not (phase 2, part 2)                                  |
+| `GET /sandbox-code/preview-trades` | What a preview runs on (phase 2, part 2)                                          |
+| `POST /sandbox-code/preview` | Run unsaved code (phase 2, part 2)                                                      |
 
 Request and response models are registered in `SCHEMA_MODELS` so `make types` exports them to `types/typescript/`, which the UI imports directly.
 
@@ -1084,14 +1088,14 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - `FAKE_FILL_RELAYS` loads a relay without its broker adapter, so the local stack has a relay to send through while `RELAYS` stays empty. The `.env.local` template sets it.
 - The debug inbox rejects a request that carries an `X-Debug-Respond-Status` header, which a webhook notifier can send as its custom header. That is how one notifier is made to fail while the others succeed.
 
-**Part 2, the Google Sheet notifier: pull requests 1 (#85), 2 (#86) and 3 (#92) merged, 4 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
+**Part 2, the Google Sheet notifier: pull requests 1 (#85), 2 (#86) and 3 (#92) merged, 4 built, 5 to 8 not started.** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It is eight pull requests, in this order. Each can be merged on its own: until the seventh, nothing new is visible in the console, and until registration opens only the admin can use it.
 
 | Pull request | What it contains | Left for later |
 | --- | --- | --- |
 | 1. Make room for a second type | The webhook code split from what every notifier shares, with nothing visible changed: records, API models as unions, `type` required in a patch, the form split into a shared part and the webhook fields. A failure says itself whether to try again at once and whether to try again later, instead of `notify()` testing for `httpx` errors | The second type itself, the type picker |
 | 2. The container that runs the user's code | A new service, `services/user_code_sandbox/` (Node, QuickJS): one process per run, the limits, the hardened container, the socket. Its Compose profile, active only when Google is configured. The relay's client for it, with its size and time limits. Tests that attack it, run against the real container, and its memory measured on Linux | Any use of it |
 | 3. Google accounts | Settings and their checks in the CLI, the sign-in with its `state` and PKCE, `google_connections` (console db, next schema version), refresh, disconnect, the file check and the tab list, the limits on sign-ins and tab lists. The new table is covered by the key check and the key change, with a test that fails for any encrypted column that is not. Tested against a fake Google. **By hand, with a real client:** append a row to a picked file, PKCE with the picker, revoke and reconnect, a deleted and a protected tab | Every screen, the return page included |
-| 4. Latest trade and preview | The latest trade per relay and source (deliveries db, next schema version, covered by the key check and the key change), the relay's setting that turns it off, its route, and the preview route with its limits: the latest trades and the samples through the container. The mark for a cell whose code read a missing `raw` value, which the container does not report yet | The screen |
+| 4. Latest trade and preview | The latest trade per relay and source (deliveries db, next schema version, covered by the key check and the key change), the relay's setting that turns it off, its route, and the preview route with its limits: the latest trades and the samples through the container | The screen |
 | 5. The queue | The `waiting` state (deliveries db, next schema version), the worker, turns between users, parts and their progress, how long a trade is kept, the limit per user, the emails, the numbers per run and of the whole queue with the alert. Tested with a notifier made for the tests; webhooks behave as before. The rule in the `CLAUDE.md` files and their mirrors | Any use of it. Showing the numbers in the console (phase 5) |
 | 6. The notifier | Settings and record, the chosen file and tab, the names of the notifiers a disconnect stops, asking for the files again when reconnecting, the email when Google ended a connection, building the rows, the write to Google, which failure means what, the direct send for 0 days, preliminary fills, the debug inbox, the test row, the size limits, the limit on saves, the engines' email about errors that no notifier can carry. The API accepts the type when Google is configured | The type picker and the form, the shared quota, the hard stop |
 | 7. The screens | Showing the notifiers a disconnect stops, the type picker, the sheet form with the popup, the return page, the tab dropdown, how long trades are kept, the relay's setting for the latest trade, the code box and the preview, the Google accounts section, "Reconnect Google" | A code editor |
@@ -1246,6 +1250,36 @@ What was not checked:
 - **The filter in the Caddyfile of a host project**, in shared mode.
 - Deploying it.
 
+**Pull request 4, latest trade and preview: built** (2026-12-28), not merged, not deployed. API only: no screen, no queue, no notifier.
+
+What was built:
+
+- **`deliveries/latest_trades.py`**, two tables in the deliveries db, now version 3: the latest trade per owner, relay and source, encrypted and at most 32 KB, and whether a relay keeps them. There is no upgrade step: a file of version 2 must be deleted.
+- **`deliveries/latest_trade_recorder.py`**: `notify()` puts the trades in a queue of 32 payloads and goes on. One thread selects the latest per source, encrypts and writes. A full queue, a trade that is too large or a db that cannot be written loses the latest trade, never the delivery.
+- **The setting is read by the statement that writes**, so a trade that is being recorded while the user turns the keeping off leaves nothing behind.
+- **At a start**: made-up trades are deleted, one that cannot be decrypted is deleted and logged, and so are those of the admin's relays that are no longer loaded (their setting stays).
+- **Three routes** under `/console/api`: `GET /sandbox-code/preview-trades`, `POST /sandbox-code/preview` and `PATCH /relays/{id}`. The word "sandbox" is in the name because "code" alone could be any code (project owner).
+- **A preview has threads of its own**, 5, as many as the container takes, and one per user. The queue made for Google's calls does this for both, and moved to `console/call_queue.py`.
+- **Four samples**, invented, with the `raw` that the adapters really give: a test in the package of each adapter parses it and compares.
+- **The `add-relay-adapter` skill** now covers what a new broker needs today, the sample trade included, and a rule in the root `CLAUDE.md` says to keep it so.
+- No change to the container, to `cli/core` or to the public webhook contract.
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass (2215 Python tests, 115 UI tests, 105 sandbox tests).
+- **67 protections were removed one at a time, and a test failed for each**: among them the owner in every statement, the place each value is tied to, the size limit, the setting read while a trade is recorded, made-up against real trades, the overwriting of what is deleted, the queue that never waits, every limit, the answers that must not be cached, and each text that must stay out of the logs. The first run missed ten: tests were added, and one condition that could never matter was removed.
+- Type safety was checked by breaking it: an owner and a relay id swapped, the code and the owner swapped, the wrong kind of trade given to the sandbox client, and two wrong names each fail in mypy.
+- The E2E suite passes (79 passed, 2 listener tests skipped as usual). Four of the tests are new (`test_sandbox_code.py`): the session check, a latest trade stored encrypted and deleted when turned off, a preview through the real container, and code that does not parse, fails on one sample or runs out of time, with a search of both containers' logs.
+- **By hand on the local stack** (2026-12-28), with `make fake-fill` and `curl`: the project owner signed in, listed the latest trades and ran a preview.
+- `make user-code-sandbox-attack` passes on the Mac (52 tests). One of them expected the general error where the client now names the cause (`SandboxTooSlowError`), and was corrected.
+- Two threads that create the same new database file at the same moment can get "database is locked" (626 of 3,000 tries), but never on a file that exists (0 of 15,200). The start creates the file before anything else runs, so a delivery never meets it.
+
+What was not checked:
+
+- **A latest trade from a real broker.** The tests use the sanitized fixtures and made-up fills.
+- **Previews on the droplet**, next to real deliveries. The container was measured there in pull request 2 and did not change.
+- Deploying it.
+
 ### Phase 3 — Trades history
 
 - Table of the latest trades and a detail drawer reading the deliveries db, with one outcome per notifier.
@@ -1258,6 +1292,7 @@ What was not checked:
 - Persist what `send_alert` emits, including alerts suppressed by the cooldown or an email limit.
 - Write the support log here too (see "Support log and support access" under "Tenancy design").
 - List grouped by alert key, with a detail drawer and deep links from alert emails.
+- A place for what a user should know about their own notifiers, such as code that read a `raw` value the trade does not have. Asked for by the project owner on 2026-12-28; not designed.
 - Show whether alert email is configured at all, so "no alerts" cannot be mistaken for "alerting works".
 
 ### Phase 5 — Relays
@@ -1277,7 +1312,7 @@ What was not checked:
 ## Open questions
 
 - **Google Sheet: how its notifier plugs into the core.** Its code belongs in `services/integrations/google/`, but the core lists every type of notifier itself (`notifier/records.py` and the unions of `console/models.py`). To decide at the start of pull request 6.
-- **Google Sheet: "0 days" does not mean that nothing is stored.** The setting covers the queue. The latest trade of each source has its own setting on the relay, and the fill audit log keeps 30 days of trades, readable (see "The fill audit log is readable"). Until the audit log is settled, the form must say what the setting covers.
+- **Google Sheet: "0 days" does not mean that nothing is stored.** The setting covers the queue. The latest trade of each source has its own setting on the relay (built, `keepsLatestTrade`), and the fill audit log keeps 30 days of trades, readable (see "The fill audit log is readable"). Until the audit log is settled, the form must say what the setting covers.
 - **Google Sheet: dates.** A cell is text, a number, a boolean or empty, so a timestamp is written as text. Real date cells, and in which time zone, were not decided.
 - **Google Sheet: a tab the user turned into a table.** A row appended by tab id lands below the last row that holds anything, and the table does not grow around it (tested on 2026-12-28). The user's rows then sit under the table, not in it. Whether the form should say so is for pull request 7.
 - **A hard stop for webhooks, and their short retries.** The queue and the pause are for the Google Sheet notifier only. A webhook that is the only notifier of a relay is sent the same trades by the poller with no end, and by the listener for about 21 minutes, after which its trades are dropped unless the relay also has a poller.

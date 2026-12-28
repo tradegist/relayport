@@ -188,6 +188,7 @@ def load_relays(env_relays_owner_id: OwnerId | None = None) -> list[BrokerRelay]
             # No adapter: nothing is fetched from or connected to the broker.
             relay = BrokerRelay(
                 id=env_relay_id(name), broker=name, name=name, notifiers=notifiers,
+                is_fake_fill_only=True,
             )
             log.warning(
                 "Relay %s is loaded for fake fills only (FAKE_FILL_RELAYS) — "

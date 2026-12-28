@@ -41,6 +41,18 @@ class SandboxError(Exception):
     """
 
 
+class SandboxUnreachableError(SandboxError):
+    """There is no connection to the container: it does not run, or it hung up."""
+
+
+class SandboxBusyError(SandboxError):
+    """Too many other runs wait for their turn."""
+
+
+class SandboxTooSlowError(SandboxError):
+    """No answer came before the deadline."""
+
+
 @dataclass(frozen=True)
 class UserCodeInput:
     """One trade the code runs for."""
@@ -73,7 +85,8 @@ def run_user_code(
     Raises:
         UserCodeError: When the user's code failed as a whole.
         UserCodeRequestError: When the code or the trades are too large to send.
-        SandboxError: When the container gave no usable answer.
+        SandboxError: When the container gave no usable answer. Its subclasses
+            tell apart the causes that a user can be told about.
     """
     request = _build_request(code, inputs, kind)
     if deadline_s is None:
@@ -82,27 +95,37 @@ def run_user_code(
         line = _exchange(request, socket_path, ends_at=time.monotonic() + deadline_s)
         return parse_reply(line, kind=kind, trade_count=len(inputs))
     except TimeoutError:
-        raise SandboxError(
+        raise SandboxTooSlowError(
             f"The user code sandbox did not answer within {deadline_s:g} s"
         ) from None
     except OSError as exc:
-        raise SandboxError(
+        raise SandboxUnreachableError(
             f"The user code sandbox cannot be reached: {exc.strerror or type(exc).__name__}"
         ) from exc
     except InvalidReplyError as exc:
         raise SandboxError(f"The user code sandbox's reply was refused: {exc}") from exc
     except SandboxRefusedError as exc:
-        raise SandboxError(f"The user code sandbox did not run the code: {exc}") from exc
+        error_class = SandboxBusyError if exc.code == "busy" else SandboxError
+        raise error_class(f"The user code sandbox did not run the code: {exc}") from exc
 
 
-def _build_request(code: str, inputs: Sequence[UserCodeInput], kind: RunKind) -> bytes:
-    if len(inputs) > MAX_TRADES:
-        raise UserCodeRequestError(f"{len(inputs)} trades: at most {MAX_TRADES} fit in one run")
+def check_code_can_be_sent(code: str) -> None:
+    """Refuse code that the container would not take.
+
+    Raises:
+        UserCodeRequestError: With a message for the user.
+    """
     # As the container counts: a surrogate without its other half takes 3 bytes there.
     if len(code.encode("utf-8", errors="surrogatepass")) > MAX_CODE_BYTES:
         raise UserCodeRequestError(f"The code is longer than {MAX_CODE_BYTES} bytes")
     if "\0" in code:
         raise UserCodeRequestError("The code contains a NUL character")
+
+
+def _build_request(code: str, inputs: Sequence[UserCodeInput], kind: RunKind) -> bytes:
+    if len(inputs) > MAX_TRADES:
+        raise UserCodeRequestError(f"{len(inputs)} trades: at most {MAX_TRADES} fit in one run")
+    check_code_can_be_sent(code)
     trades = [user_code_input.to_fields() for user_code_input in inputs]
     # ASCII only, with escapes: the text has no line break and is always valid UTF-8.
     request = f"{kind} {json.dumps({'code': code, 'trades': trades})}".encode("ascii")

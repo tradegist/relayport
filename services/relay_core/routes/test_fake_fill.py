@@ -13,6 +13,8 @@ from aiohttp.test_utils import AioHTTPTestCase
 from relay_core import BrokerRelay
 from relay_core.context import _reset, init_relays
 from relay_core.dedup import get_processed_ids, init_db
+from relay_core.deliveries import latest_trade_recorder
+from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.test_support import rejected_with
@@ -181,6 +183,26 @@ class TestFakeFill(_FakeFillTestCase):
         with connect_deliveries_db(self.deliveries_db_path) as conn:
             states = dict(conn.execute("SELECT notifier_id, state FROM deliveries"))
         self.assertEqual(states, {"a": "delivered", "b": "retrying"})
+
+    async def test_its_trade_is_kept_as_made_up_on_a_relay_for_fake_fills_only(self) -> None:
+        self.relay.owner_id = _OWNER
+        self.relay.records_deliveries = True
+        # The start makes the file before a fill can arrive.
+        with connect_deliveries_db(self.deliveries_db_path):
+            pass
+        latest_trade_recorder.start_latest_trade_recorder()
+        self.addCleanup(latest_trade_recorder._reset)
+
+        # On a relay that also gets real trades, then on one that gets no others.
+        await self._post({"side": "sell"})
+        self.relay.is_fake_fill_only = True
+        _, data = await self._post({"side": "sell"})
+        latest_trade_recorder._reset()
+
+        with connect_deliveries_db(self.deliveries_db_path) as conn:
+            [latest] = OwnedLatestTrades(conn, _OWNER).list_latest_trades()
+        self.assertTrue(latest.is_made_up)
+        self.assertEqual(latest.trade.orderId, data["orderId"])
 
     async def test_unknown_relay_is_404(self) -> None:
         status, data = await self._post({"side": "buy"}, url="/relays/kraken/fake-fill")

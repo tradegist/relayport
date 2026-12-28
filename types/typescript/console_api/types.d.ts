@@ -18,6 +18,11 @@ export type TypesSchema =
   | LoginRequest
   | SessionResponse
   | RelayListResponse
+  | RelaySettingsPatch
+  | RelaySettings
+  | PreviewTradesResponse
+  | SandboxCodePreviewRequest
+  | SandboxCodePreviewResponse
   | GoogleSignInRequest
   | GoogleSignInStarted
   | GoogleSignInComplete
@@ -28,12 +33,17 @@ export type TypesSchema =
   | ConsoleErrorResponse
   | GoogleSignInPurpose
   | NotifierType
-  | RelayName;
+  | RelayName
+  | SampleTradeName
+  | Source;
 export type NotifierCreate = WebhookNotifierCreate;
 export type NotifierType = "webhook";
 export type NotifierPatch = WebhookNotifierPatch;
 export type NotifierView = WebhookNotifierView;
 export type RelayName = "ibkr" | "kraken";
+export type BuySell = "buy" | "sell";
+export type Source = "commissionReportEvent" | "execDetailsEvent" | "flex" | "rest_poll" | "ws_execution";
+export type SampleTradeName = "crypto" | "option" | "stock_buy" | "stock_sell";
 export type GoogleSignInPurpose = "choose_spreadsheet" | "reconnect";
 
 export interface WebhookNotifierCreate {
@@ -145,6 +155,122 @@ export interface RelaySummary {
   id: string;
   broker: RelayName;
   name: string;
+}
+export interface RelaySettingsPatch {
+  keepsLatestTrade: boolean;
+}
+export interface RelaySettings {
+  id: string;
+  keepsLatestTrade: boolean;
+}
+export interface PreviewTradesResponse {
+  relays: RelayPreviewTrades[];
+  samples: PreviewSampleTrade[];
+}
+export interface RelayPreviewTrades {
+  relayId: string;
+  broker: RelayName;
+  keepsLatestTrade: boolean;
+  latestTrades: PreviewLatestTrade[];
+}
+/**
+ * The latest trade a relay sent from one source (``trade.source``).
+ */
+export interface PreviewLatestTrade {
+  isMadeUp: boolean;
+  trade: Trade;
+}
+/**
+ * Aggregated trade (one or more fills for the same order).
+ *
+ * Carries the same signed-delta convention as :class:`Fill` — see the
+ * "Sign convention" table there. ``volume`` / ``cost`` / ``fee`` are the
+ * sums of the constituent fills, so the convention survives aggregation
+ * unchanged and a stream of Trades folds into a position by ``SUM``.
+ */
+export interface Trade {
+  orderId: string;
+  symbol: string;
+  assetClass: "equity" | "option" | "crypto" | "future" | "forex" | "other";
+  side: BuySell;
+  orderType: ("market" | "limit" | "stop" | "stop_limit" | "trailing_stop") | null;
+  price: number;
+  volume: number;
+  cost: number;
+  fee: number;
+  fillCount: number;
+  execIds: string[];
+  timestamp: string;
+  source: Source;
+  currency: string | null;
+  option: OptionContract | null;
+  fxRate: number | null;
+  fxRateBase: string | null;
+  fxRateSource: ("historical" | "latest") | null;
+  raw: {
+    [k: string]: unknown;
+  };
+}
+/**
+ * Option-specific contract metadata.
+ *
+ * Populated only on fills/trades whose ``assetClass == "option"``. Future
+ * derivatives (futures, FOPs, warrants) will get their own sibling
+ * contract objects rather than reusing this one — see
+ * ``docs/migrate-trade-models-to-discriminated-union.md`` for the planned
+ * discriminated-union evolution.
+ */
+export interface OptionContract {
+  rootSymbol: string;
+  strike: number;
+  expiryDate: string;
+  type: "call" | "put";
+}
+/**
+ * An invented trade. The code reads the fields of ``trade``, ``broker`` and ``relayId``.
+ */
+export interface PreviewSampleTrade {
+  name: SampleTradeName;
+  broker: RelayName;
+  relayId: string;
+  trade: Trade;
+}
+export interface SandboxCodePreviewRequest {
+  sandboxCode: string;
+  relays: string[] | null;
+}
+export interface SandboxCodePreviewResponse {
+  results: SandboxCodePreviewResult[];
+  error: SandboxCodeError | null;
+  leftOutTradeCount: number;
+}
+/**
+ * What the code gave for one trade: either ``cells`` or an ``error``.
+ */
+export interface SandboxCodePreviewResult {
+  trade: PreviewedTrade;
+  cells: (string | number | boolean | null)[] | null;
+  error: SandboxCodeError | null;
+}
+/**
+ * Which trade a result is for.
+ */
+export interface PreviewedTrade {
+  sampleName: SampleTradeName | null;
+  isMadeUp: boolean;
+  relayId: string;
+  broker: RelayName;
+  source: Source;
+  symbol: string;
+  timestamp: string;
+  fillCount: number;
+}
+/**
+ * Why the code gave nothing. The text comes from the user's code.
+ */
+export interface SandboxCodeError {
+  message: string;
+  line: number | null;
 }
 export interface GoogleSignInRequest {
   purpose: GoogleSignInPurpose;

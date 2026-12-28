@@ -1,19 +1,21 @@
-"""Unit tests for the bound on the calls to Google that run at once."""
+"""Unit tests for the bound on the slow calls that run at once."""
 
 import asyncio
 import threading
 import unittest
 
-from integrations.google.console.call_queue import GoogleCallQueue, GoogleCallQueueFullError
+from relay_core.console.call_queue import CallQueue, CallQueueFullError, OwnerCallLimitError
 from relay_core.owner_id import OwnerId
 
 _A, _B, _C = OwnerId("a"), OwnerId("b"), OwnerId("c")
 
 
-class TestGoogleCallQueue(unittest.IsolatedAsyncioTestCase):
+class TestCallQueue(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.may_end = threading.Event()
-        self.queue = GoogleCallQueue(max_concurrent=2, max_waiting=1, max_per_owner=2)
+        self.queue = CallQueue(
+            max_concurrent=2, max_waiting=1, max_per_owner=2, thread_name_prefix="slow",
+        )
         self.addCleanup(self.queue.close)
         self.addCleanup(self.may_end.set)
 
@@ -22,7 +24,7 @@ class TestGoogleCallQueue(unittest.IsolatedAsyncioTestCase):
 
     async def test_one_user_cannot_take_every_place(self) -> None:
         calls = [self._start(_A), self._start(_A)]
-        with self.assertRaises(GoogleCallQueueFullError):
+        with self.assertRaises(OwnerCallLimitError):
             self._start(_A)
         calls.append(self._start(_B))
         self.may_end.set()
@@ -31,8 +33,10 @@ class TestGoogleCallQueue(unittest.IsolatedAsyncioTestCase):
 
     async def test_full_for_everyone(self) -> None:
         calls = [self._start(_A), self._start(_A), self._start(_B)]
-        with self.assertRaises(GoogleCallQueueFullError):
+        with self.assertRaises(CallQueueFullError) as raised:
             self.queue.refuse_if_full(_C)
+        # Not because of their own calls.
+        self.assertNotIsInstance(raised.exception, OwnerCallLimitError)
         self.may_end.set()
         await asyncio.gather(*calls)
         self.queue.refuse_if_full(_C)
@@ -57,7 +61,7 @@ class TestGoogleCallQueue(unittest.IsolatedAsyncioTestCase):
         await asyncio.to_thread(is_running.wait, 5)
         request.cancel()
         self._start(_A)
-        with self.assertRaises(GoogleCallQueueFullError):
+        with self.assertRaises(CallQueueFullError):
             self._start(_A)
         self.may_end.set()
         self.assertTrue(await asyncio.to_thread(has_ended.wait, 5))
@@ -67,5 +71,5 @@ class TestGoogleCallQueue(unittest.IsolatedAsyncioTestCase):
             await self.queue.start(_A, lambda: threading.current_thread().name),
             await asyncio.to_thread(lambda: threading.current_thread().name),
         ]
-        self.assertTrue(names[0].startswith("google"))
-        self.assertFalse(names[1].startswith("google"))
+        self.assertTrue(names[0].startswith("slow"))
+        self.assertFalse(names[1].startswith("slow"))

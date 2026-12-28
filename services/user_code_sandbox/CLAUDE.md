@@ -1,6 +1,6 @@
 # `services/user_code_sandbox/` — Runs users' code
 
-The container that runs the JavaScript a user writes for the columns of a Google Sheet notifier. **That code is hostile input, and so is everything that comes back from the container.** It is the only place where such code ever runs. The relay's side is `services/relay_core/user_code_sandbox/`. Nothing uses it yet: the design and the pull requests are in [docs/console-plan.md](../../docs/console-plan.md) ("The JavaScript columns").
+The container that runs the JavaScript a user writes for the columns of a Google Sheet notifier. **That code is hostile input, and so is everything that comes back from the container.** It is the only place where such code ever runs. The relay's side is `services/relay_core/user_code_sandbox/`. The console's preview uses it (`relay_core/console/sandbox_code/`), a delivery does not yet: the design and the pull requests are in [docs/console-plan.md](../../docs/console-plan.md) ("The JavaScript columns").
 
 ## Layout
 

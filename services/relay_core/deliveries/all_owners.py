@@ -1,8 +1,8 @@
 """Deliveries db — the jobs that go through every owner's rows.
 
 The delivery retry worker and the startup code use this module. Its
-functions find or prune rows whoever owns them, and change which key a
-payload is encrypted with; none changes what a row says. What is then done
+functions find or delete rows whoever owns them, and change which key a
+value is encrypted with; none changes what a row says. What is then done
 with a row goes through an ``OwnedDeliveries`` bound to that row's owner
 (``DueRetry.owner_id``), which is also what decrypts its payload for use.
 
@@ -19,6 +19,7 @@ from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.versioned_db import column_names
 
+from .latest_trades import trade_place
 from .store import DeliveryKey, payload_place
 
 
@@ -81,6 +82,11 @@ def prune_deliveries_of_all_owners(conn: sqlite3.Connection, *, days: int, now: 
     )
     conn.commit()
     return cursor.rowcount
+
+
+def delete_made_up_latest_trades_of_all_owners(conn: sqlite3.Connection) -> int:
+    """Delete every latest trade that is made up. Returns how many. Does not commit."""
+    return conn.execute("DELETE FROM latest_trades WHERE is_made_up = 1").rowcount
 
 
 # ── Encryption, at startup only ──────────────────────────────────────
@@ -156,3 +162,57 @@ def encrypt_payloads_of_all_owners(
             )
             written_count += 1
     return PayloadEncryptionResult(written_count, unreadable)
+
+
+@dataclass(frozen=True, slots=True)
+class LatestTradeSlot:
+    """Which latest trade of an owner a row holds."""
+
+    relay_id: RelayId
+    source: str
+
+
+def find_latest_trade_key_ids_of_all_owners(conn: sqlite3.Connection) -> set[str]:
+    """Return the id of every key that a latest trade names.
+
+    Reads a file of any version, also one without the table.
+    """
+    if "trade" not in column_names(conn, "latest_trades"):
+        return set()
+    key_ids = {
+        find_key_id(stored) for (stored,) in conn.execute("SELECT trade FROM latest_trades")
+    }
+    return {key_id for key_id in key_ids if key_id is not None}
+
+
+def encrypt_latest_trades_of_all_owners(
+    conn: sqlite3.Connection, keys: EncryptionKeys,
+) -> list[LatestTradeSlot]:
+    """Bring every latest trade to the current key. Does not commit.
+
+    One that is already encrypted with it is decrypted as a check and left as
+    it is. One that cannot be read is deleted, as the next trade takes its
+    place. Returns the slots that were emptied.
+
+    Raises:
+        UnknownKeyError: When a trade names a key that is not in *keys*.
+            The start checks for this before it writes anything.
+    """
+    emptied: list[LatestTradeSlot] = []
+    for row_id, owner_id, relay_id, source, stored in conn.execute(
+        "SELECT rowid, owner_id, relay_id, source, trade FROM latest_trades",
+    ).fetchall():
+        slot = LatestTradeSlot(RelayId(relay_id), source)
+        try:
+            encrypted = to_current_key(
+                stored, trade_place(OwnerId(owner_id), slot.relay_id, source), keys,
+            )
+        except DamagedValueError:
+            conn.execute("DELETE FROM latest_trades WHERE rowid = ?", (row_id,))
+            emptied.append(slot)
+            continue
+        if encrypted != stored:
+            conn.execute(
+                "UPDATE latest_trades SET trade = ? WHERE rowid = ?", (encrypted, row_id),
+            )
+    return emptied

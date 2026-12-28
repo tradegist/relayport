@@ -81,7 +81,7 @@ def test_run_over_its_time_is_killed(sandbox: UserCodeSandbox) -> None:
 
 def test_run_the_relay_no_longer_waits_for_is_killed(sandbox: UserCodeSandbox) -> None:
     reply = sandbox.run(_ENDLESS, trades=25, deadline_s=1)
-    assert reply["raised"] == "SandboxError"
+    assert reply["raised"] == "SandboxTooSlowError"
     following = sandbox.run("return [1]")
     # 25 trades of 300 ms: without the kill, this one waits for about 6 s more.
     assert following["ended_at"] - following["started_at"] < 3

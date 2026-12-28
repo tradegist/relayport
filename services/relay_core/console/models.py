@@ -14,6 +14,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StrictBool,
     StringConstraints,
     field_validator,
     model_validator,
@@ -27,7 +28,8 @@ from relay_core.notifier.webhook.settings import (
     check_header_value,
 )
 from relay_core.relay_id import RelayId
-from shared import RelayName
+from relay_core.user_code_sandbox.reply import Cell
+from shared import RelayName, Source, Trade
 
 from .auth.settings import MAX_PASSWORD_LENGTH
 
@@ -321,6 +323,131 @@ class RelayListResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     relays: list[RelaySummary]
+
+
+class RelaySettingsPatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Whether the relay keeps the latest trade it sent from each source, for
+    # the preview. False deletes what is stored for it.
+    keepsLatestTrade: StrictBool
+
+
+class RelaySettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: RelayId
+    keepsLatestTrade: bool
+
+
+# ── Sandbox code endpoints ───────────────────────────────────────────
+#
+# For the code a user writes to turn a trade into cells. A trade, the code, a
+# cell and an error text can all hold account data: none has a repr, and no
+# validation error quotes one.
+_SANDBOX_CODE_CONFIG = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+# A stock buy, a stock sell in two fills, an option, a crypto trade.
+SampleTradeName = Literal["stock_buy", "stock_sell", "option", "crypto"]
+
+
+class PreviewSampleTrade(BaseModel):
+    """An invented trade. The code reads the fields of ``trade``, ``broker`` and ``relayId``."""
+
+    model_config = _SANDBOX_CODE_CONFIG
+
+    name: SampleTradeName
+    broker: RelayName
+    relayId: RelayId
+    trade: Trade = Field(repr=False)
+
+
+class PreviewLatestTrade(BaseModel):
+    """The latest trade a relay sent from one source (``trade.source``)."""
+
+    model_config = _SANDBOX_CODE_CONFIG
+
+    # Development only: sent with the fake-fill route.
+    isMadeUp: bool
+    # ``raw`` is the first fill's, while the amounts cover ``fillCount`` fills.
+    trade: Trade = Field(repr=False)
+
+
+class RelayPreviewTrades(BaseModel):
+    model_config = _SANDBOX_CODE_CONFIG
+
+    relayId: RelayId
+    broker: RelayName
+    # False: the owner turned it off, and ``latestTrades`` stays empty.
+    keepsLatestTrade: bool
+    # One per source, newest first. Empty until the relay sends a trade.
+    latestTrades: list[PreviewLatestTrade]
+
+
+class PreviewTradesResponse(BaseModel):
+    model_config = _SANDBOX_CODE_CONFIG
+
+    relays: list[RelayPreviewTrades]
+    samples: list[PreviewSampleTrade]
+
+
+class SandboxCodePreviewRequest(BaseModel):
+    model_config = _SANDBOX_CODE_CONFIG
+
+    # The body of a JavaScript function that returns the cells of one trade.
+    sandboxCode: str = Field(repr=False)
+    # The relays whose latest trades the code runs on, next to the samples.
+    # Null = every relay. One the caller does not run is ignored.
+    relays: list[RelayId] | None
+
+
+class SandboxCodeError(BaseModel):
+    """Why the code gave nothing. The text comes from the user's code."""
+
+    model_config = _SANDBOX_CODE_CONFIG
+
+    message: str = Field(repr=False)
+    # The line of the code, when known.
+    line: int | None
+
+
+class PreviewedTrade(BaseModel):
+    """Which trade a result is for."""
+
+    model_config = _SANDBOX_CODE_CONFIG
+
+    # Null for a latest trade.
+    sampleName: SampleTradeName | None
+    isMadeUp: bool
+    relayId: RelayId
+    broker: RelayName
+    source: Source
+    symbol: str = Field(repr=False)
+    # As in the trade: ISO-8601 UTC without a suffix, empty when it has none.
+    timestamp: str
+    # More than one: ``raw`` is the first fill's, while the amounts cover all.
+    fillCount: int
+
+
+class SandboxCodePreviewResult(BaseModel):
+    """What the code gave for one trade: either ``cells`` or an ``error``."""
+
+    model_config = _SANDBOX_CODE_CONFIG
+
+    trade: PreviewedTrade
+    cells: list[Cell] | None = Field(repr=False)
+    error: SandboxCodeError | None
+
+
+class SandboxCodePreviewResponse(BaseModel):
+    model_config = _SANDBOX_CODE_CONFIG
+
+    # The samples, then the latest trades, newest first. Empty with ``error``.
+    results: list[SandboxCodePreviewResult]
+    # When the code failed as a whole: it does not parse, or ran out of time.
+    error: SandboxCodeError | None
+    # The oldest latest trades, which did not fit in one run.
+    leftOutTradeCount: int
 
 
 # ── Google account endpoints ─────────────────────────────────────────

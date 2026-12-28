@@ -24,7 +24,7 @@ from shared import BuySell, Fill, RelayName, Source
 
 from .. import BrokerRelay
 from ..deliveries.recorder import RetryNotQueuedError
-from ..listener_engine import send_fills_and_mark
+from ..listener_engine import send_made_up_fills_and_mark
 from ..notifier import NotificationError
 from ..relay_id import RelayId
 from .middlewares import AUTH_PREFIX
@@ -143,7 +143,7 @@ async def handle_fake_fill(request: web.Request) -> web.Response:
     )
     try:
         # Dedup, notify and mark run in one worker thread, as for a real fill.
-        await asyncio.to_thread(send_fills_and_mark, relay.id, [fill])
+        await asyncio.to_thread(send_made_up_fills_and_mark, relay.id, [fill])
     except NotificationError:
         # notify() already logged each notifier's failure.
         return web.json_response({

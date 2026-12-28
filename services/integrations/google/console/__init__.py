@@ -2,7 +2,6 @@
 
     settings          — what sign-in needs: the client and the return address
     pending_sign_ins  — the ``state`` and verifier of the sign-ins under way
-    call_queue        — bounds the calls to Google that run at once
     error_mapping     — what each failure answers
     routes            — the endpoints
 
