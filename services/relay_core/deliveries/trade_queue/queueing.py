@@ -110,10 +110,13 @@ class TradeQueueDispatch:
             raise self._not_queued("read the trade queue", exc) from exc
         return usage.trade_count >= MAX_WAITING_TRADES or usage.stored_bytes >= MAX_WAITING_BYTES
 
-    def find_trades_not_handled(self, notifier_id: str) -> list[Trade]:
+    def find_trades_not_handled(self, notifier_id: str) -> list[Trade] | None:
         """Return the trades of this dispatch that the notifier was not given yet.
 
-        All of them for a replay.
+        None when the delivery is already handled for that notifier (its
+        trades wait in the queue or were written, or the relay gave up on
+        it): nothing is to be sent, and its row must be left as it is. All
+        the trades for a replay.
         """
         if self._dispatched.replay_id:
             return list(self._dispatched.trades)

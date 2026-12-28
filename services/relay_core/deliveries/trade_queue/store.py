@@ -283,15 +283,21 @@ class OwnedTradeQueue:
 
     def find_trades_not_handled(
         self, key: DeliveryKey, broker: str, trades: Sequence[Trade],
-    ) -> list[Trade]:
+    ) -> list[Trade] | None:
         """Return the trades of a delivery that the notifier was not given yet.
+
+        None when the delivery itself is already handled: its trades wait in
+        the queue or were written, or the relay gave up on it. Its row then
+        says what became of it, and a dispatch must leave that row alone. An
+        empty list when the delivery is not, and the notifier was given
+        every trade before.
 
         For a direct send, which stores nothing before it sends. Call it
         while holding the owner's direct-send turn: a second dispatch of the
         same trades then reads after the first one remembered them.
         """
         if self._is_already_handled(key):
-            return []
+            return None
         return self._drop_seen(key, broker, trades)
 
     def _drop_seen(self, key: DeliveryKey, broker: str, trades: Sequence[Trade]) -> list[Trade]:

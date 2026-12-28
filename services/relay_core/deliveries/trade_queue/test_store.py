@@ -5,7 +5,12 @@ from collections.abc import Sequence
 from typing import cast
 from unittest.mock import patch
 
-from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries, connect
+from relay_core.deliveries.store import (
+    DeliveryKey,
+    OwnedDeliveries,
+    SentDeliveryState,
+    connect,
+)
 from relay_core.deliveries.trade_queue.all_owners import truncate_write_ahead_file
 from relay_core.deliveries.trade_queue.limits import (
     DEPLOYMENT_RETRY_DELAY_S,
@@ -41,6 +46,7 @@ from relay_core.deliveries.trade_queue.trade_ids import hash_trade
 from relay_core.encryption.stored_value import StoredValueError, encrypt_value
 from relay_core.encryption.test_support import TEST_KEY
 from relay_core.user_code_sandbox.limits import MAX_CODE_BYTES, MAX_REQUEST_BYTES, MAX_TRADES
+from shared import Trade
 
 
 class _StoreTestCase(QueueTestCase):
@@ -743,6 +749,92 @@ class TestEmailsAndLosses(_StoreTestCase):
             notifier_name="x", state="failed", attempts=1, error="HTTP 400", now=NOW,
         )
         self.assertEqual(self.queue_store.summarise_unreported_losses("q1").delivery_count, 0)
+
+
+class TestSendOutcomeOverARowOfTheQueue(_StoreTestCase):
+    """A dispatch never writes over a row of the queue: only the queue ends it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.key = self.queue(self.notifier, make_trades(2))
+        self.deliveries = OwnedDeliveries(self.conn, OWNER)
+
+    def _record(self, state: SentDeliveryState, *, is_resent_by_engine: bool = False) -> None:
+        self.deliveries.record_send_outcome(
+            self.key, notifier_name="Another name", state=state, attempts=1,
+            error=None if state == "delivered" else "HTTP 503", now=NOW + 60,
+            is_resent_by_engine=is_resent_by_engine,
+        )
+
+    def test_waiting_row_is_not_recorded_as_delivered(self) -> None:
+        before = self.delivery(self.key)
+        self._record("delivered")
+        self.assertEqual(self.delivery(self.key), before)
+        self.assertEqual(len(self.parts(self.key)), 1)
+
+    def test_waiting_row_is_not_recorded_as_failed(self) -> None:
+        before = self.delivery(self.key)
+        self._record("failed", is_resent_by_engine=True)
+        self.assertEqual(self.delivery(self.key), before)
+
+    def test_row_the_queue_gave_up_on_keeps_its_loss_to_report(self) -> None:
+        self.queue_store.end_delivery(self.key, error="late", reports_loss=True, now=NOW)
+        before = self.delivery(self.key)
+        self._record("failed", is_resent_by_engine=True)
+        self._record("delivered")
+        self.assertEqual(self.delivery(self.key), before)
+        self.assertEqual(self.queue_store.summarise_unreported_losses("q1").delivery_count, 1)
+
+    def test_row_the_queue_wrote_stays_delivered(self) -> None:
+        self.queue_store.record_part_written(self.key, 0, now=NOW)
+        before = self.delivery(self.key)
+        self._record("failed")
+        self.assertEqual(self.delivery(self.key), before)
+
+    def test_retry_is_refused_and_not_silently_dropped(self) -> None:
+        before = self.delivery(self.key)
+        with self.assertRaisesRegex(RuntimeError, "belongs to the trade queue"):
+            self.deliveries.record_send_outcome(
+                self.key, notifier_name="x", state="retrying", attempts=1, error="HTTP 503",
+                now=NOW + 60, payload_json="{}", next_attempt_at=NOW + 120,
+            )
+        self.assertEqual(self.delivery(self.key), before)
+
+    def test_another_owners_row_of_the_same_key_is_written(self) -> None:
+        OwnedDeliveries(self.conn, OTHER_OWNER).record_send_outcome(
+            self.key, notifier_name="x", state="delivered", attempts=1, error=None, now=NOW,
+        )
+        self.assertEqual(self.delivery(self.key)["state"], "waiting")
+        self.assertEqual(self.delivery(self.key, OTHER_OWNER)["state"], "delivered")
+
+
+class TestFindTradesNotHandled(_StoreTestCase):
+    def _find(self, key: DeliveryKey, trades: Sequence[Trade]) -> list[str] | None:
+        found = self.queue_store.find_trades_not_handled(key, "ibkr", trades)
+        return None if found is None else [trade.orderId for trade in found]
+
+    def test_delivery_that_waits_is_already_handled(self) -> None:
+        key = self.queue(self.notifier, make_trades(2))
+        self.assertIsNone(self._find(key, make_trades(2)))
+
+    def test_delivery_the_queue_gave_up_on_is_already_handled(self) -> None:
+        key = self.queue(self.notifier, make_trades(2))
+        self.queue_store.end_delivery(key, error="late", reports_loss=True, now=NOW)
+        self.assertIsNone(self._find(key, make_trades(2)))
+
+    def test_trades_seen_under_another_delivery_are_left_out(self) -> None:
+        self.queue(self.notifier, make_trades(2))
+        other = DeliveryKey(relay_id=IBKR, delivery_id="d2", notifier_id="q1")
+        self.assertEqual(self._find(other, make_trades(3)), ["ORD3"])
+        self.assertEqual(self._find(other, make_trades(2)), [])
+
+    def test_row_the_engine_sends_again_is_not_handled(self) -> None:
+        key = DeliveryKey(relay_id=IBKR, delivery_id="d1", notifier_id="q1")
+        OwnedDeliveries(self.conn, OWNER).record_send_outcome(
+            key, notifier_name="x", state="failed", attempts=1, error="HTTP 503", now=NOW,
+            is_resent_by_engine=True,
+        )
+        self.assertEqual(self._find(key, make_trades(1)), ["ORD1"])
 
 
 class TestWhatARetryCanBecome(_StoreTestCase):

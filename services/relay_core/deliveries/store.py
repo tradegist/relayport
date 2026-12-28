@@ -291,6 +291,9 @@ class OwnedDeliveries:
 
         A row that already exists (the engine sent the same delivery before)
         is updated: its attempts add up and it starts a fresh retry schedule.
+        A row of the trade queue (``queued_at`` is set: its trades wait, or
+        the queue wrote them or gave them up) is left as it is, and nothing
+        is written: only the queue says what became of it.
         ``payload_json`` and ``next_attempt_at`` are required for ``retrying``
         and must be omitted otherwise. ``is_resent_by_engine`` is for ``failed``
         only: True when every notifier failed, so the fills stay unmarked and
@@ -301,6 +304,8 @@ class OwnedDeliveries:
         Raises:
             StoredValueError: When the payload cannot be encrypted. Nothing
                 was written.
+            RuntimeError: When a ``retrying`` outcome is recorded for a row
+                of the trade queue. Nothing was written.
         """
         if (state == "retrying") != (payload_json is not None and next_attempt_at is not None):
             raise RuntimeError(
@@ -314,7 +319,7 @@ class OwnedDeliveries:
         stored_payload = None if payload_json is None else encrypt_value(
             payload_json, payload_place(self._owner_id, key), self._key,
         )
-        self._conn.execute(
+        cursor = self._conn.execute(
             "INSERT INTO deliveries (owner_id, relay_id, delivery_id, notifier_id,"
             " notifier_name, state, attempts, retry_count, is_resent_by_engine,"
             " has_debug_override, last_error, payload, created_at, updated_at,"
@@ -331,13 +336,21 @@ class OwnedDeliveries:
             "  last_error = excluded.last_error,"
             "  payload = excluded.payload,"
             "  updated_at = excluded.updated_at,"
-            "  next_attempt_at = excluded.next_attempt_at",
+            "  next_attempt_at = excluded.next_attempt_at"
+            " WHERE deliveries.queued_at IS NULL",
             (
                 self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
                 notifier_name, state, attempts, int(is_resent_by_engine),
                 int(has_debug_override), error, stored_payload, now, now, next_attempt_at,
             ),
         )
+        if state == "retrying" and cursor.rowcount == 0:
+            # A retry that is not stored must never look as if it were.
+            self._conn.rollback()
+            raise RuntimeError(
+                f"Delivery {key.delivery_id}: a retry cannot be recorded for notifier "
+                f"{key.notifier_id}, whose row belongs to the trade queue"
+            )
         self._conn.commit()
 
     # ── Read and written by the retry worker ─────────────────────────

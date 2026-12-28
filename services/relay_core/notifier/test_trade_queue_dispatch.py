@@ -389,6 +389,24 @@ class TestZeroDays(_DispatchTestCase):
         self._notify([self.zero_days], make_payload(*make_trades(3)))
         self.assertEqual(self.zero_days.sent_directly, [["ORD1", "ORD2"], ["ORD3"]])
 
+    def test_resend_of_a_delivery_that_was_sent_directly_is_not_recorded_again(self) -> None:
+        self._notify([self.zero_days])
+        self._notify([self.zero_days])
+        row = self._rows()["q0"]
+        self.assertEqual((row["state"], row["attempts"]), ("delivered", 1))
+
+    def test_trades_given_before_under_another_delivery_are_recorded_as_delivered(self) -> None:
+        """The other engine sends a part of the same trades, under another id."""
+        self._notify([self.zero_days])
+        again = make_payload(make_trade(1))
+        self._notify([self.zero_days], again)
+        self.assertEqual(self.zero_days.sent_directly, [["ORD1", "ORD2"]])
+        with connect() as conn:
+            states = [row[0] for row in conn.execute(
+                "SELECT state FROM deliveries WHERE delivery_id = ?", (again.deliveryId,),
+            )]
+        self.assertEqual(states, ["delivered"])
+
     def test_next_to_a_notifier_that_keeps_trades(self) -> None:
         self._notify([self.zero_days, self.queued])
         self.assertEqual(self._states(), {"q0": "delivered", "q1": "waiting"})
@@ -493,6 +511,110 @@ class TestFullQueue(_DispatchTestCase):
         self.assertEqual((row["state"], row["is_resent_by_engine"], row["trade_count"]), (
             "waiting", 0, 2,
         ))
+
+
+class TestResendOfADeliveryOfTheQueue(_DispatchTestCase):
+    """The fills were not marked, and the owner's queue is full when they come again."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.payload = make_payload(*make_trades(3))
+        self.stored.save(self.queued)
+        # One below the limit: the payload is taken whole, and the queue is then full.
+        self._fill_queue(trade_count=MAX_WAITING_TRADES - 1)
+        self._notify([self.queued])
+        self.key = DeliveryKey(
+            relay_id=IBKR, delivery_id=self.payload.deliveryId, notifier_id="q1",
+        )
+
+    def _notify_while_another_direct_send_goes_on(
+        self, notifiers: Sequence[BaseNotifier],
+    ) -> None:
+        with patch("relay_core.notifier.DIRECT_SEND_LIMIT_S", 0.02), \
+             OWNER_DIRECT_SENDS.take_turn(OWNER, wait_limit_s=1):
+            self._notify(notifiers)
+
+    def _write_what_waits(self) -> None:
+        # After the moment notify() queued the trades, whatever second it was.
+        self.clock.now = time.time() + 1
+        self.work_until_idle(self.make_worker())
+
+    def _unreported_loss_count(self) -> int:
+        with connect() as conn:
+            return OwnedTradeQueue(conn, OWNER).summarise_unreported_losses("q1").delivery_count
+
+    def test_waiting_delivery_stays_waiting_and_is_written_by_the_worker(self) -> None:
+        self._notify([self.queued])
+        row = self.delivery(self.key)
+        self.assertEqual((row["state"], row["trade_count"], row["attempts"]), ("waiting", 3, 0))
+        self.assertEqual(len(self.parts(self.key)), 1)
+        self.assertEqual(self.queued.sent_directly, [])
+        self._write_what_waits()
+        self.assertEqual(self.queued.written, [["ORD1", "ORD2", "ORD3"]])
+        row = self.delivery(self.key)
+        self.assertEqual((row["state"], row["written_trade_count"]), ("delivered", 3))
+
+    def test_waiting_delivery_stays_waiting_when_the_direct_send_gets_no_turn(self) -> None:
+        with self.assertRaises(NotificationError):
+            self._notify_while_another_direct_send_goes_on([self.queued])
+        row = self.delivery(self.key)
+        self.assertEqual(
+            (row["state"], row["is_resent_by_engine"], row["last_error"]), ("waiting", 0, None),
+        )
+        self.assertEqual(len(self.parts(self.key)), 1)
+        # The engine sends the fills once more, and this time they are marked.
+        self._notify([self.queued])
+        self.assertEqual(self.delivery(self.key)["state"], "waiting")
+        self.assertEqual(self.queued.sent_directly, [])
+        self._write_what_waits()
+        self.assertEqual(self.queued.written, [["ORD1", "ORD2", "ORD3"]])
+
+    def test_waiting_delivery_stays_waiting_when_no_turn_next_to_a_webhook(self) -> None:
+        """The fills are marked then: a ``failed`` row would be the end of the trades."""
+        self._notify_while_another_direct_send_goes_on([self.queued, self.webhook])
+        self.assertEqual(self.delivery(self.key)["state"], "waiting")
+        self._write_what_waits()
+        self.assertEqual(self.queued.written, [["ORD1", "ORD2", "ORD3"]])
+
+    def test_delivery_the_queue_gave_up_on_keeps_its_loss_to_report(self) -> None:
+        with connect() as conn:
+            OwnedTradeQueue(conn, OWNER).end_delivery(
+                self.key, error="Kept 7 days", reports_loss=True, now=int(time.time()),
+            )
+        self._fill_queue()
+        self._notify([self.queued])
+        row = self.delivery(self.key)
+        self.assertEqual(
+            (row["state"], row["lost_trade_count"], row["last_error"]),
+            ("failed", 3, "Kept 7 days"),
+        )
+        self.assertEqual(self._unreported_loss_count(), 1)
+        self.assertEqual(self.queued.sent_directly, [])
+
+    def test_delivery_the_queue_gave_up_on_stays_so_when_the_direct_send_gets_no_turn(self) -> None:
+        with connect() as conn:
+            OwnedTradeQueue(conn, OWNER).end_delivery(
+                self.key, error="Kept 7 days", reports_loss=True, now=int(time.time()),
+            )
+        self._fill_queue()
+        with self.assertRaises(NotificationError):
+            self._notify_while_another_direct_send_goes_on([self.queued])
+        row = self.delivery(self.key)
+        self.assertEqual(
+            (row["state"], row["is_resent_by_engine"], row["last_error"]),
+            ("failed", 0, "Kept 7 days"),
+        )
+        self.assertEqual(self._unreported_loss_count(), 1)
+
+    def test_delivery_the_worker_wrote_stays_delivered_when_the_direct_send_gets_no_turn(
+        self,
+    ) -> None:
+        self._write_what_waits()
+        self._fill_queue()
+        self._notify_while_another_direct_send_goes_on([self.queued, self.webhook])
+        row = self.delivery(self.key)
+        self.assertEqual((row["state"], row["written_trade_count"]), ("delivered", 3))
+        self.assertEqual(self.queued.written, [["ORD1", "ORD2", "ORD3"]])
 
 
 class TestPausedNotifier(_DispatchTestCase):

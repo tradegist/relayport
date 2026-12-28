@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -568,14 +569,22 @@ def notify(
             )
 
 
+# What a direct send that did not fail leaves behind. ``delivered``: the
+# notifier has every trade of the payload, from this send or an earlier one.
+# ``already_handled``: nothing was sent, because the delivery has a row that
+# says what became of it (its trades wait in the queue or were written, or
+# the relay gave up on it). That row must not be written over.
+_DirectSendOutcome = Literal["delivered", "already_handled"]
+
+
 def _send_directly(
     notifier: QueuedNotifier[object],
     payload: WebhookPayloadTrades,
     trade_queue: TradeQueueDispatch,
     *,
     owner_id: OwnerId,
-) -> Exception | None:
-    """Write the trades of *payload* with *notifier* now. Returns the error, or None.
+) -> _DirectSendOutcome | Exception:
+    """Write the trades of *payload* with *notifier* now. Returns the outcome, or the error.
 
     One direct send per owner at a time. The trades the notifier was given
     before are left out, which is checked while holding the owner's turn: a
@@ -588,12 +597,19 @@ def _send_directly(
     try:
         with OWNER_DIRECT_SENDS.take_turn(owner_id, wait_limit_s=DIRECT_SEND_LIMIT_S) as waited_s:
             trades = trade_queue.find_trades_not_handled(notifier.instance_label)
+            if trades is None:
+                log.info(
+                    "Notifier %s: this delivery is already handled (its trades wait in the "
+                    "trade queue, or it was delivered or given up) — not sent again",
+                    describe_notifier(notifier),
+                )
+                return "already_handled"
             if not trades:
                 log.info(
                     "Notifier %s already has the trades of this delivery — not sent again",
                     describe_notifier(notifier),
                 )
-                return None
+                return "delivered"
             notifier.send_directly(
                 [
                     QueuedTrade(
@@ -613,7 +629,7 @@ def _send_directly(
         raise
     except Exception as exc:
         return exc
-    return None
+    return "delivered"
 
 
 def _send_or_queue(
@@ -650,20 +666,22 @@ def _send_or_queue(
                 "The trade queue of notifier %s's owner is full — sent directly, not kept",
                 describe_notifier(notifier),
             )
-        exc = _send_directly(notifier, payload, trade_queue, owner_id=notifier.owner_id)
-        if exc is None:
-            succeeded += 1
-            if recorder is not None:
-                recorder.record_delivered(
-                    notifier.instance_label, _recorded_name(notifier), attempts=1,
-                )
+        outcome = _send_directly(notifier, payload, trade_queue, owner_id=notifier.owner_id)
+        if isinstance(outcome, Exception):
+            log.error(
+                "Notifier %s failed a direct send: %s",
+                describe_notifier(notifier), _describe_failure(notifier, outcome),
+            )
+            failed.append((notifier, outcome, 1))
+            _alert_failure(notifier, outcome, relay_id=relay_id, attempts=1)
             continue
-        log.error(
-            "Notifier %s failed a direct send: %s",
-            describe_notifier(notifier), _describe_failure(notifier, exc),
-        )
-        failed.append((notifier, exc, 1))
-        _alert_failure(notifier, exc, relay_id=relay_id, attempts=1)
+        succeeded += 1
+        # A delivery that is already handled keeps its row: recording
+        # ``delivered`` over trades that wait would leave them unwritten.
+        if outcome == "delivered" and recorder is not None:
+            recorder.record_delivered(
+                notifier.instance_label, _recorded_name(notifier), attempts=1,
+            )
     if to_queue:
         queued_counts = trade_queue.queue_trades(
             [
