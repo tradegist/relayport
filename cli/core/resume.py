@@ -10,8 +10,10 @@ from cli.core import (
     die,
     do_api,
     ensure_shared_network,
+    is_shared,
     load_env,
     scp_file,
+    shared_network,
     shared_network_compose_flag,
     ssh_cmd,
 )
@@ -44,7 +46,11 @@ def run(args: argparse.Namespace) -> None:
     reserved_ip = state["RESERVED_IP"]
     region = state["DROPLET_REGION"]
 
-    # Before the droplet is created: this exits on an invalid setting.
+    # Before the droplet is created: these exit on a missing or invalid setting.
+    if is_shared() and not shared_network():
+        die("SHARED_NETWORK must be set (in .env or .env.droplet) when "
+            "DEPLOY_MODE=shared — it names the Docker network shared with "
+            "the host project.")
     compose_env, compose_files = compose_invocation()
     droplet_size = cfg.droplet_size()
     find_secret_files()

@@ -112,6 +112,13 @@ class TestStartCommandsNameTheComposeFiles(StartServicesTestCase):
             self.run_resume()
         self.assertEqual(self.api_calls, [])
 
+    def test_resume_in_shared_mode_needs_a_network_before_it_creates_a_droplet(self) -> None:
+        os.environ["SHARED_NETWORK"] = ""  # Undone by the patch of the environment in setUp.
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+            self.run_resume()
+        self.assertIn("SHARED_NETWORK must be set", stderr.getvalue())
+        self.assertEqual(self.api_calls, [])
+
     def test_commands_that_look_at_the_services_name_the_same_files(self) -> None:
         for mode, network, compose_files in (
             ("standalone", "", _BASE),
