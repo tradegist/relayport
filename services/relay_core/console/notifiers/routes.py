@@ -188,12 +188,13 @@ def _update_sync(
         if not notifiers.update_notifier(row_from_record(updated)):
             return None
         records = load_records(notifiers.list_notifiers())
-    # After the commit: its owner may just have fixed the notifier, so the
-    # trades that wait for it are tried now, and kept for as long as it now says.
-    try_waiting_trades_at_once(
-        owner_id, notifier_id,
-        keep_unsent_days=built.keep_unsent_days if isinstance(built, QueuedNotifier) else None,
-    )
+    if isinstance(built, QueuedNotifier):
+        # After the commit: its owner may just have fixed the notifier, so the
+        # trades that wait for it are tried now, and kept for as long as it now
+        # says. No other notifier has trades waiting.
+        try_waiting_trades_at_once(
+            owner_id, notifier_id, keep_unsent_days=built.keep_unsent_days,
+        )
     return updated, records
 
 

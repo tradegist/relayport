@@ -170,6 +170,8 @@ def create_schema(conn: sqlite3.Connection) -> None:
         "  queued_at INTEGER,"
         "  keep_until INTEGER,"
         "  failure_count INTEGER NOT NULL DEFAULT 0,"
+        # Consecutive direct sends of the delivery that got no answer. Nothing
+        # counts them yet: see "Open questions" in docs/console-plan.md.
         "  unanswered_send_count INTEGER NOT NULL DEFAULT 0,"
         "  is_loss_reported INTEGER NOT NULL DEFAULT 0,"
         "  error_detail TEXT,"

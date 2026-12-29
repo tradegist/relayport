@@ -28,9 +28,9 @@ def try_waiting_trades_at_once(
 ) -> None:
     """Have the notifier's waiting trades tried now, with its current settings.
 
-    For a notifier that was just saved: its owner may have fixed it.
-    *keep_unsent_days* is how long it now keeps unsent trades, None for a
-    notifier that does not use the queue. Blocking (SQLite). Never raises.
+    For a queued notifier that was just saved: its owner may have fixed it.
+    *keep_unsent_days* is how long it now keeps unsent trades, None to leave
+    until when they are kept as it is. Blocking (SQLite). Never raises.
     """
     try:
         with connect() as conn:

@@ -1,12 +1,16 @@
 """The console API's notifier endpoints with trades waiting in the trade queue.
 
 No notifier of the product uses the queue yet, so the waiting rows are put
-there directly, under the id of a webhook notifier.
+there directly, under the id of a webhook notifier, and a save is made with
+that notifier built as a queued one.
 """
 
+import contextlib
 import sqlite3
 import time
+from collections.abc import Iterator
 from typing import Any
+from unittest.mock import patch
 
 from relay_core.console.test_support import (
     CSRF_HEADERS,
@@ -19,7 +23,10 @@ from relay_core.deliveries.store import DeliveryKey
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.deliveries.trade_queue.all_owners import expire_deliveries_of_all_owners
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
-from relay_core.deliveries.trade_queue.test_support import make_trades
+from relay_core.deliveries.trade_queue.test_support import (
+    RecordingQueuedNotifier,
+    make_trades,
+)
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
@@ -125,6 +132,22 @@ class TestDeliverySummaryOfWaitingTrades(_WaitingTradesTestCase):
 
 
 class TestSavingANotifierWithWaitingTrades(_WaitingTradesTestCase):
+    @contextlib.contextmanager
+    def _saved_as_a_queued_notifier(self, notifier_id: str) -> Iterator[None]:
+        """Have the save build the notifier as one that uses the trade queue."""
+        with patch(
+            "relay_core.console.notifiers.routes.build_notifier",
+            return_value=RecordingQueuedNotifier(
+                notifier_id, owner_id=self.admin_owner_id, keep_unsent_days=2,
+            ),
+        ):
+            yield
+
+    def _queue_notifier_row_count(self) -> int:
+        with connect_deliveries_db() as conn:
+            (count,) = conn.execute("SELECT COUNT(*) FROM trade_queue_notifiers").fetchone()
+        return int(count)
+
     async def test_save_makes_its_waiting_trades_due_at_once(self) -> None:
         auth = await self._login()
         notifier_id = (await self._create(auth))["id"]
@@ -132,14 +155,16 @@ class TestSavingANotifierWithWaitingTrades(_WaitingTradesTestCase):
         later = int(time.time()) + 6 * 3600
         self._fail(self.admin_owner_id, key, next_attempt_at=later)
 
-        resp = await self.client.patch(
-            f"{NOTIFIERS_PATH}/{notifier_id}", json={"type": "webhook", "name": "Renamed"},
-            headers={**auth, **CSRF_HEADERS},
-        )
+        with self._saved_as_a_queued_notifier(notifier_id):
+            resp = await self.client.patch(
+                f"{NOTIFIERS_PATH}/{notifier_id}", json={"type": "webhook", "name": "Renamed"},
+                headers={**auth, **CSRF_HEADERS},
+            )
         self.assertEqual(resp.status, 200, await resp.text())
         row = self._row(self.admin_owner_id, key)
         self.assertLess(row["next_attempt_at"], later - 3600)
         self.assertEqual(row["state"], "waiting")
+        self.assertEqual(row["keep_until"], row["queued_at"] + 2 * _DAY_S)
         with connect_deliveries_db() as conn:
             state = OwnedTradeQueue(conn, self.admin_owner_id).get_notifier_state(notifier_id)
         self.assertEqual(state.try_round, 1)
@@ -152,10 +177,13 @@ class TestSavingANotifierWithWaitingTrades(_WaitingTradesTestCase):
         later = int(time.time()) + 6 * 3600
         self._fail(other_owner, theirs, next_attempt_at=later)
 
-        await self.client.patch(
-            f"{NOTIFIERS_PATH}/{notifier_id}", json={"type": "webhook", "name": "Renamed"},
-            headers={**auth, **CSRF_HEADERS},
-        )
+        with self._saved_as_a_queued_notifier(notifier_id):
+            resp = await self.client.patch(
+                f"{NOTIFIERS_PATH}/{notifier_id}", json={"type": "webhook", "name": "Renamed"},
+                headers={**auth, **CSRF_HEADERS},
+            )
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertEqual(self._queue_notifier_row_count(), 1)
         self.assertEqual(self._row(other_owner, theirs)["next_attempt_at"], later)
         with connect_deliveries_db() as conn:
             self.assertEqual(
@@ -168,12 +196,29 @@ class TestSavingANotifierWithWaitingTrades(_WaitingTradesTestCase):
         key = self._queue(self.admin_owner_id, notifier_id)
         later = int(time.time()) + 6 * 3600
         self._fail(self.admin_owner_id, key, next_attempt_at=later)
-        resp = await self.client.patch(
-            f"{NOTIFIERS_PATH}/{notifier_id}", json={"type": "webhook", "relays": ["nowhere"]},
-            headers={**auth, **CSRF_HEADERS},
-        )
+        with self._saved_as_a_queued_notifier(notifier_id):
+            resp = await self.client.patch(
+                f"{NOTIFIERS_PATH}/{notifier_id}",
+                json={"type": "webhook", "relays": ["nowhere"]},
+                headers={**auth, **CSRF_HEADERS},
+            )
         self.assertEqual(resp.status, 400)
         self.assertEqual(self._row(self.admin_owner_id, key)["next_attempt_at"], later)
+
+    async def test_save_of_a_webhook_does_not_open_the_deliveries_db(self) -> None:
+        auth = await self._login()
+        notifier_id = (await self._create(auth))["id"]
+        with patch(
+            "relay_core.deliveries.trade_queue.notifier_changes.connect",
+            side_effect=AssertionError("A webhook has no waiting trades"),
+        ) as connect_for_the_queue:
+            resp = await self.client.patch(
+                f"{NOTIFIERS_PATH}/{notifier_id}", json={"type": "webhook", "name": "Renamed"},
+                headers={**auth, **CSRF_HEADERS},
+            )
+        self.assertEqual(resp.status, 200, await resp.text())
+        connect_for_the_queue.assert_not_called()
+        self.assertEqual(self._queue_notifier_row_count(), 0)
 
 
 class TestDeletingANotifierWithWaitingTrades(_WaitingTradesTestCase):

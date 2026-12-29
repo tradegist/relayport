@@ -395,6 +395,22 @@ class TestZeroDays(_DispatchTestCase):
         row = self._rows()["q0"]
         self.assertEqual((row["state"], row["attempts"]), ("delivered", 1))
 
+    def test_resend_of_a_delivery_that_was_sent_directly_needs_no_turn(self) -> None:
+        """The fills were not marked, and another direct send of the owner goes on."""
+        self._notify([self.zero_days])
+        with patch("relay_core.notifier.DIRECT_SEND_LIMIT_S", 0.02), \
+             OWNER_DIRECT_SENDS.take_turn(OWNER, wait_limit_s=1):
+            self._notify([self.zero_days, self.webhook])
+            self._notify([self.zero_days])
+        rows = self._rows()
+        self.assertEqual(self._states(), {"q0": "delivered", "w1": "delivered"})
+        self.assertEqual(
+            (rows["q0"]["attempts"], rows["q0"]["last_error"], rows["q0"]["is_resent_by_engine"]),
+            (1, None, 0),
+        )
+        self.assertEqual(self.zero_days.sent_directly, [["ORD1", "ORD2"]])
+        self.assertEqual(self.emails, [])
+
     def test_trades_given_before_under_another_delivery_are_recorded_as_delivered(self) -> None:
         """The other engine sends a part of the same trades, under another id."""
         self._notify([self.zero_days])

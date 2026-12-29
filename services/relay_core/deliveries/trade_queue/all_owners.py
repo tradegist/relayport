@@ -329,17 +329,17 @@ def encrypt_trade_queue_of_all_owners(
         " FROM deliveries WHERE error_detail IS NOT NULL",
     ).fetchall():
         key = _delivery_key((key_columns[0], key_columns[1], key_columns[2], key_columns[3]))
-        readable_detail: str | None
+        encrypted_detail: str | None
         try:
-            readable_detail = to_current_key(
+            encrypted_detail = to_current_key(
                 stored, error_detail_place(OwnerId(owner_id), key), keys,
             )
         except DamagedValueError:
-            readable_detail = None
-        if readable_detail != stored:
+            encrypted_detail = None
+        if encrypted_detail != stored:
             conn.execute(
                 "UPDATE deliveries SET error_detail = ? WHERE rowid = ?",
-                (readable_detail, row_id),
+                (encrypted_detail, row_id),
             )
             written_count += 1
     return TradeQueueEncryptionResult(written_count, unreadable_part_count)

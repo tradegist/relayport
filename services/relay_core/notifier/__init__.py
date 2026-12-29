@@ -639,13 +639,16 @@ def _send_or_queue(
     *,
     relay_id: RelayId | None,
     recorder: DeliveryRecorder | None,
+    delivered_or_queued_ids: AbstractSet[str],
     failed: list[tuple[BaseNotifier, Exception, int]],
 ) -> int:
     """Handle the queued notifiers of a dispatch. Returns how many count as a success.
 
     Direct sends first (0 days, or the owner's queue is full), then one
     commit that stores the trades for all the others. A direct send that
-    fails is appended to *failed*, also when this function then raises.
+    fails is appended to *failed*, also when this function then raises. A
+    notifier in *delivered_or_queued_ids* already has this delivery: it is
+    not sent directly again, and its row is left as it is.
 
     Raises:
         TradesNotQueuedError: The queue could not be read or written.
@@ -661,6 +664,15 @@ def _send_or_queue(
             continue
         if notifier.owner_id is None:
             raise RuntimeError(f"Queued notifier {notifier.instance_label} has no owner")
+        if notifier.instance_label in delivered_or_queued_ids:
+            # Before the owner's turn is asked for: a turn that is not taken
+            # would be recorded as a failure over the ``delivered`` row.
+            log.info(
+                "Notifier %s already has this delivery — not sent again",
+                describe_notifier(notifier),
+            )
+            succeeded += 1
+            continue
         if is_full and notifier.keep_unsent_days > 0:
             log.warning(
                 "The trade queue of notifier %s's owner is full — sent directly, not kept",
@@ -769,7 +781,8 @@ def _dispatch(
         try:
             succeeded += _send_or_queue(
                 queued_notifiers, payload, trade_queue,
-                relay_id=relay_id, recorder=recorder, failed=failed,
+                relay_id=relay_id, recorder=recorder,
+                delivered_or_queued_ids=delivered_or_queued_ids, failed=failed,
             )
         except TradesNotQueuedError as not_queued:
             # Nothing is marked, so the engine sends these fills again.

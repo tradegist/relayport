@@ -177,6 +177,10 @@ class TradeQueueWorker:
             if not did_work:
                 self._wake.wait(self._look_interval_s)
                 self._wake.clear()
+                if self._is_stopping.is_set():
+                    # The wake of ``stop`` is for every thread: one that was
+                    # looking when this one cleared it has not seen it yet.
+                    self._wake.set()
 
     # ── One turn ─────────────────────────────────────────────────────
 

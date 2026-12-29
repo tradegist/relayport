@@ -712,6 +712,44 @@ class TestThreads(_WorkerTestCase):
         self.assertEqual(len(self.notifier.write_attempts), 1)
         self.assertEqual(self.parts(key)[0]["unanswered_send_count"], 0)
 
+    def test_stop_reaches_a_thread_that_was_looking_when_another_one_woke(self) -> None:
+        worker = self.make_worker(thread_count=2, look_interval_s=60)
+        first_is_looking = threading.Event()
+        other_looked = threading.Event()
+        release = threading.Event()
+        lock = threading.Lock()
+
+        def look() -> bool:
+            with lock:
+                is_first = not first_is_looking.is_set()
+                first_is_looking.set()
+            if is_first:
+                release.wait(10)
+            else:
+                other_looked.set()
+            return False
+
+        def count_worker_threads() -> int:
+            return sum(
+                thread.name in ("trade-queue-0", "trade-queue-1")
+                for thread in threading.enumerate()
+            )
+
+        # Ends a thread that the stop did not reach, whatever the test found.
+        self.addCleanup(worker.wake)
+        with patch.object(worker, "work_once", side_effect=look):
+            worker.start()
+            self.assertTrue(first_is_looking.wait(5))
+            self.assertTrue(other_looked.wait(5))
+            # The other thread wakes, clears the wake and ends; the first is still looking.
+            self.assertFalse(worker.stop(0.2))
+            release.set()
+            for _ in range(300):
+                if count_worker_threads() == 0:
+                    break
+                threading.Event().wait(0.01)
+        self.assertEqual(count_worker_threads(), 0)
+
     def test_stop_while_the_code_runs_begins_no_write(self) -> None:
         worker = self.make_worker()
 
