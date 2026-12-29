@@ -6,9 +6,10 @@ Sends one made-up fill through the listener's real dispatch path (dedup,
 notify, delivery recording, mark), so a developer can watch how notifiers
 behave without a broker producing a trade.
 
-The route is registered only while ``DEBUG_WEBHOOK_PATH`` is set, which is
-when every webhook goes to the debug inbox instead of its real destination.
-On a normal deployment it does not exist.
+The route is registered on the local stack, where the fill goes to the
+notifiers' own destinations, and on any stack while ``DEBUG_WEBHOOK_PATH``
+sends every notifier to the debug inbox instead. On a normal deployment it
+does not exist (``relay_core.made_up_fills`` holds the rule).
 """
 
 import asyncio
@@ -27,6 +28,7 @@ from ..deliveries.recorder import RetryNotQueuedError
 from ..deliveries.trade_queue.queueing import TradesNotQueuedError
 from ..listener_engine import send_made_up_fills_and_mark
 from ..notifier import NotificationError
+from ..notifier.debug_inbox import debug_webhook_url
 from ..relay_id import RelayId
 from .middlewares import AUTH_PREFIX
 
@@ -179,9 +181,15 @@ async def handle_fake_fill(request: web.Request) -> web.Response:
 
 
 def setup_fake_fill(app: web.Application, relays: dict[RelayId, BrokerRelay]) -> None:
-    """Register the fake-fill route on *app*. Call only in debug mode."""
+    """Register the fake-fill route on *app*.
+
+    Call only when ``are_made_up_fills_accepted`` says so.
+    """
     app[_RELAYS_KEY] = relays
     app.router.add_post(FAKE_FILL_PATH, handle_fake_fill)
     log.warning(
-        "Fake-fill route enabled (DEBUG_WEBHOOK_PATH is set): POST %s", FAKE_FILL_PATH,
+        "Fake-fill route enabled: POST %s — made-up fills go to %s",
+        FAKE_FILL_PATH,
+        "the debug inbox (DEBUG_WEBHOOK_PATH is set)" if debug_webhook_url()
+        else "the notifiers' own destinations (local stack)",
     )

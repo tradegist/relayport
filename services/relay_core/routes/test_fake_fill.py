@@ -3,9 +3,10 @@
 import os
 import tempfile
 import unittest
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, get_args
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
@@ -18,10 +19,11 @@ from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.test_support import rejected_with
+from relay_core.notifier.webhook.notifier import WebhookConfig, WebhookNotifier
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
-from relay_core.routes import create_app
-from relay_core.routes.fake_fill import FakeFillRequest, build_fake_fill
+from relay_core.routes import create_app, start_api_server
+from relay_core.routes.fake_fill import FAKE_FILL_PATH, FakeFillRequest, build_fake_fill
 from shared import BuySell, RelayName
 
 _TOKEN = "test-secret-token"
@@ -47,10 +49,15 @@ def _notifier(
     return notifier
 
 
+def _has_fake_fill_route(app: web.Application) -> bool:
+    return FAKE_FILL_PATH in {resource.canonical for resource in app.router.resources()}
+
+
 class _FakeFillTestCase(AioHTTPTestCase):
     """Debug mode on, console off, one relay loaded without an adapter."""
 
     env: dict[str, str] = {"DEBUG_WEBHOOK_PATH": "local-dev"}  # noqa: RUF012 — read-only test config
+    is_local_stack = False
 
     async def asyncSetUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -94,7 +101,7 @@ class _FakeFillTestCase(AioHTTPTestCase):
         await super().asyncSetUp()
 
     async def get_application(self) -> web.Application:
-        return create_app([self.relay])
+        return create_app([self.relay], is_local_stack=self.is_local_stack)
 
     async def _post(self, body: dict[str, Any], url: str = _URL) -> tuple[int, dict[str, Any]]:
         resp = await self.client.post(url, json=body, headers=_AUTH)
@@ -234,8 +241,44 @@ class TestFakeFill(_FakeFillTestCase):
         self.assertEqual(resp.status, 401)
 
 
-class TestFakeFillOutsideDebugMode(_FakeFillTestCase):
+class TestFakeFillOnTheLocalStackOutsideDebugMode(_FakeFillTestCase):
     env: dict[str, str] = {}  # noqa: RUF012 — DEBUG_WEBHOOK_PATH unset
+    is_local_stack = True
+
+    async def test_fill_goes_to_the_notifiers_own_destination(self) -> None:
+        self.relay.notifiers = [WebhookNotifier(WebhookConfig(
+            url="https://example.com/my-receiver", secret="s",
+        ))]
+        with patch("relay_core.notifier.webhook.notifier.httpx.post") as post:
+            status, data = await self._post({"side": "buy", "execId": "FAKE-1"})
+        self.assertEqual(status, 200, data)
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args, ("https://example.com/my-receiver",))
+        self.assertTrue(self._is_marked("FAKE-1"))
+
+
+class TestFakeFillOnTheLocalStackInDebugMode(_FakeFillTestCase):
+    is_local_stack = True
+
+    async def test_fill_goes_to_the_debug_inbox(self) -> None:
+        self.relay.notifiers = [WebhookNotifier(WebhookConfig(
+            url="https://example.com/my-receiver", secret="s",
+        ))]
+        with patch("relay_core.notifier.webhook.notifier.httpx.post") as post:
+            status, data = await self._post({"side": "buy"})
+        self.assertEqual(status, 200, data)
+        post.assert_called_once()
+        self.assertEqual(post.call_args.args, ("http://debug:9000/debug/webhook/local-dev",))
+
+
+class TestFakeFillOutsideDebugMode(_FakeFillTestCase):
+    """Any stack but the local one, such as the droplet."""
+
+    # No variable stands for the --local-stack argument, whatever its name.
+    env: dict[str, str] = {  # noqa: RUF012 — DEBUG_WEBHOOK_PATH unset
+        "LOCAL_STACK": "true", "IS_LOCAL_STACK": "true", "CLI_ENV": "local",
+        "FAKE_FILL_RELAYS": "ibkr",
+    }
 
     async def test_route_does_not_exist(self) -> None:
         """Without the debug inbox a made-up trade would reach real destinations."""
@@ -244,6 +287,32 @@ class TestFakeFillOutsideDebugMode(_FakeFillTestCase):
         resp = await self.client.post(_URL, json={"side": "buy"}, headers=_AUTH)
         self.assertEqual(resp.status, 404)
         notifier.send.assert_not_called()
+
+
+class TestFakeFillRouteOfTheServer(unittest.IsolatedAsyncioTestCase):
+    async def _has_route(self, start: Callable[[], Awaitable[None]]) -> bool:
+        with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "false"}), \
+             patch("relay_core.routes.web.AppRunner") as runner, \
+             patch("relay_core.routes.web.TCPSite") as site:
+            os.environ.pop("DEBUG_WEBHOOK_PATH", None)
+            runner.return_value.setup = AsyncMock()
+            site.return_value.start = AsyncMock()
+            await start()
+        return _has_fake_fill_route(runner.call_args.args[0])
+
+    async def test_exists_on_the_local_stack_only(self) -> None:
+        self.assertTrue(await self._has_route(
+            lambda: start_api_server([], is_local_stack=True),
+        ))
+        self.assertFalse(await self._has_route(
+            lambda: start_api_server([], is_local_stack=False),
+        ))
+
+    async def test_does_not_exist_when_nobody_says_which_stack_it_is(self) -> None:
+        self.assertFalse(await self._has_route(lambda: start_api_server([])))
+        with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "false"}):
+            os.environ.pop("DEBUG_WEBHOOK_PATH", None)
+            self.assertFalse(_has_fake_fill_route(create_app([])))
 
 
 class TestBuildFakeFill(unittest.TestCase):

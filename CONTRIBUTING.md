@@ -203,7 +203,7 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make sync              Push .env + .env.relays + restart (S=service B=1 LOCAL_FILES=1 ENV=local)
   make poll              Trigger an immediate poll (RELAY=ibkr IDX=1 V=1 REPLAY=N)
   make encryption-key    Create the key that encrypts the web console's stored secrets [CHANGE=1 | FINISH=1] [ENV=local]
-  make fake-fill         Send a made-up fill through a relay's notifiers (debug mode, local stack unless ENV=prod)
+  make fake-fill         Send a made-up fill to a relay's notifiers, at their real destinations unless DEBUG_WEBHOOK_PATH is set (local stack unless ENV=prod, which needs that variable)
   make watermark-reset   Reset the timestamp from which fills are polled [RELAY=ibkr] [ENV=local]
   make sanity-check-deployment  Check the droplet's containers and logs with the claude CLI
   make reset-db          Drop dedup and metadata tables (fresh state) [ENV=local Y=1]
@@ -388,13 +388,13 @@ One terminal, three things: the local stack above, `docker compose watch` restar
 
 #### Local settings: `.env.local`
 
-The local stack, and commands such as `make poll ENV=local`, read `.env.local` (gitignored, never pushed to the droplet) and no other env file: nothing in your `.env` or `.env.relays` reaches them. `make dev`, `make local-up` and `make setup` create it from `env_examples/env.local`, which turns the web console on and reaches nothing outside your machine: no relay is connected (`RELAYS=`, so no broker account is polled), no notifier is defined, every webhook goes to the local debug inbox, and alert emails are off.
+The local stack, and commands such as `make poll ENV=local`, read `.env.local` (gitignored, never pushed to the droplet) and no other env file: nothing in your `.env` or `.env.relays` reaches them. `make dev`, `make local-up` and `make setup` create it from `env_examples/env.local`, which turns the web console on and reaches nothing outside your machine: no relay is connected (`RELAYS=`, so no broker account is polled), no notifier is defined, and alert emails are off. The notifiers you add in the console send to their real destinations, made-up fills (`make fake-fill`) included.
 
-If your file lacks a variable the stack cannot start without, the command stops, names it and prints the line to add. To use a real account locally, copy its variables from `.env.relays` into `.env.local` and name the relay in `RELAYS`; remove the `DEBUG_WEBHOOK_PATH` line to deliver to real webhook targets. Remove `FAKE_FILL_RELAYS` too when you remove `DEBUG_WEBHOOK_PATH` or connect the relay it names; otherwise the `relays` container exits at startup. Data (console notifiers, dedup, watermarks) lives in Docker volumes and survives `make local-down`.
+If your file lacks a variable the stack cannot start without, the command stops, names it and prints the line to add. To use a real account locally, copy its variables from `.env.relays` into `.env.local` and name the relay in `RELAYS`. Its real trades then go to the destinations of your local notifiers: uncomment `DEBUG_WEBHOOK_PATH` to send everything to the local debug inbox instead. Remove `FAKE_FILL_RELAYS` when you connect the relay it names; otherwise the `relays` container exits at startup. Data (console notifiers, dedup, watermarks) lives in Docker volumes and survives `make local-down`.
 
 ## Debug Webhook Inbox
 
-The `debug` service is a lightweight HTTP inbox that captures webhook payloads for inspection. It is disabled by default and enabled by setting `DEBUG_WEBHOOK_PATH` in `.env`. The local stack has it on: the `.env.local` template sets the variable.
+The `debug` service is a lightweight HTTP inbox that captures webhook payloads for inspection. It is disabled by default, on the local stack too, and enabled by setting `DEBUG_WEBHOOK_PATH`.
 
 ### Enabling
 

@@ -4,7 +4,8 @@ Routes:
     GET  /health                                — unauthenticated status check
     POST /relays/{relay_id}/poll/{poll_idx}     — authenticated on-demand poll
     POST /relays/{relay_id}/fake-fill           — development only, registered
-                                                  while DEBUG_WEBHOOK_PATH is set
+                                                  on the local stack, or while
+                                                  DEBUG_WEBHOOK_PATH is set
                                                   (see ``fake_fill.py``)
 
 When ``WEB_CONSOLE_ENABLED`` is on, the web console API is also served
@@ -23,7 +24,7 @@ from ..console.app import setup_console
 from ..console.auth.middleware import console_auth_middleware
 from ..console.settings import is_web_console_enabled
 from ..integration import Integration
-from ..notifier.debug_inbox import debug_webhook_url
+from ..made_up_fills import are_made_up_fills_accepted
 from ..poller_engine import FetchError, poll_once
 from ..relay_id import RelayId
 from ..relay_models import HealthResponse, RunPollResponse
@@ -156,10 +157,12 @@ def get_api_port() -> int:
 
 def create_app(
     relays: list[BrokerRelay], integrations: Sequence[Integration] = (),
+    *, is_local_stack: bool = False,
 ) -> web.Application:
     """Build the aiohttp Application with all routes wired.
 
     The endpoints of *integrations* are part of the web console API.
+    *is_local_stack* adds the fake-fill route without the debug inbox.
     """
     # With the flag off the console's middleware and routes are not installed
     # at all, so the application is exactly what it was before the console.
@@ -179,9 +182,10 @@ def create_app(
     if console_enabled:
         setup_console(app, relay_map, integrations)
 
-    # Development only: exists while every webhook is routed to the debug
-    # inbox, so a made-up trade can never reach a real destination.
-    if debug_webhook_url():
+    # Development only. Outside the local stack it exists only while every
+    # notifier sends to the debug inbox, so a made-up trade can never reach a
+    # real destination there.
+    if are_made_up_fills_accepted(is_local_stack=is_local_stack):
         setup_fake_fill(app, relay_map)
 
     return app
@@ -189,12 +193,13 @@ def create_app(
 
 async def start_api_server(
     relays: list[BrokerRelay], integrations: Sequence[Integration] = (),
+    *, is_local_stack: bool = False,
 ) -> None:
     """Start the HTTP server (non-blocking).
 
     With the web console on, the access log holds no query and no referrer.
     """
-    app = create_app(relays, integrations)
+    app = create_app(relays, integrations, is_local_stack=is_local_stack)
     runner = (
         web.AppRunner(app, access_log_class=PathOnlyAccessLogger)
         if is_web_console_enabled() else web.AppRunner(app)

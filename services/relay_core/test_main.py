@@ -1,6 +1,8 @@
 """Unit tests for relay_core.main — poll loop outage reporting, startup."""
 
 import asyncio
+import contextlib
+import io
 import logging
 import os
 import signal
@@ -18,6 +20,8 @@ from relay_core.main import (
     _stop_trade_queue_on_signal,
     amain,
     hide_request_urls_in_logs,
+    main,
+    parse_is_local_stack,
 )
 from relay_core.notifier import NotificationError
 from relay_core.owner_id import OwnerId
@@ -195,7 +199,9 @@ class _StartupMocks:
     start_trade_queue: MagicMock
 
 
-async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _StartupMocks:
+async def _start_amain(
+    test: unittest.TestCase, web_console_enabled: str, *, is_local_stack: bool = False,
+) -> _StartupMocks:
     """Run amain() until it waits forever, then stop it."""
     integration_job = AsyncMock()
     integration = Integration("example", MagicMock(), [integration_job])
@@ -216,7 +222,9 @@ async def _start_amain(test: unittest.TestCase, web_console_enabled: str) -> _St
          ) as build_integration, \
          patch("relay_core.main.validate_delivery_settings") as validate, \
          patch("relay_core.main.run_delivery_retries", new_callable=AsyncMock) as worker:
-        task = asyncio.get_running_loop().create_task(amain())
+        task = asyncio.get_running_loop().create_task(
+            amain(is_local_stack=is_local_stack),
+        )
         # Everything amain awaits before its final wait is mocked, so a
         # few loop turns reach that wait and run the tasks it started.
         for _ in range(3):
@@ -308,13 +316,15 @@ class TestStopSignal(unittest.IsolatedAsyncioTestCase):
 class TestIntegrationsAtStartup(unittest.IsolatedAsyncioTestCase):
     async def test_api_gets_them_and_their_jobs_run(self) -> None:
         mocks = await _start_amain(self, "true")
-        mocks.start_api_server.assert_awaited_once_with([], [mocks.integration])
+        mocks.start_api_server.assert_awaited_once_with(
+            [], [mocks.integration], is_local_stack=False,
+        )
         mocks.integration_job.assert_awaited_once_with()
 
     async def test_none_with_the_web_console_off(self) -> None:
         mocks = await _start_amain(self, "false")
         mocks.build_integration.assert_not_called()
-        mocks.start_api_server.assert_awaited_once_with([], [])
+        mocks.start_api_server.assert_awaited_once_with([], [], is_local_stack=False)
 
     async def test_one_that_cannot_be_built_stops_the_start_before_anything_is_written(
         self,
@@ -328,7 +338,7 @@ class TestIntegrationsAtStartup(unittest.IsolatedAsyncioTestCase):
              ), \
              patch("relay_core.main.prepare_console_dbs") as prepare, \
              self.assertRaisesRegex(SystemExit, "CONSOLE_PUBLIC_URL"):
-            await amain()
+            await amain(is_local_stack=False)
         prepare.assert_not_called()
 
 
@@ -345,7 +355,7 @@ class TestConsoleDbsArePreparedAtStartup(unittest.IsolatedAsyncioTestCase):
             mocks = await _start_amain(self, "true")
         mocks.prepare_console_dbs.assert_called_once_with(now=1234)
         # The admin owns every relay defined in env.
-        mocks.load_relays.assert_called_once_with(_ADMIN)
+        mocks.load_relays.assert_called_once_with(_ADMIN, is_local_stack=False)
 
     async def test_preparing_comes_first(self) -> None:
         """A failure must stop the start before anything else reads the console db."""
@@ -359,7 +369,7 @@ class TestConsoleDbsArePreparedAtStartup(unittest.IsolatedAsyncioTestCase):
              ), \
              patch("relay_core.main.load_relays") as load_relays, \
              self.assertRaises(SystemExit):
-            await amain()
+            await amain(is_local_stack=False)
         load_relays.assert_not_called()
 
     async def test_nothing_is_prepared_and_nobody_owns_the_relays_with_the_web_console_off(
@@ -367,7 +377,36 @@ class TestConsoleDbsArePreparedAtStartup(unittest.IsolatedAsyncioTestCase):
     ) -> None:
         mocks = await _start_amain(self, "false")
         mocks.prepare_console_dbs.assert_not_called()
-        mocks.load_relays.assert_called_once_with(None)
+        mocks.load_relays.assert_called_once_with(None, is_local_stack=False)
+
+
+class TestLocalStackArgument(unittest.IsolatedAsyncioTestCase):
+    """Only the command line says that this is the local stack."""
+
+    def test_is_off_unless_given(self) -> None:
+        with patch.dict(os.environ, {"LOCAL_STACK": "true", "IS_LOCAL_STACK": "true"}):
+            self.assertFalse(parse_is_local_stack([]))
+        self.assertTrue(parse_is_local_stack(["--local-stack"]))
+
+    def test_unknown_or_shortened_argument_stops_the_start(self) -> None:
+        for argument in ("--local", "--local-stack=true", "local-stack"):
+            with self.subTest(argument=argument), \
+                 contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_is_local_stack([argument])
+
+    def test_main_passes_it_on(self) -> None:
+        for arguments, is_local_stack in (([], False), (["--local-stack"], True)):
+            with self.subTest(arguments=arguments), \
+                 patch("sys.argv", ["relay_core.main", *arguments]), \
+                 patch("relay_core.main.amain", new_callable=MagicMock) as mock_amain, \
+                 patch("relay_core.main.asyncio.run"):
+                main()
+            mock_amain.assert_called_once_with(is_local_stack=is_local_stack)
+
+    async def test_reaches_the_relays_and_the_api(self) -> None:
+        mocks = await _start_amain(self, "false", is_local_stack=True)
+        mocks.load_relays.assert_called_once_with(None, is_local_stack=True)
+        mocks.start_api_server.assert_awaited_once_with([], [], is_local_stack=True)
 
 
 class TestRequestUrlsInLogs(unittest.IsolatedAsyncioTestCase):

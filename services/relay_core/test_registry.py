@@ -214,12 +214,21 @@ class TestFakeFillRelays(unittest.TestCase):
              self.assertRaisesRegex(SystemExit, "both RELAYS and FAKE_FILL_RELAYS"):
             get_fake_fill_relay_names(["ibkr"])
 
-    def test_requires_the_debug_inbox(self) -> None:
+    def test_requires_the_debug_inbox_outside_the_local_stack(self) -> None:
         """Without it a made-up trade would be sent to the real destinations."""
         with patch.dict(os.environ, {"FAKE_FILL_RELAYS": "kraken"}):
             os.environ.pop("DEBUG_WEBHOOK_PATH", None)
             with self.assertRaisesRegex(SystemExit, "DEBUG_WEBHOOK_PATH is not"):
                 get_fake_fill_relay_names([])
+            with self.assertRaisesRegex(SystemExit, "DEBUG_WEBHOOK_PATH is not"):
+                load_relays()
+
+    @patch("relay_core.registry.load_notifiers", return_value=[])
+    def test_local_stack_does_not_need_the_debug_inbox(self, _mock: MagicMock) -> None:
+        with patch.dict(os.environ, {"RELAYS": "", "FAKE_FILL_RELAYS": "kraken"}):
+            os.environ.pop("DEBUG_WEBHOOK_PATH", None)
+            relays = load_relays(is_local_stack=True)
+        self.assertEqual([relay.name for relay in relays], ["kraken"])
 
     @patch("relay_core.registry._load_adapter")
     @patch("relay_core.registry.load_notifiers", return_value=[])

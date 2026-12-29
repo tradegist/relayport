@@ -13,8 +13,8 @@ from typing import cast, get_args
 from relay_core.console.settings import is_web_console_enabled
 from relay_core.dedup.hashed_book_trade_keys import with_hashed_book_trade_key
 from relay_core.encryption.loaded_key import get_loaded_key
+from relay_core.made_up_fills import are_made_up_fills_accepted
 from relay_core.notifier.base import BaseNotifier
-from relay_core.notifier.debug_inbox import debug_webhook_url
 from relay_core.notifier.env_import import load_records_at_startup
 from relay_core.notifier.records import NotifierRecord
 from relay_core.notifier.relay_scope import notifiers_for_relay, paused_notifiers_for_relay
@@ -61,7 +61,9 @@ def get_relay_names() -> list[RelayName]:
     return names
 
 
-def get_fake_fill_relay_names(relay_names: list[RelayName]) -> list[RelayName]:
+def get_fake_fill_relay_names(
+    relay_names: list[RelayName], *, is_local_stack: bool = False,
+) -> list[RelayName]:
     """Parse and validate the FAKE_FILL_RELAYS env var (development only).
 
     A relay named here is loaded WITHOUT its broker adapter: no poller, no
@@ -71,8 +73,8 @@ def get_fake_fill_relay_names(relay_names: list[RelayName]) -> list[RelayName]:
 
     Raises:
         SystemExit: On an unknown name, a name also listed in RELAYS (the
-            real adapter would run next to it), or when DEBUG_WEBHOOK_PATH
-            is unset (fake trades would be sent to the real destinations).
+            real adapter would run next to it), or when this stack does not
+            accept made-up fills (``are_made_up_fills_accepted``).
     """
     raw = get_env("FAKE_FILL_RELAYS")
     if not raw:
@@ -97,11 +99,11 @@ def get_fake_fill_relay_names(relay_names: list[RelayName]) -> list[RelayName]:
         if name not in names:
             names.append(cast(RelayName, name))
 
-    if names and not debug_webhook_url():
+    if names and not are_made_up_fills_accepted(is_local_stack=is_local_stack):
         raise SystemExit(
-            "FAKE_FILL_RELAYS is set but DEBUG_WEBHOOK_PATH is not — fake trades "
-            "would be sent to the real webhook destinations. Set "
-            "DEBUG_WEBHOOK_PATH, or unset FAKE_FILL_RELAYS"
+            "FAKE_FILL_RELAYS is set but DEBUG_WEBHOOK_PATH is not, and this is not "
+            "the local stack — fake trades would be sent to the real destinations. "
+            "Unset FAKE_FILL_RELAYS, or set DEBUG_WEBHOOK_PATH"
         )
     return names
 
@@ -133,7 +135,9 @@ def _load_adapter(
     return relay
 
 
-def load_relays(env_relays_owner_id: OwnerId | None = None) -> list[BrokerRelay]:
+def load_relays(
+    env_relays_owner_id: OwnerId | None = None, *, is_local_stack: bool = False,
+) -> list[BrokerRelay]:
     """Load all configured relays from RELAYS env var.
 
     Notifiers come from env vars, or — when ``WEB_CONSOLE_ENABLED`` is on —
@@ -144,6 +148,8 @@ def load_relays(env_relays_owner_id: OwnerId | None = None) -> list[BrokerRelay]
     *env_relays_owner_id* is the owner of every relay defined in env: the
     admin. It must be given with the web console on, and only then. Each
     relay then gets that owner and the notifiers of that owner's store.
+
+    *is_local_stack* allows ``FAKE_FILL_RELAYS`` without the debug inbox.
 
     Returns:
         List of fully configured BrokerRelay instances, ready to start.
@@ -159,7 +165,7 @@ def load_relays(env_relays_owner_id: OwnerId | None = None) -> list[BrokerRelay]
             "WEB_CONSOLE_ENABLED is on, and none when it is off"
         )
     names = get_relay_names()
-    fake_fill_names = get_fake_fill_relay_names(names)
+    fake_fill_names = get_fake_fill_relay_names(names, is_local_stack=is_local_stack)
     relays: list[BrokerRelay] = []
 
     console_records: list[NotifierRecord] | None = None

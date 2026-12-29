@@ -57,6 +57,7 @@ services/                  # Business-logic services
     context.py             # Relay context singleton
     env.py                 # get_env() / get_env_int() helpers
     registry.py            # Relay registry (RELAYS → adapter loading)
+    made_up_fills.py       # When the relay accepts made-up fills (local stack, or every notifier sent to the debug inbox)
     poller_engine.py       # Generic poller (dedup, fetch, parse, notify, mark)
     listener_engine.py     # Generic WS listener (connect, dedup, notify, reconnect)
     inflight.py            # In-flight order registry (listener/poller duplicate window)
@@ -152,7 +153,7 @@ terraform/                 # Infrastructure as code (DigitalOcean)
 - **`health.py`** — `OutageTracker`, one per poller and per listener. A failure streak longer than `OUTAGE_ALERT_MINUTES` emails the operator (reminders per `ALERT_COOLDOWN_MINUTES`, recovery email when it clears). Pollers report each cycle — `FetchError` is a failure, `FetchConfigError` (broker rejected the configuration: expired token, invalid query) alerts on the first failure and pauses that poller for 2 h, a notify failure is not counted. Listeners report every minute from a watchdog — WS state plus the adapter's optional `ListenerConfig.health_check` (IBKR probes ibkr_bridge's `GET /health`, because a logged-out IB Gateway leaves the relay's WS open).
 - **`dedup/__init__.py`** — owns the SQLite schema. Four columns on `processed_fills`: `exec_id` (PK), `order_id`, `processed_at`, `fill_ts` (listener-written execution time, read by the poller's timestamp cross-check). Idempotent `ALTER TABLE` migrations on `init_db`.
 - **`relay_models.py`** — re-export shim for notifier payload contracts + relay-specific API types (`RunPollResponse`, `HealthResponse`). Listed in `schema_gen.py:SCHEMA_MODELS` under `"relay_core.relay_models"`.
-- **`routes/__init__.py`** — `GET /health` (unauthenticated) and `POST /relays/{relay_id}/poll/{poll_idx}` (authenticated, 1-based index). While `DEBUG_WEBHOOK_PATH` is set it also registers the development-only `POST /relays/{relay_id}/fake-fill` (`routes/fake_fill.py`), which sends a made-up fill through the listener's dispatch path; `FAKE_FILL_RELAYS` loads a relay without its adapter for it.
+- **`routes/__init__.py`** — `GET /health` (unauthenticated) and `POST /relays/{relay_id}/poll/{poll_idx}` (authenticated, 1-based index). On the local stack (the `--local-stack` argument of `docker-compose.local.yml`), and elsewhere only while `DEBUG_WEBHOOK_PATH` is set, it also registers the development-only `POST /relays/{relay_id}/fake-fill` (`routes/fake_fill.py`), which sends a made-up fill through the listener's dispatch path; `FAKE_FILL_RELAYS` loads a relay without its adapter for it.
 - **`env.py`** — `get_env(var, prefix, suffix, default)` and `get_env_int(...)`. Resolution order: `{prefix}{var}{suffix}` → `{var}{suffix}` → `default`.
 
 ## `services/relays/` adapter details

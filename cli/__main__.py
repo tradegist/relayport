@@ -43,7 +43,9 @@ def main() -> None:
 
     p = sub.add_parser(
         "fake-fill",
-        help="Send a made-up fill through a relay's notifiers (debug mode only)",
+        help="Send a made-up fill to a relay's notifiers, at their real destinations "
+             "unless DEBUG_WEBHOOK_PATH is set (local stack unless --env prod, which "
+             "needs that variable)",
     )
     p.add_argument("--relay", default="ibkr", help="Relay name (default: ibkr)")
     p.add_argument("--side", default="buy", choices=["buy", "sell"],

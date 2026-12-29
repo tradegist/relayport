@@ -15,7 +15,7 @@ def _start_log_tail(is_local: bool) -> "subprocess.Popen[bytes]":
         cmd = [*LOCAL_COMPOSE_COMMAND, "logs", "-f", "--tail=0", "relays"]
     else:
         ip = env("DROPLET_IP")
-        remote = f"cd {REMOTE_DIR} && docker compose logs -f --tail=0 relays"
+        remote = f"cd {REMOTE_DIR} && docker compose -f docker-compose.yml logs -f --tail=0 relays"
         cmd = ["ssh", "-i", ssh_key_path(), f"root@{ip}", remote]
     return subprocess.Popen(cmd, stdout=sys.stdout, stderr=sys.stderr)
 

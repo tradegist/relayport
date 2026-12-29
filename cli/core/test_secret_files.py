@@ -34,6 +34,15 @@ class SecretFilesTestCase(unittest.TestCase):
         saved_config.start()
         self.addCleanup(saved_config.stop)
         self.steps: list[str] = []
+        # The steps that check the host key strictly: a restored droplet can have a new one.
+        self.strict_steps: list[str] = []
+        # The local file of each copy, by remote path.
+        self.copies: dict[str, object] = {}
+        # A remote step that contains this text fails.
+        self.failing_step: str | None = None
+        # What run_resume's stand-in for DigitalOcean raises, by method and path.
+        self.api_errors: dict[tuple[str, str], BaseException] = {}
+        self.droplet_status = "active"
         self.use_config(files=["first", "second"])
 
     def use_config(
@@ -57,12 +66,24 @@ class SecretFilesTestCase(unittest.TestCase):
 
     def record_remote_steps(self, module: str) -> None:
         """Replace ssh and scp in *module* with recorders."""
-        def ssh(ip: str, command: str, **_: object) -> subprocess.CompletedProcess[str]:
-            self.steps.append(f"ssh {command}")
+        def record(step: str, strict_host_check: bool, capture: bool = False) -> None:
+            self.steps.append(step)
+            if strict_host_check:
+                self.strict_steps.append(step)
+            if self.failing_step and self.failing_step in step:
+                raise subprocess.CalledProcessError(
+                    1, step, stderr="reason of the failure" if capture else None,
+                )
+
+        def ssh(
+            ip: str, command: str, strict_host_check: bool = True, capture: bool = False,
+        ) -> subprocess.CompletedProcess[str]:
+            record(f"ssh {command}", strict_host_check, capture)
             return subprocess.CompletedProcess([], 0, stdout="", stderr="")
 
-        def scp(local: object, remote: str, ip: str, **_: object) -> None:
-            self.steps.append(f"scp {remote}")
+        def scp(local: object, remote: str, ip: str, strict_host_check: bool = True) -> None:
+            self.copies[remote] = local
+            record(f"scp {remote}", strict_host_check)
 
         for name, recorder in (("ssh_cmd", ssh), ("scp_file", scp)):
             patcher = unittest.mock.patch(f"{module}.{name}", side_effect=recorder)
@@ -113,9 +134,8 @@ class TestPushSecretFiles(SecretFilesTestCase):
         self.assertIn("Could not read which secret files", stderr.getvalue())
 
 
-class TestCommandsPushSecretFiles(SecretFilesTestCase):
-    """The droplet's files are compared before the first transfer, and the new
-    ones are in place before the services start."""
+class StartServicesTestCase(SecretFilesTestCase):
+    """Runs each command that starts services on the droplet, with nothing leaving the machine."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -131,21 +151,12 @@ class TestCommandsPushSecretFiles(SecretFilesTestCase):
             patcher.__enter__()
             self.addCleanup(patcher.__exit__, None, None, None)
 
-    def assert_checked_then_pushed_then_started(self, start: str = "up -d") -> None:
-        first_transfer = min(
-            index for index, step in enumerate(self.steps)
-            if step.startswith("scp") or step == "rsync"
-        )
-        self.assertLess(self.step_index("check droplet"), first_transfer)
-        self.assertLess(self.step_index("mv -f"), self.step_index(start))
-        self.assertIn("/second", self.steps[self.step_index(start) - 1])
-
-    def test_sync(self) -> None:
+    def run_sync(self, services: list[str]) -> None:
         self.record_remote_steps("cli.core.sync")
         sync.run(argparse.Namespace(
-            services=[], local_files=False, build=False, skip_e2e=False, skip_post_check=True,
+            services=services, local_files=False, build=False, skip_e2e=False,
+            skip_post_check=True,
         ))
-        self.assert_checked_then_pushed_then_started()
 
     def _record_checks_and_rsync(self) -> None:
         for name, step in (("_run_checks", "run checks"), ("_sync_local_files", "rsync")):
@@ -156,13 +167,12 @@ class TestCommandsPushSecretFiles(SecretFilesTestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_shared_deploy(self) -> None:
+    def run_shared_deploy(self) -> None:
         self.record_remote_steps("cli.core.deploy")
         self._record_checks_and_rsync()
         deploy.run(argparse.Namespace(skip_post_check=True))
-        self.assert_checked_then_pushed_then_started()
 
-    def test_standalone_deploy(self) -> None:
+    def run_standalone_deploy(self) -> None:
         self.record_remote_steps("cli.core.deploy")
         self._record_checks_and_rsync()
 
@@ -175,6 +185,50 @@ class TestCommandsPushSecretFiles(SecretFilesTestCase):
         }), unittest.mock.patch("cli.core.deploy.terraform", side_effect=terraform), \
              unittest.mock.patch("cli.core.deploy.shutil.which", return_value="/bin/true"):
             deploy.run(argparse.Namespace(skip_post_check=True))
+
+    def run_resume(self) -> None:
+        """Run resume against a stand-in for DigitalOcean's API; its calls go to ``api_calls``."""
+        self.record_remote_steps("cli.core.resume")
+        (self.project_dir / ".pause-state").write_text(
+            f"SNAPSHOT_ID=1\nSNAPSHOT_NAME=snap\nRESERVED_IP={_IP}\nDROPLET_REGION=xyz\n"
+        )
+
+        def answer(method: str, path: str, data: object = None) -> dict[str, object]:
+            if (method, path) in self.api_errors:
+                raise self.api_errors[method, path]
+            return {"ssh_keys": [], "droplet": {"id": 1, "status": self.droplet_status}}
+
+        with unittest.mock.patch("cli.core.resume.time.sleep"), \
+             unittest.mock.patch("cli.core.resume.do_api", side_effect=answer) as do_api:
+            try:
+                resume.run(argparse.Namespace())
+            finally:
+                self.api_calls = [call.args[:2] for call in do_api.call_args_list]
+
+
+class TestCommandsPushSecretFiles(StartServicesTestCase):
+    """The droplet's files are compared before the first transfer, and the new
+    ones are in place before the services start."""
+
+    def assert_checked_then_pushed_then_started(self, start: str = "up -d") -> None:
+        first_transfer = min(
+            index for index, step in enumerate(self.steps)
+            if step.startswith("scp") or step == "rsync"
+        )
+        self.assertLess(self.step_index("check droplet"), first_transfer)
+        self.assertLess(self.step_index("mv -f"), self.step_index(start))
+        self.assertIn("/second", self.steps[self.step_index(start) - 1])
+
+    def test_sync(self) -> None:
+        self.run_sync(services=[])
+        self.assert_checked_then_pushed_then_started()
+
+    def test_shared_deploy(self) -> None:
+        self.run_shared_deploy()
+        self.assert_checked_then_pushed_then_started()
+
+    def test_standalone_deploy(self) -> None:
+        self.run_standalone_deploy()
         self.assert_checked_then_pushed_then_started()
         self.assertLess(self.step_index("terraform apply"), self.step_index("check droplet"))
 
@@ -188,32 +242,16 @@ class TestCommandsPushSecretFiles(SecretFilesTestCase):
             deploy.run(argparse.Namespace(skip_post_check=True))
         terraform.assert_not_called()
 
-    def _resume(self) -> None:
-        """Run resume against a stand-in for DigitalOcean's API; its calls go to ``api_calls``."""
-        (self.project_dir / ".pause-state").write_text(
-            f"SNAPSHOT_ID=1\nSNAPSHOT_NAME=snap\nRESERVED_IP={_IP}\nDROPLET_REGION=xyz\n"
-        )
-        with unittest.mock.patch("cli.core.resume.time.sleep"), \
-             unittest.mock.patch("cli.core.resume.do_api", return_value={
-                 "ssh_keys": [], "droplet": {"id": 1, "status": "active"},
-             }) as do_api:
-            try:
-                resume.run(argparse.Namespace())
-            finally:
-                self.api_calls = [call.args[:2] for call in do_api.call_args_list]
-
     def test_resume(self) -> None:
-        self.record_remote_steps("cli.core.resume")
-        self._resume()
+        self.run_resume()
         self.assertLess(self.step_index("check droplet"), self.step_index("mv -f"))
         self.assertLess(self.step_index("mv -f"), self.step_index("up -d"))
 
     def test_resume_keeps_the_snapshot_when_the_droplet_has_another_file(self) -> None:
-        self.record_remote_steps("cli.core.resume")
         self.use_config(files=["first"], check=unittest.mock.Mock(side_effect=SystemExit))
         with contextlib.redirect_stderr(io.StringIO()) as stderr, \
              self.assertRaises(SystemExit):
-            self._resume()
+            self.run_resume()
         self.assertIn("Do not run resume a second time", stderr.getvalue())
         self.assertNotIn(("DELETE", "/snapshots/1"), self.api_calls)
         self.assertTrue((self.project_dir / ".pause-state").exists())

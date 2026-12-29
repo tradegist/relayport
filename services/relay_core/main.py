@@ -6,12 +6,13 @@ Reads RELAYS env var, loads each adapter via the registry, then:
 - Starts a WS listener per relay (if enabled)
 """
 
+import argparse
 import asyncio
 import logging
 import os
 import signal
-import sys
 import time
+from collections.abc import Sequence
 
 from integrations.google.integration import build_google_integration
 
@@ -159,7 +160,7 @@ def hide_request_urls_in_logs() -> None:
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
-async def amain() -> None:
+async def amain(*, is_local_stack: bool) -> None:
     """Load all relays, start API server, pollers, and listeners."""
     configure_logging()
     env_relays_owner_id = None
@@ -170,7 +171,7 @@ async def amain() -> None:
         integrations = [build_google_integration()]
         # The admin owns every relay defined in env.
         env_relays_owner_id = prepare_console_dbs(now=int(time.time()))
-    relays = load_relays(env_relays_owner_id)
+    relays = load_relays(env_relays_owner_id, is_local_stack=is_local_stack)
     init_relays(relays)
     if env_relays_owner_id is not None:
         delete_latest_trades_of_relays_not_loaded(
@@ -209,7 +210,7 @@ async def amain() -> None:
         trade_queue = start_trade_queue()
         log.info("Trade queue started")
 
-    await start_api_server(relays, integrations)
+    await start_api_server(relays, integrations, is_local_stack=is_local_stack)
 
     # Held for the life of the process so the task is not garbage-collected.
     background_tasks: set[asyncio.Task[None]] = set()
@@ -281,13 +282,31 @@ async def _stop_trade_queue_on_signal(trade_queue: RunningTradeQueue) -> None:
     os._exit(0)
 
 
+def parse_is_local_stack(arguments: Sequence[str] | None = None) -> bool:
+    """Return whether the command line has ``--local-stack``.
+
+    *arguments* default to those of the process. An unknown or shortened
+    argument ends it.
+    """
+    parser = argparse.ArgumentParser(
+        prog="python -m relay_core.main",
+        description="Starts the multi-relay service (pollers + listeners + API).",
+        allow_abbrev=False,
+    )
+    # An argument and not an env var: an env file can be copied to the
+    # droplet, and cannot add an argument. Only docker-compose.local.yml
+    # passes it.
+    parser.add_argument(
+        "--local-stack", action="store_true",
+        help="this is the local stack: accept made-up fills (make fake-fill) and send "
+             "them to the notifiers' own destinations",
+    )
+    return bool(parser.parse_args(arguments).local_stack)
+
+
 def main() -> None:
-    asyncio.run(amain())
+    asyncio.run(amain(is_local_stack=parse_is_local_stack()))
 
 
 if __name__ == "__main__":
-    if "--help" in sys.argv:
-        print("Usage: python -m relay_core.main")
-        print("  Starts the multi-relay service (pollers + listeners + API)")
-        sys.exit(0)
     main()

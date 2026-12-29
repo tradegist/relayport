@@ -53,7 +53,7 @@ def _ask_relay_if_previous_key_is_used(stack: str, droplet_ip: str) -> bool:
     try:
         if stack == "prod":
             result = ssh_cmd(
-                droplet_ip, f"cd {REMOTE_DIR} && docker compose {' '.join(_CHECK_COMMAND)}",
+                droplet_ip, f"cd {REMOTE_DIR} && docker compose -f docker-compose.yml {' '.join(_CHECK_COMMAND)}",
                 capture=True,
             )
         else:

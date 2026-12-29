@@ -320,7 +320,7 @@ class TradeQueueWorker:
                 )
                 continue
             if not delivery.has_debug_override and sends_to_debug_inbox:
-                # A real trade: it waits for the notifier's own destination.
+                # Queued for the notifier's own destination: it waits for it.
                 queue.postpone_delivery(
                     key, until=now + NOT_SENDABLE_RETRY_DELAY_S, try_round=try_round,
                 )

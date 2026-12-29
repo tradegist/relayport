@@ -6,19 +6,18 @@ from cli import call_relayport_api
 from cli.env_files import load_env_of_stack
 
 # Shown, per stack (--env), when the route itself is missing: the relay
-# registers it only while DEBUG_WEBHOOK_PATH is set.
+# registers it on the local stack, and elsewhere only while DEBUG_WEBHOOK_PATH
+# is set.
 _ROUTE_MISSING_HINTS = {
     "local": (
-        "The fake-fill route does not exist on the local stack: the relay "
-        "registers it only while DEBUG_WEBHOOK_PATH is set. Set "
-        "DEBUG_WEBHOOK_PATH in .env.local as env_examples/env.local does (and "
-        "FAKE_FILL_RELAYS for a relay not in RELAYS), then restart the stack: "
-        "make local-up"
+        "The relay that answered has no fake-fill route, so it was not started as "
+        "the local stack (docker-compose.local.yml passes --local-stack). Start it "
+        "again with: make local-up"
     ),
     "prod": (
         "The fake-fill route does not exist on this stack. The relay registers it "
-        "only while DEBUG_WEBHOOK_PATH is set, which the local stack does by "
-        "default. To send to the local stack, run: make fake-fill"
+        "only while DEBUG_WEBHOOK_PATH is set, which sends every notifier to the "
+        "debug inbox. To send to the local stack, run: make fake-fill"
     ),
 }
 

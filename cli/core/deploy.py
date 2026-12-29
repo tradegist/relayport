@@ -113,7 +113,8 @@ def _deploy_standalone(skip_post_check: bool) -> None:
     # downstream shared projects.
     net_overlay = shared_network_compose_flag()
     net_env = shared_network_compose_env()
-    compose_files = f"-f docker-compose.yml {net_overlay}" if net_overlay else ""
+    # Always named: left out, Compose takes them from a COMPOSE_FILE in .env.
+    compose_files = f"-f docker-compose.yml {net_overlay}"
     print("Starting services...")
     ssh_cmd(droplet_ip,
             f"cd {cfg.remote_dir} && {compose_env}{net_env}"

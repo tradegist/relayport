@@ -345,20 +345,22 @@ def compose_invocation() -> tuple[str, str]:
     """Return ``(env_prefix, file_args)`` matching how deploy/sync invoke compose.
 
     ``env_prefix`` is the shell ``KEY='value' KEY2='value2' `` prefix.
-    ``file_args`` is the ``-f docker-compose.yml [-f overlay.yml ...] `` string
-    (or empty when no overlays apply).
+    ``file_args`` is the ``-f docker-compose.yml [-f overlay.yml ...] `` string.
+    The first file is always named: left out, Compose takes the files from a
+    ``COMPOSE_FILE`` line of ``.env``.
 
-    Mirrors the construction in ``deploy.py`` / ``sync.py`` so consumers that
-    enumerate containers or tail logs after a deploy (e.g. ``sanity_check``)
-    see the same set of services as the deploy-time ``up`` command — shared-mode
-    profiles, shared-network overlay, and ``DEBUG_REPLICAS`` are all honoured.
+    Mirrors the construction in ``deploy.py`` / ``sync.py`` so ``resume`` starts,
+    and consumers that enumerate containers or tail logs after a deploy (e.g.
+    ``sanity_check``) see, the same set of services as the deploy-time ``up``
+    command — shared-mode profiles, shared-network overlay, and
+    ``DEBUG_REPLICAS`` are all honoured.
     """
     cfg = config()
     overlays = ""
     if is_shared():
         overlays += "-f docker-compose.shared.yml "
     overlays += shared_network_compose_flag()
-    file_args = f"-f docker-compose.yml {overlays}" if overlays else ""
+    file_args = f"-f docker-compose.yml {overlays}"
 
     profiles = cfg.compose_profiles()
     compose_env = cfg.compose_env()
@@ -367,10 +369,10 @@ def compose_invocation() -> tuple[str, str]:
     return env_prefix, file_args
 
 
-def ensure_shared_network(droplet_ip: str) -> None:
+def ensure_shared_network(droplet_ip: str, strict_host_check: bool = True) -> None:
     """Idempotently create the SHARED_NETWORK on the droplet.
 
-    No-op when SHARED_NETWORK is unset. Safe to run on every deploy/sync —
+    No-op when SHARED_NETWORK is unset. Safe to run on every deploy/sync/resume —
     ``docker network inspect`` returns non-zero (network missing) → create;
     otherwise the create step is skipped.
     """
@@ -381,6 +383,7 @@ def ensure_shared_network(droplet_ip: str) -> None:
     ssh_cmd(
         droplet_ip,
         f"docker network inspect {net} >/dev/null 2>&1 || docker network create {net}",
+        strict_host_check=strict_host_check,
     )
 
 

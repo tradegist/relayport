@@ -45,7 +45,6 @@ class TestRun(unittest.TestCase):
         mock_api.assert_called_once()
         self.assertEqual(mock_api.call_args.args, ("/relays/kraken/fake-fill",))
         self.assertEqual(mock_api.call_args.kwargs["data"], {"side": "sell"})
-        self.assertIn("DEBUG_WEBHOOK_PATH", mock_api.call_args.kwargs["not_found_hint"])
         self.assertEqual(mock_api.call_args.kwargs["cli_env"], "local")
         self.assertIn("FAKE-EXEC-1", out.getvalue())
 
@@ -61,15 +60,15 @@ class TestRun(unittest.TestCase):
         self.assertEqual(mock_api.call_args.kwargs["cli_env"], "prod")
         load.assert_called_once_with("prod")
 
-    def test_local_route_missing_hint_says_what_to_set(
+    def test_local_route_missing_hint_says_how_to_restart(
         self, mock_api: unittest.mock.MagicMock, _load: object,
     ) -> None:
-        """`make fake-fill` is the command that just failed: name the setting instead."""
+        """`make fake-fill` is the command that just failed: name another one."""
         mock_api.return_value = {"relay": "ibkr"}
         with unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
             run(_args(env="local"))
         hint = mock_api.call_args.kwargs["not_found_hint"]
-        self.assertIn("DEBUG_WEBHOOK_PATH in .env.local", hint)
+        self.assertIn("make local-up", hint)
         self.assertNotIn("make fake-fill", hint)
 
     def test_prod_route_missing_hint_points_to_the_local_stack(
