@@ -5,6 +5,7 @@ written it: a strict model, a limited size, and no value that JSON or Python
 would let through and a later step would choke on.
 """
 
+import re
 import unicodedata
 from dataclasses import dataclass
 from typing import Annotated, Literal, Self
@@ -46,16 +47,22 @@ class InvalidReplyError(Exception):
     """The container's reply is not one the relay accepts."""
 
 
+# How the user's code failed as a whole.
+UserCodeFailure = Literal["syntax_error", "timed_out", "crashed"]
+
+
 class UserCodeError(Exception):
     """The user's code failed as a whole: no trade has a result.
 
     The message comes from the user's code and can contain trade data. It is
-    for the user, never for the logs.
+    for the user, never for the logs. ``failure`` is the container's own word
+    for what happened, and safe anywhere.
     """
 
-    def __init__(self, message: str, line: int | None) -> None:
+    def __init__(self, message: str, line: int | None, failure: UserCodeFailure) -> None:
         super().__init__(message)
         self.line = line
+        self.failure = failure
 
 
 # The codes of a reply that say the container did not run the code.
@@ -110,10 +117,29 @@ class _Reply(_ReplyModel):
     error: _RunError | None = None
 
 
+# The supervisor writes at most seven digits (``MAX_WAITED_MS`` in its source).
+_WAITED_MS_PREFIX = re.compile(rb"(0|[1-9][0-9]{0,6}) ")
+
+
+def split_waited_ms(line: bytes) -> tuple[int, bytes]:
+    """Split a reply line into the time the request waited for its turn and the rest.
+
+    The container's supervisor writes the number, in front of what the run
+    answered. The rest is still to be read by ``parse_reply``.
+
+    Raises:
+        InvalidReplyError: When the line does not start with that number.
+    """
+    prefix = _WAITED_MS_PREFIX.match(line)
+    if prefix is None:
+        raise InvalidReplyError("The reply does not start with the time it waited")
+    return int(prefix.group(1)), line[prefix.end():]
+
+
 def parse_reply(
     line: bytes, *, kind: RunKind, trade_count: int,
 ) -> list[SheetRow | SheetRowError]:
-    """Return the result of each trade, in order.
+    """Return the result of each trade, in order, from a reply without its waiting time.
 
     A delivery stops at its first failed trade: only its last result can be a
     ``SheetRowError``, and the trades after it have none. A preview goes on.
@@ -140,7 +166,11 @@ def parse_reply(
             # beside it is the container's, and this error ends up in a message
             # that must hold nothing of the user's.
             raise SandboxRefusedError(reply.error.code)
-        raise UserCodeError(clean_error_text(reply.error.message), reply.error.line)
+        if reply.error.code in ("syntax_error", "timed_out", "crashed"):
+            raise UserCodeError(
+                clean_error_text(reply.error.message), reply.error.line, reply.error.code,
+            )
+        raise InvalidReplyError("The reply has an error without a known code")
 
     results: list[SheetRow | SheetRowError] = [
         SheetRow(result.cells) if isinstance(result, _RowResult)

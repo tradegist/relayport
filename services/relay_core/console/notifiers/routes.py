@@ -33,7 +33,12 @@ from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries.store import OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.notifier_changes import (
+    end_waiting_trades_of_deleted_notifier,
+    try_waiting_trades_at_once,
+)
 from relay_core.notifier.debug_inbox import debug_webhook_url
+from relay_core.notifier.queued_notifier import QueuedNotifier
 from relay_core.notifier.records import (
     NotifierRecord,
     build_notifier,
@@ -179,10 +184,18 @@ def _update_sync(
                 patch.relays, running, already_in_scope=stored.relays or (),
             )
         updated = apply_patch(stored, patch, now=now_iso())
-        build_notifier(updated)
+        built = build_notifier(updated)
         if not notifiers.update_notifier(row_from_record(updated)):
             return None
-        return updated, load_records(notifiers.list_notifiers())
+        records = load_records(notifiers.list_notifiers())
+    if isinstance(built, QueuedNotifier):
+        # After the commit: its owner may just have fixed the notifier, so the
+        # trades that wait for it are tried now, and kept for as long as it now
+        # says. No other notifier has trades waiting.
+        try_waiting_trades_at_once(
+            owner_id, notifier_id, keep_unsent_days=built.keep_unsent_days,
+        )
+    return updated, records
 
 
 def _delete_sync(owner_id: OwnerId, notifier_id: str) -> list[NotifierRecord] | None:
@@ -194,7 +207,10 @@ def _delete_sync(owner_id: OwnerId, notifier_id: str) -> list[NotifierRecord] | 
         notifiers = OwnedNotifiers(conn, owner_id)
         if not notifiers.delete_notifier(notifier_id):
             return None
-        return load_records(notifiers.list_notifiers())
+        records = load_records(notifiers.list_notifiers())
+    # After the commit: the trades that waited for it are deleted with it.
+    end_waiting_trades_of_deleted_notifier(owner_id, notifier_id)
+    return records
 
 
 @json_errors

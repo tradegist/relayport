@@ -49,14 +49,14 @@ Two-class hierarchy in `errors.py`:
 
 `ErrorCode` (`StrEnum`) is the registry. Every `AppError`/`UserError` must use one:
 
-| Code | Class | Default status | Meaning |
-|---|---|---|---|
-| `YAHOO_UNAUTHORIZED` | `YahooError` | 503 | Session expired and couldn't refresh. Currently always caught per-ticker. |
-| `YAHOO_ERROR` | `YahooError` | 500 | Other Yahoo HTTP error. Currently always caught per-ticker. |
-| `FETCH_FAILED` | `AppError` | 500 | Unexpected exception during ticker fetch. Currently always caught per-ticker. |
-| `INTERNAL_ERROR` | `AppError` | 500 | Server misconfig (e.g. adapter not registered). Surfaces as HTTP 500. |
-| `UNAUTHORIZED` | `UserError` | 401 | Missing or invalid `Authorization` header. |
-| `VALIDATION_ERROR` | `UserError` | 422 | Query param failed validation. |
+| Code                 | Class        | Default status | Meaning                                                                       |
+| -------------------- | ------------ | -------------- | ----------------------------------------------------------------------------- |
+| `YAHOO_UNAUTHORIZED` | `YahooError` | 503            | Session expired and couldn't refresh. Currently always caught per-ticker.     |
+| `YAHOO_ERROR`        | `YahooError` | 500            | Other Yahoo HTTP error. Currently always caught per-ticker.                   |
+| `FETCH_FAILED`       | `AppError`   | 500            | Unexpected exception during ticker fetch. Currently always caught per-ticker. |
+| `INTERNAL_ERROR`     | `AppError`   | 500            | Server misconfig (e.g. adapter not registered). Surfaces as HTTP 500.         |
+| `UNAUTHORIZED`       | `UserError`  | 401            | Missing or invalid `Authorization` header.                                    |
+| `VALIDATION_ERROR`   | `UserError`  | 422            | Query param failed validation.                                                |
 
 The `_STATUS_OVERRIDES` dict in `errors.py` only lists codes whose status differs from the class default. Keep it small.
 

@@ -144,6 +144,7 @@ make console-build  # Build the web console bundle into services/console_ui/dist
 ```
 
 Direct CLI:
+
 ```bash
 python3 -m cli deploy
 python3 -m cli sync --local-files

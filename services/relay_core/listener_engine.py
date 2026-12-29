@@ -24,6 +24,7 @@ from relay_core.dedup import (
     get_processed_rows,
     mark_book_trade_keys,
     mark_processed_batch_with_orders,
+    mark_with_retries,
 )
 from relay_core.dedup import init_db as _init_dedup_db
 from relay_core.deliveries.latest_trade_recorder import LatestTradeKind
@@ -254,7 +255,8 @@ def _send_and_mark(
     delivery recording on (``relay.records_deliveries``), a notifier that
     fails while another succeeds is queued in the deliveries db for retry and the
     fills are marked; if that retry cannot be queued, ``RetryNotQueuedError``
-    propagates and the fills stay unprocessed.
+    propagates and the fills stay unprocessed. The same holds when the trades
+    cannot be committed to the trade queue (``TradesNotQueuedError``).
     """
     relay = get_relay(relay_id)
     alias_fn = relay.dedup_aliases
@@ -387,14 +389,18 @@ def _send_and_mark(
                     for eid in t.execIds
                     for key in (eid, *(alias_fn(eid) if alias_fn else []))
                 ]
-                mark_processed_batch_with_orders(conn, items, fill_epochs)
+                mark_with_retries(
+                    conn, lambda: mark_processed_batch_with_orders(conn, items, fill_epochs),
+                )
                 fill_count = sum(len(t.execIds) for t in trades)
                 log.info("Marked %d fill(s) as processed", fill_count)
             if bt_keys:
-                mark_book_trade_keys(
-                    conn, relay_id, "ws",
-                    [bt_keys[f.execId] for f in new_fills if f.execId in bt_keys],
-                )
+                new_book_trade_keys = [
+                    bt_keys[f.execId] for f in new_fills if f.execId in bt_keys
+                ]
+                mark_with_retries(conn, lambda: mark_book_trade_keys(
+                    conn, relay_id, "ws", new_book_trade_keys,
+                ))
         finally:
             INFLIGHT_ORDERS.release(relay_id, in_flight_orders)
     finally:
@@ -414,6 +420,7 @@ def send_made_up_fills_and_mark(relay_id: RelayId, fills: list[Fill]) -> None:
     Raises:
         NotificationError: Every notifier failed — nothing was marked.
         RetryNotQueuedError: See ``_send_and_mark``.
+        TradesNotQueuedError: See ``_send_and_mark``.
     """
     _send_and_mark(relay_id, fills, None, are_made_up=True)
 
@@ -451,7 +458,8 @@ def _send_no_mark(
 
     # Not recorded in the deliveries db: nothing is marked here, and the
     # final fills for the same executions produce the same deliveryId — a
-    # recorded preliminary send would hold the real one back.
+    # recorded preliminary send would hold the real one back. A queued
+    # notifier is told that the send is preliminary, and takes only the final one.
     notify(
         relay.notifiers,
         WebhookPayloadTrades(
@@ -461,7 +469,12 @@ def _send_no_mark(
         retry_delay_ms=relay.notify_retry_delay_ms,
         relay_id=relay_id,
         owner_id=relay.owner_id,
+        send_kind="preliminary",
     )
+
+
+async def _send_alert_in_a_thread(*, subject: str, body: str, key: str) -> None:
+    await asyncio.to_thread(send_alert, subject=subject, body=body, key=key)
 
 
 # ── Fill helpers (pure) ──────────────────────────────────────────────
@@ -822,8 +835,7 @@ class DebounceBuffer:
         """Log dropped fills and email the operator (fire-and-forget)."""
         description = _describe_fills(fills)
         log.error("[%s] %s — %s\n%s", self._relay_id, headline, detail, description)
-        self._spawn(asyncio.to_thread(
-            send_alert,
+        self._spawn(_send_alert_in_a_thread(
             subject=f"[relayport] {self._relay_id}: {headline}",
             body=f"{detail}\n\nFills:\n{description}\n",
             key=alert_key,

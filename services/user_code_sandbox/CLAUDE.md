@@ -21,7 +21,7 @@ The container that runs the JavaScript a user writes for the columns of a Google
 One connection per run on `/run/relayport-user-code-sandbox/sandbox.sock`, one line each way, then it is closed. Closing it early cancels the run.
 
 - Request: `delivery` or `preview`, a space, then JSON with `code` (the body of a function) and `trades` (0 to 25 objects; their fields become globals). Without a trade the code is only parsed.
-- Reply: `results`, one per trade in order, each `cells` or `error` (`message`, `line`); or one `error` for the whole run, with a `code`: `invalid_request`, `syntax_error`, `timed_out`, `crashed`, `not_started`, `busy`. With `invalid_request`, `not_started` and `busy` the code did not run: the relay reports those as a failure of the container, the others as a failure of the user's code. A delivery stops at its first failed trade.
+- Reply: the milliseconds the request waited for its turn, a space, then `results`, one per trade in order, each `cells` or `error` (`message`, `line`); or one `error` for the whole run, with a `code`: `invalid_request`, `syntax_error`, `timed_out`, `crashed`, `not_started`, `busy`. With `invalid_request`, `not_started` and `busy` the code did not run: the relay reports those as a failure of the container, the others as a failure of the user's code. A delivery stops at its first failed trade. **The supervisor writes the waiting time** (`withWaitedMs`), in front of the line the run's process returned: a run cannot change it, and the relay records it per run.
 
 ## Rules (MANDATORY)
 

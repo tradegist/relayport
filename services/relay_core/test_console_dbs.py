@@ -18,6 +18,7 @@ from relay_core.dedup.hashed_book_trade_keys import hash_book_trade_key
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
 from relay_core.encryption import loaded_key
 from relay_core.encryption.key_file import KEY_FILE_NAME, PREVIOUS_KEY_FILE_NAME
 from relay_core.encryption.test_support import (
@@ -35,9 +36,11 @@ from shared import BuySell, Trade
 
 _IBKR = RelayId("ibkr")
 _DELIVERY = DeliveryKey(relay_id=_IBKR, delivery_id="d2", notifier_id="n1")
+_WAITING_DELIVERY = DeliveryKey(relay_id=_IBKR, delivery_id="d3", notifier_id="n2")
 
 _SECRET = "0123456789abcdef-signing-key"
 _ACCOUNT = "UXXXXXXX"
+_ERROR_DETAIL = f"ReferenceError: {_ACCOUNT} is not defined"
 _GOOGLE_EMAIL = "person@google.example.com"
 _GOOGLE_TOKEN = "1//refresh-token-value"
 _LATEST_TRADE = Trade(
@@ -166,7 +169,8 @@ class TestPrepareConsoleDbs(_StartTestCase):
 
 class _FilledTestCase(_StartTestCase):
     """A deployment that already ran, with one notifier, one Google account,
-    one queued retry and one latest trade."""
+    one queued retry, one latest trade, and one delivery that waits in the
+    trade queue after a failure."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -189,6 +193,15 @@ class _FilledTestCase(_StartTestCase):
                 next_attempt_at=160,
             )
             self._record_latest_trade(conn)
+            trade_queue = OwnedTradeQueue(conn, self.admin)
+            trade_queue.queue_trades([TradesToQueue(
+                key=_WAITING_DELIVERY, notifier_name="Sheet", broker="ibkr",
+                trades=[_LATEST_TRADE], keep_until=100 + 7 * 86400, has_debug_override=False,
+            )], now=100)
+            trade_queue.record_failure(
+                _WAITING_DELIVERY, error="Code failed", owner_detail=_ERROR_DETAIL,
+                next_attempt_at=160, try_round=0, now=100,
+            )
         loaded_key._reset()
 
     def _record_latest_trade(
@@ -225,6 +238,30 @@ class _FilledTestCase(_StartTestCase):
     def _assert_nothing_names(self, key_id: str) -> None:
         for path in self.dir.iterdir():
             self.assertNotIn(key_id.encode(), path.read_bytes(), path.name)
+
+
+class TestWaitingPartThatCannotBeRead(_FilledTestCase):
+    def test_part_is_deleted_at_the_start_and_nothing_of_it_stays_in_a_file(self) -> None:
+        with connect_deliveries_db() as conn:
+            (stored,) = conn.execute("SELECT trades FROM trade_queue_parts").fetchone()
+            conn.execute("UPDATE trade_queue_parts SET trades = substr(trades, 1, 60) || 'AAAA'")
+            conn.commit()
+        marker = stored[20:60].encode()
+        self.assertTrue(any(marker in path.read_bytes() for path in self.dir.iterdir()))
+        prepare_console_dbs(now=200)
+        with connect_deliveries_db() as conn:
+            self.assertEqual(
+                conn.execute("SELECT COUNT(*) FROM trade_queue_parts").fetchone(), (0,),
+            )
+            self.assertEqual(
+                conn.execute(
+                    "SELECT state, lost_trade_count, is_loss_reported FROM deliveries"
+                    " WHERE delivery_id = 'd3'",
+                ).fetchone(),
+                ("failed", 1, 0),
+            )
+        for path in self.dir.iterdir():
+            self.assertNotIn(marker, path.read_bytes(), path.name)
 
 
 class TestLaterStart(_FilledTestCase):

@@ -57,6 +57,7 @@ class TestRunErrors:
         with pytest.raises(UserCodeError, match=r"^why$") as raised:
             _parse({"error": {"code": code, "message": "why", "line": 7}})
         assert raised.value.line == 7
+        assert raised.value.failure == code
 
     @pytest.mark.parametrize("code", ["busy", "invalid_request", "not_started"])
     def test_refusal_of_the_container_has_its_code_and_not_its_text(self, code: str) -> None:

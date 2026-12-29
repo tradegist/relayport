@@ -33,6 +33,7 @@ python -m relays.ibkr.fixtures.sanitize services/relays/ibkr/fixtures/raw.xml \
 ## What the committed fixtures look like
 
 Two files, both committed:
+
 - `services/relays/ibkr/fixtures/activity_flex_sample.xml` — for Activity Flex queries (FlexQueryResponse / FlexStatements / FlexStatement / Trades).
 - `services/relays/ibkr/fixtures/trade_confirm_sample.xml` — for Trade Confirmation queries.
 

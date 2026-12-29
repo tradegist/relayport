@@ -14,6 +14,7 @@ import logging
 import re
 import threading
 import time
+from typing import Literal
 
 import httpx
 
@@ -24,6 +25,13 @@ log = logging.getLogger("alerter")
 _RESEND_API_URL = "https://api.resend.com/emails"
 _DEFAULT_FROM = "onboarding@resend.dev"
 _HTTP_TIMEOUT_S = 5.0
+
+# What became of an alert.
+#   sent           — the email service accepted it.
+#   not_configured — alerting is off: no email will ever be sent.
+#   suppressed     — another alert with the same key was sent within the cooldown.
+#   failed         — it could not be sent; a later call can succeed.
+AlertResult = Literal["sent", "not_configured", "suppressed", "failed"]
 
 _last_alert_at: dict[str, float] = {}
 _lock = threading.Lock()
@@ -72,7 +80,7 @@ def _mask_recipient(text: str, address: str) -> str:
     return re.sub(re.escape(address), _mask_email(address), text, flags=re.IGNORECASE)
 
 
-def send_alert(*, subject: str, body: str, key: str) -> None:
+def send_alert(*, subject: str, body: str, key: str) -> AlertResult:
     """Email the operator about a delivery failure.
 
     Silent no-op when ``RESEND_API_KEY`` or ``ALERT_REPORT_EMAIL_TO`` is unset.
@@ -87,12 +95,15 @@ def send_alert(*, subject: str, body: str, key: str) -> None:
               alerts rely on it so the operator can resend lost fills.
         key: Throttling key (e.g. ``"WebhookNotifier:ibkr:-"``). Callers
              with the same key share a cooldown window.
+
+    Returns what became of the alert, for the callers that must not forget
+    one that was not sent.
     """
     try:
         api_key = _get_resend_api_key()
         to = _get_alert_to()
         if not api_key or not to:
-            return
+            return "not_configured"
 
         cooldown_s = get_cooldown_minutes() * 60
         now = time.monotonic()
@@ -100,7 +111,7 @@ def send_alert(*, subject: str, body: str, key: str) -> None:
             last = _last_alert_at.get(key, 0.0)
             if last and (now - last) < cooldown_s:
                 log.debug("Alert suppressed (cooldown active for key=%r)", key)
-                return
+                return "suppressed"
             # Optimistic claim: setting the timestamp inside the lock prevents
             # concurrent callers from POSTing the same alert. Rolled back below
             # if delivery fails so a broken destination doesn't suppress retries.
@@ -136,12 +147,14 @@ def send_alert(*, subject: str, body: str, key: str) -> None:
                     # already retried and recorded a fresh timestamp.
                     if _last_alert_at.get(key) == now:
                         _last_alert_at.pop(key, None)
+        return "sent" if delivered else "failed"
     except SystemExit as exc:
         # Env-var validation (cooldown parse, etc.) raises SystemExit — log
         # and swallow so a misconfigured alert var never crashes the relay.
         log.error("Alert delivery skipped: %s", exc)
     except Exception:
         log.exception("Alert delivery failed")
+    return "failed"
 
 
 def _reset_for_test() -> None:

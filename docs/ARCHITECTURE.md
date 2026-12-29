@@ -6,13 +6,13 @@ Descriptive overview of how the system fits together. **Enforceable rules** live
 
 Up to six Docker containers in a single Compose stack on a DigitalOcean droplet (debug, console and user code sandbox are optional):
 
-| Service | Role |
-| --- | --- |
-| `caddy` | Reverse proxy with automatic HTTPS (Let's Encrypt) |
-| `relays` | Multi-relay service: loads broker adapters via the registry, runs pollers + listeners + HTTP API. Disabled when `RELAYS` is empty (API server still runs for health checks) |
-| `market_data` | Market data lookup service: REST API for dividend info via Yahoo Finance. Port 8001. Protected by its own `MD_API_TOKEN` |
-| `debug` | Debug webhook inbox — captures webhook payloads for inspection. Disabled by default (`DEBUG_REPLICAS=0`), enabled when `DEBUG_WEBHOOK_PATH` is set |
-| `console` | Web console UI — a pre-built static bundle behind a file server. Behind the `console` Compose profile, which the CLI activates when `WEB_CONSOLE_ENABLED` is on. Its API is served by `relays` |
+| Service             | Role                                                                                                                                                                                                                                                                          |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `caddy`             | Reverse proxy with automatic HTTPS (Let's Encrypt)                                                                                                                                                                                                                            |
+| `relays`            | Multi-relay service: loads broker adapters via the registry, runs pollers + listeners + HTTP API. Disabled when `RELAYS` is empty (API server still runs for health checks)                                                                                                   |
+| `market_data`       | Market data lookup service: REST API for dividend info via Yahoo Finance. Port 8001. Protected by its own `MD_API_TOKEN`                                                                                                                                                      |
+| `debug`             | Debug webhook inbox — captures webhook payloads for inspection. Disabled by default (`DEBUG_REPLICAS=0`), enabled when `DEBUG_WEBHOOK_PATH` is set                                                                                                                            |
+| `console`           | Web console UI — a pre-built static bundle behind a file server. Behind the `console` Compose profile, which the CLI activates when `WEB_CONSOLE_ENABLED` is on. Its API is served by `relays`                                                                                |
 | `user_code_sandbox` | Runs the JavaScript users write for sheet columns, isolated from everything else. Behind the `user-code-sandbox` Compose profile, which the CLI activates when the web console is on and a Google OAuth client is set. The console's preview uses it, a delivery does not yet |
 
 ## Relay registry pattern
@@ -75,6 +75,7 @@ services/                  # Business-logic services
     console/                 # Web console backend (opt-in): the HTTP side — sign-in, sessions, /console/api
     console_db/              # Console db (web console only): every SQL statement on console.sqlite, one module per table
     deliveries/              # Deliveries db (web console only): per-notifier records, retry worker, latest trade per source
+      trade_queue/           # Trades that wait to be written by a queued notifier: store, worker, upkeep, emails
     user_code_sandbox/     # Client of the user code sandbox: request, deadline, what it accepts as a reply
     integration.py         # Integration — what an external service adds to the process
     routes/                # HTTP API (handle_health, handle_poll, auth middleware)
@@ -147,6 +148,7 @@ terraform/                 # Infrastructure as code (DigitalOcean)
   - a 4xx or an exhausted retry budget drops the fills and alerts.
 
   Nothing stays buffered until the next reconnect. Registers orderIds in `inflight.py`'s `INFLIGHT_ORDERS` for the notify+mark span so the poller defers them (one-directional by design — see the `inflight.py` module docstring). Honours the relay's optional `BrokerRelay.dedup_aliases` hook: alias keys are marked alongside real exec IDs on notify, and a fill is treated as seen when a poller-written (NULL-`order_id`) alias row exists — reconciles brokers whose two feeds render the same execution under different IDs (IBKR combo legs).
+
 - **`health.py`** — `OutageTracker`, one per poller and per listener. A failure streak longer than `OUTAGE_ALERT_MINUTES` emails the operator (reminders per `ALERT_COOLDOWN_MINUTES`, recovery email when it clears). Pollers report each cycle — `FetchError` is a failure, `FetchConfigError` (broker rejected the configuration: expired token, invalid query) alerts on the first failure and pauses that poller for 2 h, a notify failure is not counted. Listeners report every minute from a watchdog — WS state plus the adapter's optional `ListenerConfig.health_check` (IBKR probes ibkr_bridge's `GET /health`, because a logged-out IB Gateway leaves the relay's WS open).
 - **`dedup/__init__.py`** — owns the SQLite schema. Four columns on `processed_fills`: `exec_id` (PK), `order_id`, `processed_at`, `fill_ts` (listener-written execution time, read by the poller's timestamp cross-check). Idempotent `ALTER TABLE` migrations on `init_db`.
 - **`relay_models.py`** — re-export shim for notifier payload contracts + relay-specific API types (`RunPollResponse`, `HealthResponse`). Listed in `schema_gen.py:SCHEMA_MODELS` under `"relay_core.relay_models"`.
@@ -172,7 +174,8 @@ Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and ph
 
 - **Code layout** — three packages in `services/relay_core/`, split by who needs the code. `console/` is the HTTP side only, the backend of the UI: one package per feature (`auth/`, `notifiers/`, `sandbox_code/`) with its routes and logic, plus shared modules (`api.py`, `app.py`, `models.py`). `console_db/` holds every SQL statement on the console db file, one module per table. What the engines use with no request involved sits with them: for notifiers, `notifier/records.py`, one package per type (`notifier/webhook/`), `relay_scope.py` and `env_import.py`. Nothing in `console_db/` or `notifier/` imports from `console/`.
 - **Console db** — SQLite at `/data/config/console.sqlite` on the `relay-config` volume. Holds the notifiers, the users with their sign-in sessions, the Google accounts they connected, and markers (the one-time env import ran, which encryption key is in use).
-- **Deliveries db** — `services/relay_core/deliveries/`, SQLite at `/data/config/deliveries.sqlite` on the same volume. One row per owner, relay, payload (`deliveryId`) and notifier: `delivered`, `retrying`, `failed` or `skipped`. `notify()` writes it while it dispatches (only from the two call sites that mark fills afterwards). When one notifier fails with a retryable error while another succeeds, its row is committed as `retrying` with the payload before the fills are marked, and a background worker (`deliveries/retries.py`, started by `main.py`) re-sends it on `DELIVERY_RETRY_DELAYS_S`. When every notifier fails, nothing is queued: the fills stay unmarked and the engines retry as they do without the console. Exists only with the console on, because its rows are keyed on the console db's notifier ids.
+- **Deliveries db** — `services/relay_core/deliveries/`, SQLite at `/data/config/deliveries.sqlite` on the same volume. One row per owner, relay, payload (`deliveryId`) and notifier: `delivered`, `retrying`, `waiting`, `failed` or `skipped`. `notify()` writes it while it dispatches (only from the two call sites that mark fills afterwards). When one notifier fails with a retryable error while another succeeds, its row is committed as `retrying` with the payload before the fills are marked, and a background worker (`deliveries/retries.py`, started by `main.py`) re-sends it on `DELIVERY_RETRY_DELAYS_S`. When every notifier fails, nothing is queued: the fills stay unmarked and the engines retry as they do without the console. Exists only with the console on, because its rows are keyed on the console db's notifier ids.
+- **Trade queue** — `services/relay_core/deliveries/trade_queue/`, in the deliveries db. For a notifier that is a `QueuedNotifier` (`notifier/queued_notifier.py`; none in the product yet), `notify()` sends to every other notifier first and then commits the trades, encrypted and in parts of 25, as a `waiting` row. That commit counts as delivered, also for a relay's only notifier, and the engine marks the fills; a commit that fails raises and marks nothing. A trade is remembered by a hash of its broker identifiers, so a re-send that carries other fills does not queue it twice. Four worker threads then write one part at a time per owner, the owner served longest ago first: each commits "about to send" before the write and deletes the part with the commit of its progress, so a crash can write a part again (three times at most) but not lose it silently. A second thread expires trades every minute, in plain SQL, and sends the emails. The stop signal lets writes in progress finish. With 0 days, or a full queue (5,000 trades per owner), the trades are sent directly from the engine's thread instead.
 - **Latest trades** — in the deliveries db, the latest trade each relay sent from each source, encrypted, for the user who writes code for it. `notify()` hands the trades to one thread (`deliveries/latest_trade_recorder.py`) through a bounded queue and goes on, so keeping one can neither delay nor fail a delivery. The owner can turn it off per relay, which deletes them.
 - **Preview of sandbox code** — `console/sandbox_code/` runs a user's unsaved code in the `user_code_sandbox` container, on invented trades and on the latest trades of their relays. It has threads of its own and allows one run per user, because a run can take 15 s.
 - **Source of truth** — with the flag on, the registry loads notifiers from the console db. The first boot imports the env-defined notifiers once; after that the console db wins and notifier env vars are ignored.
@@ -194,7 +197,7 @@ Opt-in via `WEB_CONSOLE_ENABLED`; with the flag off none of it runs. Plan and ph
 A user of the Google Sheet notifier writes a small JavaScript function that turns a trade into the cells of a sheet row. It runs in `services/user_code_sandbox/` and nowhere else.
 
 - **Three layers** — the code runs in QuickJS compiled to WebAssembly, which has no access to its host; that runs in a Node process started for one run and killed after 10 s; that runs in a container without network, secrets or a writable disk. A fresh engine per trade and a fresh process per run leave nothing for the next one.
-- **The socket** — the container has no network, so `relays` reaches it through a Unix socket on a 64 KB in-memory volume, which `relays` mounts read-only. One connection per run, one line each way: the request is `delivery` or `preview` followed by JSON, the reply is JSON. The supervisor reads only that first word: the rest is read in the process of the run.
+- **The socket** — the container has no network, so `relays` reaches it through a Unix socket on a 64 KB in-memory volume, which `relays` mounts read-only. One connection per run, one line each way: the request is `delivery` or `preview` followed by JSON, the reply is the milliseconds the request waited for its turn (written by the supervisor), then JSON. The supervisor reads only that first word: the rest is read in the process of the run.
 - **The supervisor** takes the requests and runs one at a time, deliveries before previews. It is in the container and not in the relay, because a relay that restarts would forget the run it had started.
 - **The relay's client** (`relay_core/user_code_sandbox/`) has one deadline for the whole exchange and reads the reply as if the user's code had written it. `UserCodeError` and `SheetRowError` mean that the user's code failed, `SandboxError` that the container did.
 - **Every run has a system user of its own** (`runUser.ts`), so Linux refuses code that escaped both the engine and Node any access to another run, to the requests waiting in the supervisor and to the socket. For this, the supervisor is root in the container, with the three capabilities it needs to change user and to kill; the runs have none. After a run, everything of its user is killed before the next one starts. An init process clears away what is left of killed processes.
@@ -214,12 +217,12 @@ Rules: [services/user_code_sandbox/CLAUDE.md](../services/user_code_sandbox/CLAU
 
 ## Models — three locations
 
-| File | Domain | Contains |
-| --- | --- | --- |
-| `services/shared/models.py` | CommonFill primitives | `Fill`, `Trade`, `OptionContract`, `BuySell`, `AssetClass`, `OrderType`, `Source`, `RelayName` |
-| `services/relay_core/notifier/models.py` | Notifier payload (outbound) | `WebhookPayloadTrades`, `WebhookPayload` |
-| `services/relay_core/relay_models.py` | Relay API (outbound) | Re-exports notifier payload + `RunPollResponse`, `HealthResponse` |
-| `services/relay_core/console/models.py` | Web console API (UI contract) | `NotifierView`, `NotifierCreate`, `NotifierPatch`, session and error models — TypeScript only. `WebhookSettings` and `WebhookSecrets` are defined in `notifier/webhook/settings.py` |
+| File                                     | Domain                        | Contains                                                                                                                                                                            |
+| ---------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `services/shared/models.py`              | CommonFill primitives         | `Fill`, `Trade`, `OptionContract`, `BuySell`, `AssetClass`, `OrderType`, `Source`, `RelayName`                                                                                      |
+| `services/relay_core/notifier/models.py` | Notifier payload (outbound)   | `WebhookPayloadTrades`, `WebhookPayload`                                                                                                                                            |
+| `services/relay_core/relay_models.py`    | Relay API (outbound)          | Re-exports notifier payload + `RunPollResponse`, `HealthResponse`                                                                                                                   |
+| `services/relay_core/console/models.py`  | Web console API (UI contract) | `NotifierView`, `NotifierCreate`, `NotifierPatch`, session and error models — TypeScript only. `WebhookSettings` and `WebhookSecrets` are defined in `notifier/webhook/settings.py` |
 
 `shared/models.py` (key `"shared"`) and `relay_core/relay_models.py` (key `"relay_core.relay_models"`) are both listed in `schema_gen.py:SCHEMA_MODELS` so they regenerate via `make types`.
 
@@ -266,11 +269,11 @@ See [cli/CLAUDE.md](../cli/CLAUDE.md) for the full deploy/sync rules and rsync i
 
 This repo splits AI instruction files into three layers:
 
-| Layer | Location | When loaded by Claude |
-| --- | --- | --- |
-| **Always-on rules** | Root `CLAUDE.md` | Every session |
-| **Directory-scoped rules** | `<dir>/CLAUDE.md` | On demand, when Claude reads a file in that subtree |
-| **Playbooks** | `.claude/skills/<name>/SKILL.md` | Only when the skill is invoked |
-| **Architecture prose** (this doc) | `docs/ARCHITECTURE.md` | Not auto-loaded — read on demand via Read/Grep |
+| Layer                             | Location                         | When loaded by Claude                               |
+| --------------------------------- | -------------------------------- | --------------------------------------------------- |
+| **Always-on rules**               | Root `CLAUDE.md`                 | Every session                                       |
+| **Directory-scoped rules**        | `<dir>/CLAUDE.md`                | On demand, when Claude reads a file in that subtree |
+| **Playbooks**                     | `.claude/skills/<name>/SKILL.md` | Only when the skill is invoked                      |
+| **Architecture prose** (this doc) | `docs/ARCHITECTURE.md`           | Not auto-loaded — read on demand via Read/Grep      |
 
 The same split is mirrored to GitHub Copilot via `.github/copilot-instructions.md` (universal) and `.github/instructions/*.instructions.md` (path-scoped with `applyTo:` frontmatter). See [docs/INSTRUCTION_FILES.md](INSTRUCTION_FILES.md) for the maintenance contract.

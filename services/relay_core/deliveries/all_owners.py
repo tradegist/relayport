@@ -74,10 +74,13 @@ def prune_deliveries_of_all_owners(conn: sqlite3.Connection, *, days: int, now: 
     """Delete every owner's rows not updated for *days*. Returns how many.
 
     A ``retrying`` row is never deleted: it still owes a delivery, and it
-    becomes ``delivered`` or ``failed`` first.
+    becomes ``delivered`` or ``failed`` first. Neither is a ``waiting`` one,
+    whose trades are kept for as long as its notifier says, which can be
+    longer than *days*: the trade queue ends it.
     """
     cursor = conn.execute(
-        "DELETE FROM deliveries WHERE updated_at < ? AND state != 'retrying'",
+        "DELETE FROM deliveries WHERE updated_at < ?"
+        "  AND state NOT IN ('retrying', 'waiting')",
         (now - days * 86400,),
     )
     conn.commit()

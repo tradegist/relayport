@@ -9,6 +9,7 @@ Reads RELAYS env var, loads each adapter via the registry, then:
 import asyncio
 import logging
 import os
+import signal
 import sys
 import time
 
@@ -23,6 +24,9 @@ from .dedup import get_retention_days
 from .deliveries.latest_trade_recorder import start_latest_trade_recorder
 from .deliveries.recorder import RetryNotQueuedError
 from .deliveries.retries import run_delivery_retries, validate_delivery_settings
+from .deliveries.trade_queue.limits import STOP_WAIT_S
+from .deliveries.trade_queue.queueing import TradesNotQueuedError
+from .deliveries.trade_queue.running import RunningTradeQueue, start_trade_queue
 from .health import OutageAlert, OutageTracker, format_duration
 from .integration import Integration
 from .listener_engine import start_listener
@@ -106,9 +110,10 @@ async def _poll_loop(
                 str(exc), needs_action=needs_action,
                 retry_in_s=delay if needs_action else None,
             )
-        except (NotificationError, RetryNotQueuedError):
+        except (NotificationError, RetryNotQueuedError, TradesNotQueuedError):
             # The broker fetch worked — delivery failures are alerted by
-            # the notifier itself, per destination.
+            # the notifier itself, per destination, and a trade queue that
+            # cannot be written by notify(), to the host.
             relay_log.exception("Poll cycle failed")
             alert = outage.record_success()
         except Exception as exc:
@@ -196,10 +201,13 @@ async def amain() -> None:
     # The deliveries db exists only with the web console: its rows are
     # keyed on the notifier ids of the console db.
     deliveries_db_enabled = is_web_console_enabled()
+    trade_queue: RunningTradeQueue | None = None
     if deliveries_db_enabled:
         validate_delivery_settings()
         # Before the API server: a fake fill can arrive as soon as it listens.
         start_latest_trade_recorder()
+        trade_queue = start_trade_queue()
+        log.info("Trade queue started")
 
     await start_api_server(relays, integrations)
 
@@ -241,8 +249,36 @@ async def amain() -> None:
                 relay.id, relay.listener_config.debounce_ms,
             )
 
-    # Keep the main coroutine alive
-    await asyncio.Event().wait()
+    if trade_queue is None:
+        # Keep the main coroutine alive
+        await asyncio.Event().wait()
+        return
+    await _stop_trade_queue_on_signal(trade_queue)
+
+
+async def _stop_trade_queue_on_signal(trade_queue: RunningTradeQueue) -> None:
+    """Wait for the stop signal, let the trade queue finish its writes, and end the process.
+
+    A write that is cut is sent again by the next start, and the
+    destination may then hold its trades twice. So on a stop, the queue
+    begins no new write and those going on get most of the time Docker
+    allows before it kills the process.
+
+    Nothing else is stopped in order: polls, listeners and webhook sends end
+    with the process, as they do when it is killed.
+    """
+    stop_requested = asyncio.Event()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop_requested.set)
+    await stop_requested.wait()
+    log.info("Stop signal received — the trade queue begins no new write")
+    all_ended = await asyncio.to_thread(trade_queue.stop, STOP_WAIT_S)
+    if not all_ended:
+        log.warning(
+            "A write of the trade queue was still going on after %g s — the next "
+            "start sends its part again", STOP_WAIT_S,
+        )
+    logging.shutdown()
+    os._exit(0)
 
 
 def main() -> None:

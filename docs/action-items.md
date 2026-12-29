@@ -10,6 +10,7 @@ Priority-ordered list of improvements identified during the April 2026 architect
 **Why:** The production `docker-compose.yml` has `restart: always` on all services but no health checks. This means Docker only restarts a container if the process exits. A hung Python process (blocked on I/O, deadlocked asyncio loop, stuck HTTP handler) will stay alive forever without serving traffic. Health checks already exist in `docker-compose.test.yml` — they just need to be ported.
 
 **Files to change:**
+
 - `docker-compose.yml`
 
 **Task:**
@@ -18,7 +19,13 @@ Add a `healthcheck` block to both the `relays` and `debug` services in `docker-c
 ```yaml
 # For relays service (port 8000)
 healthcheck:
-  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+  test:
+    [
+      "CMD",
+      "python",
+      "-c",
+      "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')",
+    ]
   interval: 30s
   timeout: 5s
   retries: 3
@@ -26,7 +33,13 @@ healthcheck:
 
 # For debug service (port 9000)
 healthcheck:
-  test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9000/health')"]
+  test:
+    [
+      "CMD",
+      "python",
+      "-c",
+      "import urllib.request; urllib.request.urlopen('http://localhost:9000/health')",
+    ]
   interval: 30s
   timeout: 5s
   retries: 3
@@ -43,6 +56,7 @@ Do NOT change the test or local compose files — they already have their own he
 **Why:** In `services/relay_core/main.py`, the `_run_listener()` function (lines 65-74) is launched once via `asyncio.create_task()` at line 118. If the listener's internal `while True` loop exits — either from a `FatalListenerError` or an unforeseen exception that escapes `_listen()` — the task completes and is never restarted. The pollers survive (they each have their own `while True`), but the WebSocket listener silently dies. Docker's `restart: always` doesn't help because the process itself is still running (pollers and HTTP server are fine).
 
 **Files to change:**
+
 - `services/relay_core/main.py`
 
 **Task:**
@@ -75,6 +89,7 @@ Add a test that verifies: when `start_listener` raises an exception, `_run_liste
 **Why:** The reconnection logic in `services/relay_core/listener_engine.py` (lines 349-437) is the most complex async code in the project. It handles exponential backoff (5s → 10s → 20s → ... → 300s cap), fatal vs. transient errors, debounce buffer flushing on disconnect, and backoff reset on successful connection. None of this is tested. The unit tests in `test_listener_engine.py` only cover event dispatch and dedup — not the connection lifecycle.
 
 **Files to change:**
+
 - `services/relay_core/test_listener_engine.py`
 
 **Task:**
@@ -106,6 +121,7 @@ The reconnection constants are defined at module level (lines 101-104): `INITIAL
 **Why:** No resource limits are set on any container. On a small droplet (1-2 GB RAM), a runaway process (e.g., a broker API returning an unexpectedly large response that gets loaded into memory) could OOM the host and take down all services including Caddy. This is unlikely but easy to guard against.
 
 **Files to change:**
+
 - `docker-compose.yml`
 
 **Task:**
@@ -116,6 +132,7 @@ Add `mem_limit` to each service in `docker-compose.yml`. Suggested values for a 
 - `debug`: `128m`
 
 Example:
+
 ```yaml
 relays:
   mem_limit: 512m

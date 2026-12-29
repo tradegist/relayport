@@ -318,7 +318,7 @@ Up to six containers (debug, console and user code sandbox are optional), all bu
 - **`console`** — Optional [Web Console](#web-console) UI: a static bundle behind a file server, at `/console/`. Its API is served by `relays`. Runs only when `WEB_CONSOLE_ENABLED=true`.
 - **`user_code_sandbox`** — Optional. Runs the JavaScript that users write for the columns of a Google Sheet notifier, which is still being built: the console's preview of that code uses this container, a delivery does not yet. That code is not trusted, so the container has no network, no secrets, a read-only file system and small limits on memory, CPU and processes; `relays` reaches it through a Unix socket. Runs only when the web console is on and `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are both set. After removing them, the container stays until `docker compose rm -sf user_code_sandbox` on the droplet.
 
-> **Delivery semantics.** <a name="delivery-semantics"></a> Delivery is **at-least-once**, never at-most-once. A fill is marked processed only *after* the webhook succeeds (mark-after-notify) — the deliberate trade-off is that a genuinely failed delivery is retried rather than silently lost, so any failure the relay cannot distinguish from non-delivery produces a duplicate instead. The common trigger is a slow receiver: if your endpoint accepts the request but responds after the read timeout, the relay counts the attempt as failed and re-sends — each retry and each next-cycle re-send is a duplicate on your side. **Design your webhook consumer to be idempotent**: deduplicate on the `deliveryId` field / `X-Delivery-Id` header — identical across retries and re-sends of the same trades. Full checklist with code examples: [Handling Webhooks in Your Consumer](#handling-webhooks-in-your-consumer).
+> **Delivery semantics.** <a name="delivery-semantics"></a> Delivery is **at-least-once**, never at-most-once. A fill is marked processed only _after_ the webhook succeeds (mark-after-notify) — the deliberate trade-off is that a genuinely failed delivery is retried rather than silently lost, so any failure the relay cannot distinguish from non-delivery produces a duplicate instead. The common trigger is a slow receiver: if your endpoint accepts the request but responds after the read timeout, the relay counts the attempt as failed and re-sends — each retry and each next-cycle re-send is a duplicate on your side. **Design your webhook consumer to be idempotent**: deduplicate on the `deliveryId` field / `X-Delivery-Id` header — identical across retries and re-sends of the same trades. Full checklist with code examples: [Handling Webhooks in Your Consumer](#handling-webhooks-in-your-consumer).
 
 ## Domains & HTTPS
 
@@ -356,43 +356,43 @@ Configuration is split across three environment files, plus a fourth that replac
 
 ### `.env` — App config
 
-| Variable                            | Required | Default                 | Description                                                                                                                    |
-| ----------------------------------- | -------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `SITE_DOMAIN`                       | Yes      | —                       | Domain for the relay API (see [Domains & HTTPS](#domains--https))                                                              |
-| `API_TOKEN`                         | Yes      | —                       | Bearer token for `/relays/*` endpoints (`openssl rand -hex 32`)                                                                |
-| `MD_API_TOKEN`                      | Yes      | —                       | Bearer token for `/v1/market-data/*` endpoints (separate from `API_TOKEN`, `openssl rand -hex 32`)                             |
-| `RELAYS`                            | No       | —                       | Comma-separated relay adapters (e.g. `ibkr`, `ibkr,kraken`). Empty = API server only                                           |
-| `NOTIFIERS`                         | No       | —                       | Active notification backends (e.g. `webhook`). Empty = dry-run                                                                 |
-| `TARGET_WEBHOOK_URL`                | No       | —                       | Webhook endpoint (empty = log-only dry-run)                                                                                    |
-| `WEBHOOK_SECRET`                    | No       | —                       | HMAC-SHA256 key for signing payloads (required if NOTIFIERS=webhook)                                                           |
-| `POLL_INTERVAL`                     | No       | `600`                   | Flex poll interval (seconds). **IBKR limit: 10 req/minute per token (shared across query IDs) — do not set below 420 (7 min)** |
-| `POLLER_ENABLED`                    | No       | `true`                  | Set to `false` to disable the poller globally (relay override: `{RELAY}_POLLER_ENABLED`)                                       |
-| `LISTENER_ENABLED`                  | No       | —                       | Set to `true` to enable real-time WS listeners globally; IBKR requires `ibkr_bridge`, Kraken does not                          |
-| `LISTENER_DEBOUNCE_MS`              | No       | `0`                     | Milliseconds to buffer fills before flushing                                                                                   |
-| `LISTENER_MAX_FILL_AGE_HOURS`       | No       | `24`                    | Listener drops (logs + alerts) fills executed longer ago than this instead of sending them — guards against WS replays. Relay override: `{RELAY}_LISTENER_MAX_FILL_AGE_HOURS` |
-| `LISTENER_RETRY_DELAYS_S`           | No       | `60,300,900`            | Seconds before each listener retry of a send that failed with 5xx / timeout. A 4xx or exhausted retries drop the fills + alert. Relay override: `{RELAY}_LISTENER_RETRY_DELAYS_S` |
-| `DEDUP_RETENTION_DAYS`              | No       | `90`                    | Days processed-fill dedup rows are kept (pruned at startup). A fill replayed after its row is pruned looks new               |
-| `IBKR_LISTENER_EXEC_EVENTS_ENABLED` | No       | `false`                 | Enable `execDetailsEvent` webhooks (2x volume, lower latency)                                                                  |
-| `DEBUG_WEBHOOK_PATH`                | No       | —                       | Route webhooks to debug inbox instead of `TARGET_WEBHOOK_URL` (see [Debug Webhook Inbox](#debug-webhook-inbox))                |
-| `MAX_DEBUG_WEBHOOK_PAYLOADS`        | No       | `100`                   | Max payloads stored in the debug inbox (hard max: 150, FIFO eviction)                                                          |
-| `FAKE_FILL_RELAYS`                  | No       | —                       | Development only. Relays loaded without their broker adapter, fed by `make fake-fill` (see [Trying notifiers with fake fills](#trying-notifiers-with-fake-fills)). Requires `DEBUG_WEBHOOK_PATH`; a relay cannot also be in `RELAYS` |
-| `DEBUG_LOG_LEVEL`                   | No       | `INFO`                  | Set to `DEBUG` to include full payload+headers in `docker logs debug`                                                          |
-| `FX_RATES_ENABLED`                  | No       | `false`                 | Attach `fxRate`/`fxRateBase`/`fxRateSource` to each Trade (see [FX Rate Enrichment](#fx-rate-enrichment))                      |
-| `FX_RATES_BASE_CURRENCY`            | No\*     | —                       | ISO-4217 base currency (required when `FX_RATES_ENABLED=true`)                                                                 |
-| `FX_RATE_API_KEY`                   | No       | —                       | [exchangerate-api.com](https://www.exchangerate-api.com) key — enables historical rates                                        |
-| `FX_CACHE_RETENTION_DAYS`           | No       | `730`                   | Days to retain cached historical rates in the meta DB                                                                          |
-| `RESEND_API_KEY`                    | No\*     | —                       | Resend API key — enables [Operational Alerts](#operational-alerts) when set with `ALERT_REPORT_EMAIL_TO`                       |
-| `ALERT_REPORT_EMAIL_TO`             | No\*     | —                       | Recipient email for operational alerts (required to enable alerts)                                                             |
-| `ALERT_EMAIL_FROM`                  | No       | `onboarding@resend.dev` | Optional sender address (must be verified in Resend for production use)                                                        |
-| `ALERT_COOLDOWN_MINUTES`            | No       | `60`                    | Suppress duplicate alerts with the same key within this window (also the reminder cadence of outage alerts)                    |
-| `OUTAGE_ALERT_MINUTES`              | No       | `15`                    | Email when a poller or listener keeps failing this long (see [Outage alerts](#operational-alerts)). `0` disables. Relay override: `{RELAY}_OUTAGE_ALERT_MINUTES` |
-| `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Turn on the [Web Console](#web-console): notifiers are managed in a web UI at `/console/` and kept in the console db instead of env vars. Needs an [encryption key](#encryption-of-stored-secrets) (`make encryption-key`) |
-| `CONSOLE_USER`                      | No       | `admin`                 | Web console admin's user name. No `@`, no spaces; not case-sensitive                                                           |
-| `CONSOLE_PASSWORD`                  | No\*     | —                       | Web console admin's password, 15 to 256 characters (required when `WEB_CONSOLE_ENABLED=true`). Only a hash of it is stored     |
-| `CONSOLE_SESSION_HOURS`             | No       | `24`                    | Hours a web console login stays valid (1–720)                                                                                  |
+| Variable                            | Required | Default                 | Description                                                                                                                                                                                                                                     |
+| ----------------------------------- | -------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SITE_DOMAIN`                       | Yes      | —                       | Domain for the relay API (see [Domains & HTTPS](#domains--https))                                                                                                                                                                               |
+| `API_TOKEN`                         | Yes      | —                       | Bearer token for `/relays/*` endpoints (`openssl rand -hex 32`)                                                                                                                                                                                 |
+| `MD_API_TOKEN`                      | Yes      | —                       | Bearer token for `/v1/market-data/*` endpoints (separate from `API_TOKEN`, `openssl rand -hex 32`)                                                                                                                                              |
+| `RELAYS`                            | No       | —                       | Comma-separated relay adapters (e.g. `ibkr`, `ibkr,kraken`). Empty = API server only                                                                                                                                                            |
+| `NOTIFIERS`                         | No       | —                       | Active notification backends (e.g. `webhook`). Empty = dry-run                                                                                                                                                                                  |
+| `TARGET_WEBHOOK_URL`                | No       | —                       | Webhook endpoint (empty = log-only dry-run)                                                                                                                                                                                                     |
+| `WEBHOOK_SECRET`                    | No       | —                       | HMAC-SHA256 key for signing payloads (required if NOTIFIERS=webhook)                                                                                                                                                                            |
+| `POLL_INTERVAL`                     | No       | `600`                   | Flex poll interval (seconds). **IBKR limit: 10 req/minute per token (shared across query IDs) — do not set below 420 (7 min)**                                                                                                                  |
+| `POLLER_ENABLED`                    | No       | `true`                  | Set to `false` to disable the poller globally (relay override: `{RELAY}_POLLER_ENABLED`)                                                                                                                                                        |
+| `LISTENER_ENABLED`                  | No       | —                       | Set to `true` to enable real-time WS listeners globally; IBKR requires `ibkr_bridge`, Kraken does not                                                                                                                                           |
+| `LISTENER_DEBOUNCE_MS`              | No       | `0`                     | Milliseconds to buffer fills before flushing                                                                                                                                                                                                    |
+| `LISTENER_MAX_FILL_AGE_HOURS`       | No       | `24`                    | Listener drops (logs + alerts) fills executed longer ago than this instead of sending them — guards against WS replays. Relay override: `{RELAY}_LISTENER_MAX_FILL_AGE_HOURS`                                                                   |
+| `LISTENER_RETRY_DELAYS_S`           | No       | `60,300,900`            | Seconds before each listener retry of a send that failed with 5xx / timeout. A 4xx or exhausted retries drop the fills + alert. Relay override: `{RELAY}_LISTENER_RETRY_DELAYS_S`                                                               |
+| `DEDUP_RETENTION_DAYS`              | No       | `90`                    | Days processed-fill dedup rows are kept (pruned at startup). A fill replayed after its row is pruned looks new                                                                                                                                  |
+| `IBKR_LISTENER_EXEC_EVENTS_ENABLED` | No       | `false`                 | Enable `execDetailsEvent` webhooks (2x volume, lower latency)                                                                                                                                                                                   |
+| `DEBUG_WEBHOOK_PATH`                | No       | —                       | Route webhooks to debug inbox instead of `TARGET_WEBHOOK_URL` (see [Debug Webhook Inbox](#debug-webhook-inbox))                                                                                                                                 |
+| `MAX_DEBUG_WEBHOOK_PAYLOADS`        | No       | `100`                   | Max payloads stored in the debug inbox (hard max: 150, FIFO eviction)                                                                                                                                                                           |
+| `FAKE_FILL_RELAYS`                  | No       | —                       | Development only. Relays loaded without their broker adapter, fed by `make fake-fill` (see [Trying notifiers with fake fills](#trying-notifiers-with-fake-fills)). Requires `DEBUG_WEBHOOK_PATH`; a relay cannot also be in `RELAYS`            |
+| `DEBUG_LOG_LEVEL`                   | No       | `INFO`                  | Set to `DEBUG` to include full payload+headers in `docker logs debug`                                                                                                                                                                           |
+| `FX_RATES_ENABLED`                  | No       | `false`                 | Attach `fxRate`/`fxRateBase`/`fxRateSource` to each Trade (see [FX Rate Enrichment](#fx-rate-enrichment))                                                                                                                                       |
+| `FX_RATES_BASE_CURRENCY`            | No\*     | —                       | ISO-4217 base currency (required when `FX_RATES_ENABLED=true`)                                                                                                                                                                                  |
+| `FX_RATE_API_KEY`                   | No       | —                       | [exchangerate-api.com](https://www.exchangerate-api.com) key — enables historical rates                                                                                                                                                         |
+| `FX_CACHE_RETENTION_DAYS`           | No       | `730`                   | Days to retain cached historical rates in the meta DB                                                                                                                                                                                           |
+| `RESEND_API_KEY`                    | No\*     | —                       | Resend API key — enables [Operational Alerts](#operational-alerts) when set with `ALERT_REPORT_EMAIL_TO`                                                                                                                                        |
+| `ALERT_REPORT_EMAIL_TO`             | No\*     | —                       | Recipient email for operational alerts (required to enable alerts)                                                                                                                                                                              |
+| `ALERT_EMAIL_FROM`                  | No       | `onboarding@resend.dev` | Optional sender address (must be verified in Resend for production use)                                                                                                                                                                         |
+| `ALERT_COOLDOWN_MINUTES`            | No       | `60`                    | Suppress duplicate alerts with the same key within this window (also the reminder cadence of outage alerts)                                                                                                                                     |
+| `OUTAGE_ALERT_MINUTES`              | No       | `15`                    | Email when a poller or listener keeps failing this long (see [Outage alerts](#operational-alerts)). `0` disables. Relay override: `{RELAY}_OUTAGE_ALERT_MINUTES`                                                                                |
+| `WEB_CONSOLE_ENABLED`               | No       | `false`                 | Turn on the [Web Console](#web-console): notifiers are managed in a web UI at `/console/` and kept in the console db instead of env vars. Needs an [encryption key](#encryption-of-stored-secrets) (`make encryption-key`)                      |
+| `CONSOLE_USER`                      | No       | `admin`                 | Web console admin's user name. No `@`, no spaces; not case-sensitive                                                                                                                                                                            |
+| `CONSOLE_PASSWORD`                  | No\*     | —                       | Web console admin's password, 15 to 256 characters (required when `WEB_CONSOLE_ENABLED=true`). Only a hash of it is stored                                                                                                                      |
+| `CONSOLE_SESSION_HOURS`             | No       | `24`                    | Hours a web console login stays valid (1–720)                                                                                                                                                                                                   |
 | `CONSOLE_PUBLIC_URL`                | No\*     | —                       | The address the web console is opened at, such as `https://trade.example.com`: scheme and host, no path. Required when a [Google client](#google-accounts) is set, not read otherwise. `https` only (except for `localhost`), and a domain name |
-| `DELIVERY_RETRY_DELAYS_S`           | No       | `60,300,900,3600,21600` | Web console only. Seconds to wait before each retry of a delivery that reached some notifiers but not this one (see [Delivery records and retries](#delivery-records-and-retries)); up to 20 entries, `none` disables these retries |
-| `DELIVERY_RETENTION_DAYS`           | No       | `30`                    | Web console only. Days a delivery record is kept                                                                               |
+| `DELIVERY_RETRY_DELAYS_S`           | No       | `60,300,900,3600,21600` | Web console only. Seconds to wait before each retry of a delivery that reached some notifiers but not this one (see [Delivery records and retries](#delivery-records-and-retries)); up to 20 entries, `none` disables these retries             |
+| `DELIVERY_RETENTION_DAYS`           | No       | `30`                    | Web console only. Days a delivery record is kept                                                                                                                                                                                                |
 
 ### `.env.droplet` — CLI-only (never pushed to containers)
 
@@ -412,19 +412,19 @@ The only file the local stack reads (`make dev`, `make local-up`, `make sync ENV
 
 The template (`env_examples/env.local`) sets:
 
-| Variable              | Template value           | Why                                                                                              |
-| --------------------- | ------------------------ | ------------------------------------------------------------------------------------------------ |
-| `API_TOKEN`           | `local-api-token`        | Required. Token of the local `/relays/*` endpoints                                               |
-| `MD_API_TOKEN`        | `local-md-api-token`     | Required. Token of the local `/v1/market-data/*` endpoints                                       |
-| `SITE_DOMAIN`         | `unused`                 | Required by `docker-compose.yml`, not used locally                                               |
-| `WEB_CONSOLE_ENABLED` | `true`                   | Web console on locally. It starts with no notifier                                               |
-| `CONSOLE_PASSWORD`    | `local-console-password` | Local login password, for the user name `admin`. The local ports listen on `127.0.0.1` only, so it is not reachable from your network |
-| `CONSOLE_PUBLIC_URL`  | `http://localhost:5173`  | Where `make dev` serves the console. Google sends people back there                              |
-| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | not set | No Google sign-in locally. Set a client made for development to try it |
-| `RELAYS`              | empty                    | No relay is loaded: no broker account is polled, no listener connects. To connect one, name it and copy its variables from `.env.relays` |
-| `DEBUG_WEBHOOK_PATH`  | `local-dev`              | Routes every webhook to the local debug inbox, so a local run never sends to real targets          |
-| `FAKE_FILL_RELAYS`    | `ibkr`                   | Loads the relay without its broker adapter, so `make fake-fill` has a relay to send through |
-| `DELIVERY_RETRY_DELAYS_S` | `30,60,120,300`      | Short retry delays: the first retry within a minute, the last about 9 minutes after the failure  |
+| Variable                                               | Template value           | Why                                                                                                                                      |
+| ------------------------------------------------------ | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `API_TOKEN`                                            | `local-api-token`        | Required. Token of the local `/relays/*` endpoints                                                                                       |
+| `MD_API_TOKEN`                                         | `local-md-api-token`     | Required. Token of the local `/v1/market-data/*` endpoints                                                                               |
+| `SITE_DOMAIN`                                          | `unused`                 | Required by `docker-compose.yml`, not used locally                                                                                       |
+| `WEB_CONSOLE_ENABLED`                                  | `true`                   | Web console on locally. It starts with no notifier                                                                                       |
+| `CONSOLE_PASSWORD`                                     | `local-console-password` | Local login password, for the user name `admin`. The local ports listen on `127.0.0.1` only, so it is not reachable from your network    |
+| `CONSOLE_PUBLIC_URL`                                   | `http://localhost:5173`  | Where `make dev` serves the console. Google sends people back there                                                                      |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | not set                  | No Google sign-in locally. Set a client made for development to try it                                                                   |
+| `RELAYS`                                               | empty                    | No relay is loaded: no broker account is polled, no listener connects. To connect one, name it and copy its variables from `.env.relays` |
+| `DEBUG_WEBHOOK_PATH`                                   | `local-dev`              | Routes every webhook to the local debug inbox, so a local run never sends to real targets                                                |
+| `FAKE_FILL_RELAYS`                                     | `ibkr`                   | Loads the relay without its broker adapter, so `make fake-fill` has a relay to send through                                              |
+| `DELIVERY_RETRY_DELAYS_S`                              | `30,60,120,300`          | Short retry delays: the first retry within a minute, the last about 9 minutes after the failure                                          |
 
 Remove `FAKE_FILL_RELAYS` as well when you remove `DEBUG_WEBHOOK_PATH`, or when the relays you connect include the one it names: it needs the debug inbox, and a relay cannot be in both `RELAYS` and `FAKE_FILL_RELAYS`. Otherwise the `relays` container exits at startup.
 
@@ -432,35 +432,35 @@ The local stack keeps its data (console notifiers and sessions, dedup, watermark
 
 ### `.env.relays` — Relay-prefixed vars
 
-| Variable                       | Required | Description                                                                                                                                                                                                                                                                                          |
-| ------------------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `IBKR_FLEX_TOKEN`              | Yes      | Flex Web Service token (from Client Portal)                                                                                                                                                                                                                                                          |
-| `IBKR_FLEX_QUERY_ID`           | Yes      | Flex Query ID (Trade Confirmation or Activity)                                                                                                                                                                                                                                                       |
+| Variable                       | Required | Description                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------ | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `IBKR_FLEX_TOKEN`              | Yes      | Flex Web Service token (from Client Portal)                                                                                                                                                                                                                                                                                                                                                                        |
+| `IBKR_FLEX_QUERY_ID`           | Yes      | Flex Query ID (Trade Confirmation or Activity)                                                                                                                                                                                                                                                                                                                                                                     |
 | `IBKR_ACCOUNT_TIMEZONE`        | Yes\*    | IANA timezone of IBKR Flex timestamps, which carry none. **Required when Flex polling is configured** (boot fails otherwise); IBKR does not document the zone — on the one account verified (US-listed instruments) it was US Eastern, `America/New_York`. See [Verifying `IBKR_ACCOUNT_TIMEZONE`](#verifying-ibkr_account_timezone). Bridge (listener) times carry their own UTC offset. Invalid value fails boot |
-| `IBKR_FLEX_QUERY_ID_2`         | No       | Second account query ID (enables second poller within same relay)                                                                                                                                                                                                                                    |
-| `IBKR_FLEX_TOKEN_2`            | No       | Second account token (defaults to primary if omitted)                                                                                                                                                                                                                                                |
-| `IBKR_FLEX_LOOKBACK_DAYS`      | No       | Override saved query Period with "last N calendar days" via the `p` URL param (1-365). **Do not set** when using a Trade Confirmation query with a "Today" period — it overrides that period to a historical window, causing intraday fills to be missed. Only applicable for Activity Flex queries. |
-| `IBKR_NOTIFIERS`               | No       | Override `NOTIFIERS` for IBKR relay only                                                                                                                                                                                                                                                             |
-| `IBKR_TARGET_WEBHOOK_URL`      | No       | Override `TARGET_WEBHOOK_URL` for IBKR relay only                                                                                                                                                                                                                                                    |
-| `IBKR_WEBHOOK_SECRET`          | No       | Override `WEBHOOK_SECRET` for IBKR relay only                                                                                                                                                                                                                                                        |
-| `IBKR_POLL_INTERVAL`           | No       | Override `POLL_INTERVAL` for IBKR relay only. **Minimum recommended: 420 (7 min) — see rate-limit note in `POLL_INTERVAL`**                                                                                                                                                                          |
-| `IBKR_POLLER_ENABLED`          | No       | Override `POLLER_ENABLED` for IBKR relay only                                                                                                                                                                                                                                                        |
-| `IBKR_BRIDGE_HEALTH_URL`       | No       | ibkr_bridge health endpoint the listener probes every minute (see [IBKR real-time listener](#ibkr-real-time-listener)). Default: `/health` on the `IBKR_BRIDGE_WS_URL` host — set `https://trade.example.com/ibkr/health` when the bridge is reached through Caddy                                   |
-| **Kraken**                     |          |                                                                                                                                                                                                                                                                                                      |
-| `KRAKEN_API_KEY`               | Yes\*    | Kraken API key (required when `kraken` is in `RELAYS`)                                                                                                                                                                                                                                               |
-| `KRAKEN_API_SECRET`            | Yes\*    | Kraken API secret, base64-encoded (required with API key)                                                                                                                                                                                                                                            |
-| `KRAKEN_LISTENER_ENABLED`      | No       | Enable WS v2 real-time listener (default: `false`)                                                                                                                                                                                                                                                   |
-| `KRAKEN_LISTENER_DEBOUNCE_MS`  | No       | Buffer fills N ms before dispatching webhook (default: `0`)                                                                                                                                                                                                                                          |
-| `KRAKEN_LOOKBACK_DAYS`         | No       | How far back each REST poll looks for trades, in days (default: `30`, min: `1`)                                                                                                                                                                                                                      |
-| `KRAKEN_POLL_INTERVAL`         | No       | Override `POLL_INTERVAL` for Kraken relay only                                                                                                                                                                                                                                                       |
-| `KRAKEN_POLLER_ENABLED`        | No       | Override `POLLER_ENABLED` for Kraken relay only                                                                                                                                                                                                                                                      |
-| `KRAKEN_NOTIFIERS`             | No       | Override `NOTIFIERS` for Kraken relay only                                                                                                                                                                                                                                                           |
-| `KRAKEN_TARGET_WEBHOOK_URL`    | No       | Override `TARGET_WEBHOOK_URL` for Kraken relay only                                                                                                                                                                                                                                                  |
-| `KRAKEN_WEBHOOK_SECRET`        | No       | Override `WEBHOOK_SECRET` for Kraken relay only                                                                                                                                                                                                                                                      |
-| `KRAKEN_NOTIFY_RETRIES`        | No       | Override `NOTIFY_RETRIES` for Kraken relay only                                                                                                                                                                                                                                                      |
-| `KRAKEN_NOTIFY_RETRY_DELAY_MS` | No       | Override `NOTIFY_RETRY_DELAY_MS` for Kraken relay only                                                                                                                                                                                                                                               |
-| `GOOGLE_OAUTH_CLIENT_ID`       | No       | Web console only. Id of the OAuth client people connect their [Google account](#google-accounts) with. Set it with the secret, or neither: with only one the relay does not start. Needs `CONSOLE_PUBLIC_URL`. It also starts the `user_code_sandbox` container |
-| `GOOGLE_OAUTH_CLIENT_SECRET`   | No       | Secret of the same client |
+| `IBKR_FLEX_QUERY_ID_2`         | No       | Second account query ID (enables second poller within same relay)                                                                                                                                                                                                                                                                                                                                                  |
+| `IBKR_FLEX_TOKEN_2`            | No       | Second account token (defaults to primary if omitted)                                                                                                                                                                                                                                                                                                                                                              |
+| `IBKR_FLEX_LOOKBACK_DAYS`      | No       | Override saved query Period with "last N calendar days" via the `p` URL param (1-365). **Do not set** when using a Trade Confirmation query with a "Today" period — it overrides that period to a historical window, causing intraday fills to be missed. Only applicable for Activity Flex queries.                                                                                                               |
+| `IBKR_NOTIFIERS`               | No       | Override `NOTIFIERS` for IBKR relay only                                                                                                                                                                                                                                                                                                                                                                           |
+| `IBKR_TARGET_WEBHOOK_URL`      | No       | Override `TARGET_WEBHOOK_URL` for IBKR relay only                                                                                                                                                                                                                                                                                                                                                                  |
+| `IBKR_WEBHOOK_SECRET`          | No       | Override `WEBHOOK_SECRET` for IBKR relay only                                                                                                                                                                                                                                                                                                                                                                      |
+| `IBKR_POLL_INTERVAL`           | No       | Override `POLL_INTERVAL` for IBKR relay only. **Minimum recommended: 420 (7 min) — see rate-limit note in `POLL_INTERVAL`**                                                                                                                                                                                                                                                                                        |
+| `IBKR_POLLER_ENABLED`          | No       | Override `POLLER_ENABLED` for IBKR relay only                                                                                                                                                                                                                                                                                                                                                                      |
+| `IBKR_BRIDGE_HEALTH_URL`       | No       | ibkr_bridge health endpoint the listener probes every minute (see [IBKR real-time listener](#ibkr-real-time-listener)). Default: `/health` on the `IBKR_BRIDGE_WS_URL` host — set `https://trade.example.com/ibkr/health` when the bridge is reached through Caddy                                                                                                                                                 |
+| **Kraken**                     |          |                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| `KRAKEN_API_KEY`               | Yes\*    | Kraken API key (required when `kraken` is in `RELAYS`)                                                                                                                                                                                                                                                                                                                                                             |
+| `KRAKEN_API_SECRET`            | Yes\*    | Kraken API secret, base64-encoded (required with API key)                                                                                                                                                                                                                                                                                                                                                          |
+| `KRAKEN_LISTENER_ENABLED`      | No       | Enable WS v2 real-time listener (default: `false`)                                                                                                                                                                                                                                                                                                                                                                 |
+| `KRAKEN_LISTENER_DEBOUNCE_MS`  | No       | Buffer fills N ms before dispatching webhook (default: `0`)                                                                                                                                                                                                                                                                                                                                                        |
+| `KRAKEN_LOOKBACK_DAYS`         | No       | How far back each REST poll looks for trades, in days (default: `30`, min: `1`)                                                                                                                                                                                                                                                                                                                                    |
+| `KRAKEN_POLL_INTERVAL`         | No       | Override `POLL_INTERVAL` for Kraken relay only                                                                                                                                                                                                                                                                                                                                                                     |
+| `KRAKEN_POLLER_ENABLED`        | No       | Override `POLLER_ENABLED` for Kraken relay only                                                                                                                                                                                                                                                                                                                                                                    |
+| `KRAKEN_NOTIFIERS`             | No       | Override `NOTIFIERS` for Kraken relay only                                                                                                                                                                                                                                                                                                                                                                         |
+| `KRAKEN_TARGET_WEBHOOK_URL`    | No       | Override `TARGET_WEBHOOK_URL` for Kraken relay only                                                                                                                                                                                                                                                                                                                                                                |
+| `KRAKEN_WEBHOOK_SECRET`        | No       | Override `WEBHOOK_SECRET` for Kraken relay only                                                                                                                                                                                                                                                                                                                                                                    |
+| `KRAKEN_NOTIFY_RETRIES`        | No       | Override `NOTIFY_RETRIES` for Kraken relay only                                                                                                                                                                                                                                                                                                                                                                    |
+| `KRAKEN_NOTIFY_RETRY_DELAY_MS` | No       | Override `NOTIFY_RETRY_DELAY_MS` for Kraken relay only                                                                                                                                                                                                                                                                                                                                                             |
+| `GOOGLE_OAUTH_CLIENT_ID`       | No       | Web console only. Id of the OAuth client people connect their [Google account](#google-accounts) with. Set it with the secret, or neither: with only one the relay does not start. Needs `CONSOLE_PUBLIC_URL`. It also starts the `user_code_sandbox` container                                                                                                                                                    |
+| `GOOGLE_OAUTH_CLIENT_SECRET`   | No       | Secret of the same client                                                                                                                                                                                                                                                                                                                                                                                          |
 
 Adding a new relay's vars requires no compose changes — just add prefixed vars to `.env.relays`.
 
@@ -547,14 +547,14 @@ The `errors` array contains warnings about parse problems — it is empty when e
 
 ### Sign convention
 
-RelayPort **deliberately departs** from the FIX/exchange norm of "unsigned magnitude + separate side flag". `volume` and `cost` are *signed deltas*, so a consumer can fold a stream of trades into a position with a plain `SUM` — no `CASE WHEN side = 'sell'` anywhere.
+RelayPort **deliberately departs** from the FIX/exchange norm of "unsigned magnitude + separate side flag". `volume` and `cost` are _signed deltas_, so a consumer can fold a stream of trades into a position with a plain `SUM` — no `CASE WHEN side = 'sell'` anywhere.
 
-| Field    | Meaning                     | Buy        | Sell       |
-| -------- | --------------------------- | ---------- | ---------- |
-| `volume` | Position delta (units)      | positive   | negative   |
-| `cost`   | Cash delta (currency)       | negative   | positive   |
-| `fee`    | Amount paid (always a debit)| positive   | positive   |
-| `price`  | Unit price (never signed)   | positive   | positive   |
+| Field    | Meaning                      | Buy      | Sell     |
+| -------- | ---------------------------- | -------- | -------- |
+| `volume` | Position delta (units)       | positive | negative |
+| `cost`   | Cash delta (currency)        | negative | positive |
+| `fee`    | Amount paid (always a debit) | positive | positive |
+| `price`  | Unit price (never signed)    | positive | positive |
 
 `volume` and `cost` always carry **opposite** signs: buying adds units and spends cash; selling removes units and receives cash.
 
@@ -571,9 +571,9 @@ SELECT SUM(cost) - SUM(fee) AS net_cash FROM trades;
 **Two caveats.**
 
 1. **`SUM(volume)` is net units transacted through RelayPort, not a custody-accurate holding.** Stock splits, transfers in/out, and option assignment or exercise all move a real position without ever producing a fill. Don't reconcile a broker statement against it.
-2. **Never sum across asset classes.** An option's `volume` is denominated in *contracts*, and one contract covers `multiplier` (typically 100) shares. Group by `symbol` — OCC tickers keep option series distinct from their underlying.
+2. **Never sum across asset classes.** An option's `volume` is denominated in _contracts_, and one contract covers `multiplier` (typically 100) shares. Group by `symbol` — OCC tickers keep option series distinct from their underlying.
 
-Normalization happens once, at the model boundary in [`services/shared/models.py`](services/shared/models.py), never in the individual adapters. Brokers disagree wildly — IBKR Flex signs `quantity` the same way RelayPort does but reports `cost` as an inverted *cost-basis* delta, while the IBKR bridge, Kraken REST, and Kraken WS all send unsigned magnitudes — and enforcing centrally means a new adapter cannot introduce yet another convention.
+Normalization happens once, at the model boundary in [`services/shared/models.py`](services/shared/models.py), never in the individual adapters. Brokers disagree wildly — IBKR Flex signs `quantity` the same way RelayPort does but reports `cost` as an inverted _cost-basis_ delta, while the IBKR bridge, Kraken REST, and Kraken WS all send unsigned magnitudes — and enforcing centrally means a new adapter cannot introduce yet another convention.
 
 ### Option contracts
 
@@ -670,12 +670,20 @@ function verifySignature(
   if (!header?.startsWith("sha256=")) return false;
   const expected = createHmac("sha256", secret).update(rawBody).digest();
   const received = Buffer.from(header.slice("sha256=".length), "hex");
-  return received.length === expected.length && timingSafeEqual(received, expected);
+  return (
+    received.length === expected.length && timingSafeEqual(received, expected)
+  );
 }
 
 // Express: keep the body raw until after verification
 app.post("/webhook", express.raw({ type: "application/json" }), (req, res) => {
-  if (!verifySignature(req.body, req.header("X-Signature-256"), process.env.WEBHOOK_SECRET!)) {
+  if (
+    !verifySignature(
+      req.body,
+      req.header("X-Signature-256"),
+      process.env.WEBHOOK_SECRET!,
+    )
+  ) {
     return res.status(401).json({ error: "invalid signature" });
   }
   const payload = JSON.parse(req.body.toString("utf8"));
@@ -715,14 +723,14 @@ export default defineComponent({
 });
 ```
 
-**When to mark the delivery as seen.** The step above records the delivery ID *before* the processing steps run. Whether that ordering is correct depends on the trigger's **HTTP Response** setting:
+**When to mark the delivery as seen.** The step above records the delivery ID _before_ the processing steps run. Whether that ordering is correct depends on the trigger's **HTTP Response** setting:
 
 - **"Return HTTP 200 OK immediately" (Pipedream's default)** — the relay is acked before any step runs, so it never retries a mid-workflow crash. Marking early costs nothing (there is no retry to lose), but a crashed run loses the trade with no recovery path.
 - **"Return a custom response from your workflow"** (`$.respond()` / trailing HTTP-response step) — a mid-workflow crash sends no response, so the relay counts the delivery as failed and re-sends it: that retry is your safety net. Keep the `db.has` check at the top, but move the `db.set` to the **end** of the workflow, after processing succeeds. If you mark early, the re-send of a crashed run is dropped as a "duplicate" and the trade is lost — the consumer-side twin of the relay's own mark-after-notify rule: record "done" only after the work is done. (The final step rebuilds the key from `steps.trigger.event.headers["x-delivery-id"]` — trigger data is visible from every step — or reads it from the dedup step's `$return_value`; attach the same Data Store prop to that step.)
 
 #### A known gap you can safely ignore
 
-`deliveryId` is derived from the broker's execution identifiers, and some brokers report **different identifiers on their real-time (WS) and polling (REST) paths** for the same order. On such brokers, a failure-path re-send — a delivery that reached you but looked failed to the relay, later re-sent by the poller — can carry a *different* `deliveryId`, which step 2 won't catch.
+`deliveryId` is derived from the broker's execution identifiers, and some brokers report **different identifiers on their real-time (WS) and polling (REST) paths** for the same order. On such brokers, a failure-path re-send — a delivery that reached you but looked failed to the relay, later re-sent by the poller — can carry a _different_ `deliveryId`, which step 2 won't catch.
 
 The relay already suppresses this server-side (execution-id dedup, dedup aliases for identifiers that differ only in form across paths — e.g. IBKR combo-leg execIds — order-level dedup, and in-flight deferral), so it can only slip through on a narrow failure path. Closing it consumer-side is broker-dependent: deduplicating on `data[].orderId` within a window of roughly twice the poll interval works for Kraken, but **not for IBKR** — its real-time and polling paths report unrelated order identifiers (and combo legs differ per leg), so there is no field to match on. It is also easy to get wrong: a too-eager `orderId` check silently drops legitimate later fills for the same order, which is worse than the duplicate it prevents. For most consumers, the right call is to accept the rare duplicate.
 
@@ -818,14 +826,14 @@ A fake fill becomes the [latest trade](#latest-trades-and-the-preview-of-sandbox
 
 To see how the [delivery records and retries](#delivery-records-and-retries) behave, start `make dev`, open the console and add notifiers pointing anywhere (every webhook goes to the debug inbox):
 
-| You do                                                                                         | You should see in "Last delivery"                                            |
-| ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Two notifiers, the second with the header `X-Debug-Respond-Status` = `503`; `make fake-fill`   | First: Healthy, one payload in the inbox. Second: Retrying                   |
-| Remove the header from the second notifier within about 9 minutes                              | Its next retry delivers: Healthy, a second payload in the inbox              |
-| Leave the header until the retries run out                                                     | Failing, "1 lost delivery in the last 24 h". Final: it is not sent again     |
-| Set the header value to `400`, then `make fake-fill`                                           | Failing at once, with no retry                                               |
-| Pause a notifier, then `make fake-fill`                                                        | Paused; nothing is sent to it, then or later                                 |
-| One enabled notifier only, with the `503` header; `make fake-fill`                             | Failing; the command reports the fill as not marked                          |
+| You do                                                                                       | You should see in "Last delivery"                                        |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| Two notifiers, the second with the header `X-Debug-Respond-Status` = `503`; `make fake-fill` | First: Healthy, one payload in the inbox. Second: Retrying               |
+| Remove the header from the second notifier within about 9 minutes                            | Its next retry delivers: Healthy, a second payload in the inbox          |
+| Leave the header until the retries run out                                                   | Failing, "1 lost delivery in the last 24 h". Final: it is not sent again |
+| Set the header value to `400`, then `make fake-fill`                                         | Failing at once, with no retry                                           |
+| Pause a notifier, then `make fake-fill`                                                      | Paused; nothing is sent to it, then or later                             |
+| One enabled notifier only, with the `503` header; `make fake-fill`                           | Failing; the command reports the fill as not marked                      |
 
 The same route over HTTP: `POST /relays/{relay}/fake-fill` with `Authorization: Bearer <API_TOKEN>` and a JSON body `{"side": "buy"|"sell", "symbol": "...", "volume": 1, "price": 100, "execId": "...", "orderId": "..."}` (only `side` is required).
 
@@ -908,7 +916,7 @@ The console db is a SQLite file (`console.sqlite`) on the `relay-config` Docker 
 
 Every notifier, every connected Google account and every delivery record belongs to a user. The admin is the only user today and owns all of them.
 
-**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again) and the connected Google accounts; the retries that were waiting are then not sent, and the console no longer shows the earlier delivery records. Deleting the deliveries db loses the delivery records and the retries that were waiting, and turns the latest trade of every relay back on.
+**Upgrading.** The console db and the deliveries db carry a schema version. The relay refuses to start on a file of another version, older or newer, and does not convert it. After an upgrade that changes the schema, delete the file the message names: the next start creates a new one. Deleting the console db loses the notifiers set up in the console (those defined in env are imported again) and the connected Google accounts; the retries that were waiting are then not sent, and the console no longer shows the earlier delivery records. Deleting the deliveries db loses the delivery records, the retries that were waiting and the trades that were waiting in the [trade queue](#the-trade-queue), and turns the latest trade of every relay back on.
 
 ### Using it
 
@@ -996,14 +1004,15 @@ A local or E2E stack keeps its databases when you delete its key file, and then 
 
 ### Delivery records and retries
 
-With the console enabled, the relay writes one record per payload, relay and notifier to a deliveries db (`deliveries.sqlite`, next to the console db on the `relay-config` volume). A record is in one of four states:
+With the console enabled, the relay writes one record per payload, relay and notifier to a deliveries db (`deliveries.sqlite`, next to the console db on the `relay-config` volume). A record is in one of five states:
 
-| State       | Meaning                                                                                                   |
-| ----------- | --------------------------------------------------------------------------------------------------------- |
-| `delivered` | The notifier accepted the payload                                                                         |
-| `retrying`  | It failed while another notifier succeeded; the relay sends it again on the schedule below                |
-| `failed`    | It failed and no retry is queued (see below)                                                                   |
-| `skipped`   | The notifier was paused, so nothing was sent                                                              |
+| State       | Meaning                                                                                    |
+| ----------- | ------------------------------------------------------------------------------------------ |
+| `delivered` | The notifier accepted the payload                                                          |
+| `retrying`  | It failed while another notifier succeeded; the relay sends it again on the schedule below |
+| `waiting`   | Its trades are in the [trade queue](#the-trade-queue), which writes them in parts          |
+| `failed`    | It failed and no retry is queued (see below)                                               |
+| `skipped`   | The notifier was paused, so nothing was sent                                               |
 
 What this changes, and what it does not:
 
@@ -1020,6 +1029,27 @@ What this changes, and what it does not:
 - `poll --replay`, test deliveries and the listener's preliminary (no-commission) sends are not recorded.
 
 If the deliveries db itself cannot be written, deliveries still go out. The one exception: when a notifier fails while another succeeds and the retry cannot be stored, the fills are left unmarked and the relay re-sends them, so the notifier that succeeded can receive the payload twice.
+
+### The trade queue
+
+> **No notifier uses it yet.** It is built for the Google Sheet notifier ([plan](docs/console-plan.md)), which comes next. Webhooks do not use it and behave exactly as before.
+
+A webhook receives a payload while the relay polls or listens. A destination that is slow, or that adds a row each time it is sent a trade, cannot be handled that way: a write that takes a minute would hold up the relay, and a write that is repeated adds the row twice. For such a notifier the relay stores the trades first and writes them afterwards.
+
+- **Storing counts as delivering.** Once the trades are committed to the deliveries db, encrypted, the fills are marked processed, also when that notifier is the only one. If they cannot be committed, nothing is marked, the relay sends the fills again and the host gets an alert email.
+- **A worker writes them**, in parts of at most 25 trades, one part at a time per user. Users take turns, so one user's backlog, slow code or slow destination does not hold up another's trades by more than one part.
+- **A trade is deleted as soon as it is written.**
+- **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once. When the time is up the trade is deleted and recorded as not delivered.
+- **A paused notifier keeps the trades that already wait** until their time is up, and writes them if it is turned on again. Trades that arrive while it is paused are skipped. Deleting a notifier deletes its waiting trades.
+- **With 0 days nothing is stored.** The trades are sent once, directly, within 15 seconds. If that fails and another notifier received them, this one never gets them; if it is the only notifier, the relay sends the fills again as it does for a webhook.
+- **At most 5,000 trades and 64 MB wait per user.** A payload is accepted whole while the user is below both; above, new trades are handled as with 0 days. The user gets an email from 4,000.
+- **A trade is stored once per notifier**, also when the relay sends it again with other fills after a crash. One case remains: an order that gained a fill between the commit and a crash is written as two rows, one for the first fills and one for all of them.
+- **A write that got no answer may have arrived.** It is sent again, and after three in a row that part is given up and recorded as not delivered, because each could have written it. A relay that is killed between a write and the record of it sends that part again at its next start, for the same reason.
+- **On a stop, the relay lets the writes that are going on finish**, for up to 8 seconds, and begins no new one. This applies with the console enabled; without it the relay stops as before.
+
+**Emails.** The owner of a notifier is told when it fails for the first time, when trades were not delivered (one email per notifier and day, covering everything since the previous one) and when 4,000 trades wait. Until users have an email address of their own, these go to `ALERT_REPORT_EMAIL_TO` when the owner is the admin, and are only logged otherwise. The host is told when the queue cannot be written, when writes fail for a reason of the deployment (such as a user code sandbox that does not answer), and when a trade that is due has waited 15 minutes for its turn. No email holds a trade, the user's code or the text of an error.
+
+**Numbers.** For each run of a user's code for a delivery, the relay records the number of trades, the size, the time it waited and ran, and how it ended, for 30 days. They are in the deliveries db (`user_code_runs`) and not shown in the console yet.
 
 ### Latest trades and the preview of sandbox code
 
@@ -1099,33 +1129,33 @@ What to know:
 
 The UI is a client of this API; you can call it directly. All routes are under `/console/api`. Errors are `{"error": "..."}`; validation errors add `"fields": {"settings.url": "..."}` keyed by field path.
 
-| Method   | Path                    | Purpose                                                                 |
-| -------- | ----------------------- | ----------------------------------------------------------------------- |
-| `POST`   | `/session`              | Log in (`{"signInName": "admin", "password": "..."}`)                   |
-| `GET`    | `/session`              | Current session and its expiry                                          |
-| `DELETE` | `/session`              | Log out                                                                 |
-| `GET`    | `/notifiers`            | List notifiers, with each one's delivery summary (`deliverySummaries`)  |
-| `POST`   | `/notifiers`            | Create a notifier                                                       |
-| `GET`    | `/notifiers/{id}`       | Read one notifier                                                       |
-| `PATCH`  | `/notifiers/{id}`       | Update a notifier (`type` is required, other omitted fields are kept)   |
-| `DELETE` | `/notifiers/{id}`       | Delete a notifier                                                       |
-| `POST`   | `/notifiers/test`       | Test delivery with the submitted, unsaved values                        |
-| `POST`   | `/notifiers/{id}/test`  | Test delivery with the saved values; an optional body is applied as a patch for the test only |
-| `GET`    | `/relays`               | Relays this instance runs, each with its `id`, `broker` and `name`      |
-| `PATCH`  | `/relays/{id}`          | Keep the relay's latest trades or not (`{"keepsLatestTrade": false}`); `false` deletes them |
-| `GET`    | `/sandbox-code/preview-trades` | The latest trades of your relays, whether each relay keeps them, and the invented trades |
-| `POST`   | `/sandbox-code/preview` | Run unsaved code on them (`{"sandboxCode": "...", "relays": null}`)     |
-| `POST`   | `/google/sign-in`       | Start a Google sign-in: returns the `address` to open and its `expiresAt` |
-| `POST`   | `/google/sign-in/complete` | Finish it with the `state`, `code` and `fileId` Google returned      |
-| `GET`    | `/google/connections`   | The Google accounts you connected                                       |
-| `DELETE` | `/google/connections/{id}` | Disconnect one                                                       |
-| `POST`   | `/google/connections/{id}/sheets/get-tabs` | Check a Google Sheet (`{"fileId": "..."}`) and list its tabs |
+| Method   | Path                                       | Purpose                                                                                       |
+| -------- | ------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `POST`   | `/session`                                 | Log in (`{"signInName": "admin", "password": "..."}`)                                         |
+| `GET`    | `/session`                                 | Current session and its expiry                                                                |
+| `DELETE` | `/session`                                 | Log out                                                                                       |
+| `GET`    | `/notifiers`                               | List notifiers, with each one's delivery summary (`deliverySummaries`)                        |
+| `POST`   | `/notifiers`                               | Create a notifier                                                                             |
+| `GET`    | `/notifiers/{id}`                          | Read one notifier                                                                             |
+| `PATCH`  | `/notifiers/{id}`                          | Update a notifier (`type` is required, other omitted fields are kept)                         |
+| `DELETE` | `/notifiers/{id}`                          | Delete a notifier                                                                             |
+| `POST`   | `/notifiers/test`                          | Test delivery with the submitted, unsaved values                                              |
+| `POST`   | `/notifiers/{id}/test`                     | Test delivery with the saved values; an optional body is applied as a patch for the test only |
+| `GET`    | `/relays`                                  | Relays this instance runs, each with its `id`, `broker` and `name`                            |
+| `PATCH`  | `/relays/{id}`                             | Keep the relay's latest trades or not (`{"keepsLatestTrade": false}`); `false` deletes them   |
+| `GET`    | `/sandbox-code/preview-trades`             | The latest trades of your relays, whether each relay keeps them, and the invented trades      |
+| `POST`   | `/sandbox-code/preview`                    | Run unsaved code on them (`{"sandboxCode": "...", "relays": null}`)                           |
+| `POST`   | `/google/sign-in`                          | Start a Google sign-in: returns the `address` to open and its `expiresAt`                     |
+| `POST`   | `/google/sign-in/complete`                 | Finish it with the `state`, `code` and `fileId` Google returned                               |
+| `GET`    | `/google/connections`                      | The Google accounts you connected                                                             |
+| `DELETE` | `/google/connections/{id}`                 | Disconnect one                                                                                |
+| `POST`   | `/google/connections/{id}/sheets/get-tabs` | Check a Google Sheet (`{"fileId": "..."}`) and list its tabs                                  |
 
 **A patch names the notifier's type.** The body of `PATCH /notifiers/{id}`, and the optional body of `POST /notifiers/{id}/test`, must hold `"type": "webhook"`: it says which fields the patch can have. It must be the stored type, which cannot change; a missing or different one is a `400` with a `type` field error.
 
 **Secrets are write-only.** Responses never contain a secret — only `{"isSet": true, "hint": "ab12"}` (the last four characters, and only for secrets of 16+ characters). On `PATCH`, an omitted secret is kept, a string replaces it, and an explicit `null` clears it (the signing secret is required and cannot be cleared).
 
-**`deliverySummaries`** maps a notifier id to `{"lastState": "delivered"|"retrying"|"failed"|null, "lastAt": "<ISO-8601 UTC>"|null, "retryingCount": 0, "notDeliveredLast24hCount": 0}`. `notDeliveredLast24hCount` counts the deliveries the relay gave up on (the trades are marked processed and the notifier never accepted them); a failure the relay is still going to send again is not counted. A notifier with no recorded delivery has no entry. The whole field is `null` when the deliveries db could not be read.
+**`deliverySummaries`** maps a notifier id to `{"lastState": "delivered"|"retrying"|"failed"|null, "lastAt": "<ISO-8601 UTC>"|null, "retryingCount": 0, "notDeliveredLast24hCount": 0}`. `notDeliveredLast24hCount` counts the deliveries the relay gave up on (the trades are marked processed and the notifier never accepted them); a failure the relay is still going to send again is not counted. A notifier with no recorded delivery has no entry. A delivery that waits in the [trade queue](#the-trade-queue) counts in `retryingCount`, and as `retrying`, once an attempt to write it has failed; before that it is not counted. The whole field is `null` when the deliveries db could not be read.
 
 **A Google sign-in** starts with `{"purpose": "choose_spreadsheet"}`, optionally with the `connectionId` of the account to propose first, or with `{"purpose": "reconnect", "connectionId": "..."}`. Reconnecting takes no file. An answer about Google is never cached, and never holds a token.
 
@@ -1182,14 +1212,15 @@ Ctrl-C stops all three; the stack is left running only if it was already up befo
 
 To run the UI alone against another backend, use `make console-dev API=<backend URL>` — for example the E2E stack: `make e2e-up`, then `make console-dev API=http://localhost:15011` (password `test-console-password`). Without `API` it targets the local stack on `http://localhost:15001`.
 
-| Command                  | What it does                                                    |
-| ------------------------ | --------------------------------------------------------------- |
-| `make dev`               | Local stack + backend restart on change + UI with hot reload     |
-| `make console-dev`       | Dev server with hot reload (`API=<backend URL>`)                 |
-| `make console-test`      | Unit tests (Vitest) — also run by `make test`                    |
-| `make console-typecheck` | `tsc` — also run by `make typecheck`                             |
-| `make console-lint`      | Prettier (rewrites files), then ESLint — also run by `make lint` |
-| `make console-build`     | Build the bundle into `services/console_ui/dist/`                   |
+| Command                  | What it does                                                                                             |
+| ------------------------ | -------------------------------------------------------------------------------------------------------- |
+| `make dev`               | Local stack + backend restart on change + UI with hot reload                                             |
+| `make console-dev`       | Dev server with hot reload (`API=<backend URL>`)                                                         |
+| `make console-test`      | Unit tests (Vitest) — also run by `make test`                                                            |
+| `make console-typecheck` | `tsc` — also run by `make typecheck`                                                                     |
+| `make console-lint`      | Prettier (rewrites files), then ESLint — also run by `make lint`                                         |
+| `make markdown-format`   | Prettier on every Markdown file outside the two Node projects (rewrites files) — also run by `make lint` |
+| `make console-build`     | Build the bundle into `services/console_ui/dist/`                                                        |
 
 The API types the UI uses are generated from the backend's Pydantic models (`make types`), so a contract change that the UI does not follow fails `make typecheck`.
 
@@ -1231,9 +1262,9 @@ The offset tells you how far off the setting is: `-4.00 h` with `UTC` configured
 
 1. Pick one recent execution and note its exact time in TWS or Client Portal (shown in the zone your TWS/Client Portal is set to — convert it to UTC).
 2. Run `make ibkr-flex-dump F=/tmp/flex.xml` and find the same execution's `dateTime` (e.g. `20261013;100838`). Delete the file afterwards — it contains account data.
-3. The difference is your Flex zone's UTC offset on that date. Pick the IANA zone with that offset *and* its daylight-saving rule (e.g. UTC−4 in summer and UTC−5 in winter is `America/New_York`); checking one execution from each season confirms the rule.
+3. The difference is your Flex zone's UTC offset on that date. Pick the IANA zone with that offset _and_ its daylight-saving rule (e.g. UTC−4 in summer and UTC−5 in winter is `America/New_York`); checking one execution from each season confirms the rule.
 
-> **Errors that need action.** Flex errors no retry can fix send an immediate "needs action" [outage alert](#operational-alerts) and pause the poller for 2 hours between attempts: `1010` legacy query, `1011` inactive service account, `1012` token expired, `1013` IP restriction, `1014` invalid query, `1015` invalid token, `1016` invalid account, and `1025` *Too many failed attempts*. The last is undocumented by IBKR: in production it appeared after ~10 consecutive failures and lasted ~2 hours, and the first failure after it lapsed re-armed it — so an expired token re-locks the query every 2 hours until replaced. If a new token still returns `1025`, the lock armed by the old token has not lapsed yet; wait it out before concluding the new token is bad. Flex tokens expire — renew yours before its expiry date.
+> **Errors that need action.** Flex errors no retry can fix send an immediate "needs action" [outage alert](#operational-alerts) and pause the poller for 2 hours between attempts: `1010` legacy query, `1011` inactive service account, `1012` token expired, `1013` IP restriction, `1014` invalid query, `1015` invalid token, `1016` invalid account, and `1025` _Too many failed attempts_. The last is undocumented by IBKR: in production it appeared after ~10 consecutive failures and lasted ~2 hours, and the first failure after it lapsed re-armed it — so an expired token re-locks the query every 2 hours until replaced. If a new token still returns `1025`, the lock armed by the old token has not lapsed yet; wait it out before concluding the new token is bad. Flex tokens expire — renew yours before its expiry date.
 
 > **Why Activity instead of Trade Confirmation?** Trade Confirmation queries are locked to "Today" only. Activity queries support a configurable lookback period, so if the droplet is offline for a few days the first poll after restart will catch all missed fills. The SQLite dedup prevents double-sending.
 
@@ -1306,7 +1337,7 @@ To add Kraken as a relay:
 
 The Kraken poller calls the `TradesHistory` REST endpoint at the configured interval (default: 600s). Override with `KRAKEN_POLL_INTERVAL` in `.env.relays`.
 
-> **Errors that need action.** Kraken errors no retry can fix send an immediate "needs action" [outage alert](#operational-alerts) and pause the poller for 2 hours between attempts: `EAPI:Invalid key`, `EAPI:Invalid signature`, `EGeneral:Permission denied` (the key lacks *Query Closed Orders & Trades* / *Query Funds*), `EAccount:Invalid permissions`, `EAuth:Account temporary disabled`, `EAuth:Account unconfirmed`, `EGeneral:Temporary lockout` (repeated invalid-key requests), and `EGeneral:Invalid arguments` / `ETrade:Invalid request` (a malformed request — please report it). Maintenance (`EService:*`), internal errors, rate limits and `EAPI:Invalid nonce` are treated as transient and alert after `OUTAGE_ALERT_MINUTES`. The listener stops on the credential errors in that list instead of reconnecting.
+> **Errors that need action.** Kraken errors no retry can fix send an immediate "needs action" [outage alert](#operational-alerts) and pause the poller for 2 hours between attempts: `EAPI:Invalid key`, `EAPI:Invalid signature`, `EGeneral:Permission denied` (the key lacks _Query Closed Orders & Trades_ / _Query Funds_), `EAccount:Invalid permissions`, `EAuth:Account temporary disabled`, `EAuth:Account unconfirmed`, `EGeneral:Temporary lockout` (repeated invalid-key requests), and `EGeneral:Invalid arguments` / `ETrade:Invalid request` (a malformed request — please report it). Maintenance (`EService:*`), internal errors, rate limits and `EAPI:Invalid nonce` are treated as transient and alert after `OUTAGE_ALERT_MINUTES`. The listener stops on the credential errors in that list instead of reconnecting.
 
 ### Kraken real-time listener
 

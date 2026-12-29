@@ -39,6 +39,8 @@ from relay_core.dedup import get_processed_ids, init_db
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.code_runs import CodeRun, OwnedCodeRuns
+from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
 from relay_core.listener_engine import _send_and_mark
 from relay_core.notifier import NotifierOwnerMismatchError
 from relay_core.owner_id import OwnerId
@@ -191,6 +193,97 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 ),
             })
         _assert_every_statement_names_the_owner(OwnedLatestTrades, statements)
+
+
+    def test_owned_trade_queue(self, tmp_path: Path) -> None:
+        [trade] = aggregate_fills([_fill()])
+        waiting = DeliveryKey(relay_id=_IBKR, delivery_id="d1", notifier_id="q1")
+        ended = DeliveryKey(relay_id=_IBKR, delivery_id="d2", notifier_id="q1")
+        lost = DeliveryKey(relay_id=_IBKR, delivery_id="d3", notifier_id="q1")
+
+        def entry(key: DeliveryKey) -> TradesToQueue:
+            return TradesToQueue(
+                key=key, notifier_name="Sheet", broker="ibkr",
+                trades=[trade.model_copy(update={"orderId": key.delivery_id})],
+                keep_until=_NOW + 86400, has_debug_override=False,
+            )
+
+        with connect_deliveries_db(str(tmp_path / "deliveries.sqlite")) as conn:
+            queue = OwnedTradeQueue(conn, _OWNER)
+            statements = _record_statements(conn, {
+                "queue_trades": lambda: queue.queue_trades(
+                    [entry(waiting), entry(ended), entry(lost)], now=_NOW,
+                ),
+                "get_usage": queue.get_usage,
+                "find_trades_not_handled": lambda: queue.find_trades_not_handled(
+                    DeliveryKey(relay_id=_IBKR, delivery_id="d9", notifier_id="q1"),
+                    "ibkr", [trade],
+                ),
+                "remember_trades_sent_directly": lambda: queue.remember_trades_sent_directly(
+                    waiting, "ibkr", [trade], now=_NOW,
+                ),
+                "list_due_deliveries": lambda: queue.list_due_deliveries(
+                    "q1", now=_NOW, limit=10,
+                ),
+                "find_first_part_number": lambda: queue.find_first_part_number(waiting),
+                "read_part": lambda: queue.read_part(waiting, 0),
+                "begin_send": lambda: queue.begin_send(
+                    waiting, 0, seen_unanswered_send_count=0, now=_NOW,
+                ),
+                "end_send": lambda: queue.end_send(waiting, 0, "no_answer"),
+                "record_failure": lambda: queue.record_failure(
+                    waiting, error="HTTP 503", owner_detail="detail", next_attempt_at=_NOW,
+                    try_round=0, now=_NOW,
+                ),
+                "get_error_detail": lambda: queue.get_error_detail(waiting),
+                "postpone_deliveries": lambda: queue.postpone_deliveries(
+                    "q1", relay_id=_IBKR, until=_NOW, try_round=0, now=_NOW,
+                ),
+                "postpone_delivery": lambda: queue.postpone_delivery(
+                    waiting, until=_NOW, try_round=0,
+                ),
+                "record_part_written": lambda: queue.record_part_written(waiting, 0, now=_NOW),
+                "record_part_lost": lambda: queue.record_part_lost(
+                    lost, 0, error="No answer", now=_NOW,
+                ),
+                "end_delivery": lambda: queue.end_delivery(
+                    ended, error="Gone", reports_loss=True, now=_NOW,
+                ),
+                "end_deliveries_of_notifier": lambda: queue.end_deliveries_of_notifier(
+                    "q1", error="Deleted", reports_loss=False, now=_NOW,
+                ),
+                "get_notifier_state": lambda: queue.get_notifier_state("q1"),
+                "record_notifier_failure": lambda: queue.record_notifier_failure(
+                    "q1", hold_cause="destination", try_round=0, now=_NOW,
+                ),
+                "record_notifier_success": lambda: queue.record_notifier_success(
+                    "q1", now=_NOW,
+                ),
+                "try_at_once": lambda: queue.try_at_once("q1", now=_NOW),
+                "apply_keep_unsent_days": lambda: queue.apply_keep_unsent_days("q1", 3),
+                "is_email_due": lambda: queue.is_email_due(
+                    "q1", "first_failure", interval_s=60, now=_NOW,
+                ),
+                "record_email": lambda: queue.record_email("q1", "first_failure", now=_NOW),
+                "summarise_unreported_losses": lambda: queue.summarise_unreported_losses("q1"),
+                "record_losses_reported": lambda: queue.record_losses_reported(
+                    queue.summarise_unreported_losses("q1"),
+                ),
+                "forget_notifier": lambda: queue.forget_notifier("q1"),
+            })
+        _assert_every_statement_names_the_owner(OwnedTradeQueue, statements)
+
+    def test_owned_code_runs(self, tmp_path: Path) -> None:
+        with connect_deliveries_db(str(tmp_path / "deliveries.sqlite")) as conn:
+            code_runs = OwnedCodeRuns(conn, _OWNER)
+            statements = _record_statements(conn, {
+                "record_run": lambda: code_runs.record_run(CodeRun(
+                    notifier_id="q1", ran_at=_NOW, trade_count=1, request_bytes=10,
+                    waited_ms=1, ran_ms=2, outcome="done",
+                )),
+                "list_runs": lambda: code_runs.list_runs(since=0),
+            })
+        _assert_every_statement_names_the_owner(OwnedCodeRuns, statements)
 
 
 def _fill() -> Fill:

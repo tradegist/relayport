@@ -21,6 +21,7 @@ from relay_core.dedup import (
     get_recently_processed_order_ids,
     mark_book_trade_keys,
     mark_processed_batch,
+    mark_with_retries,
     prune,
 )
 from relay_core.dedup import init_db as _init_dedup_db
@@ -311,6 +312,8 @@ def poll_once(
         RetryNotQueuedError: A notifier failed, another succeeded, and the
             retry could not be queued in the deliveries db — nothing was
             marked.
+        TradesNotQueuedError: The trades could not be committed to the
+            trade queue — nothing was marked.
     """
     close_dedup = dedup_conn is None
     close_meta = meta_conn is None
@@ -489,7 +492,8 @@ def poll_once(
                 trades.sort(key=lambda t: t.timestamp)
                 # Not recorded in the deliveries db: a replay re-sends on
                 # purpose, and a recorded row would hold back a notifier that
-                # already has this delivery.
+                # already has this delivery. A queued notifier is told that
+                # it is a replay, and takes the trades once more.
                 notify(
                     notifiers,
                     WebhookPayloadTrades(
@@ -500,6 +504,7 @@ def poll_once(
                     retry_delay_ms=notify_retry_delay_ms,
                     relay_id=relay_id,
                     owner_id=relay.owner_id,
+                    send_kind="replay",
                 )
                 return trades
             relay_log.info("No new fills")
@@ -540,12 +545,13 @@ def poll_once(
 
         # Mark all fills as processed after successful webhook (prefixed)
         all_new_ids = [did for t in trades for did in t.execIds]
-        mark_processed_batch(dedup_conn, _prefix_ids(relay_id, all_new_ids))
+        prefixed_ids = _prefix_ids(relay_id, all_new_ids)
+        mark_with_retries(dedup_conn, lambda: mark_processed_batch(dedup_conn, prefixed_ids))
         if bt_keys:
-            mark_book_trade_keys(
-                dedup_conn, relay_id, "poll",
-                [bt_keys[f.execId] for f in new_fills if f.execId in bt_keys],
-            )
+            new_book_trade_keys = [bt_keys[f.execId] for f in new_fills if f.execId in bt_keys]
+            mark_with_retries(dedup_conn, lambda: mark_book_trade_keys(
+                dedup_conn, relay_id, "poll", new_book_trade_keys,
+            ))
 
         # Update timestamp watermark to the latest trade time (stored as
         # epoch int; logged with the human-readable ISO source for context).

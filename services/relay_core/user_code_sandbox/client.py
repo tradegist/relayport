@@ -22,6 +22,7 @@ from relay_core.user_code_sandbox.reply import (
     SheetRow,
     SheetRowError,
     parse_reply,
+    split_waited_ms,
 )
 from shared import RelayName, Trade
 
@@ -68,6 +69,21 @@ class UserCodeInput:
         return {**fields, "broker": self.broker, "relayId": self.relay_id}
 
 
+@dataclass(slots=True)
+class RunMeasurement:
+    """Sizes and times of one run, filled in by ``run_user_code`` as it learns them.
+
+    Also filled in when the run fails, as far as it got. Nothing of the code,
+    of a trade or of an answer is in it.
+    """
+
+    request_bytes: int = 0
+    # What the container says the request waited for its turn, never more
+    # than the whole exchange took. None when no reply said so.
+    waited_ms: int | None = None
+    total_ms: int = 0
+
+
 def run_user_code(
     code: str,
     inputs: Sequence[UserCodeInput],
@@ -75,12 +91,14 @@ def run_user_code(
     kind: RunKind,
     deadline_s: float | None = None,
     socket_path: str = SOCKET_PATH,
+    measurement: RunMeasurement | None = None,
 ) -> list[SheetRow | SheetRowError]:
     """Run *code* for each trade in the user code sandbox. Without a trade, only parse it.
 
-    Blocks for up to *deadline_s* (by default 25 s for a delivery and 15 s for
+    Blocks for up to *deadline_s* (by default 30 s for a delivery and 15 s for
     a preview), the wait for a turn included: call it from a worker thread.
-    See ``parse_reply`` for what a failed trade gives.
+    See ``parse_reply`` for what a failed trade gives. *measurement*, when
+    given, is filled in whatever the outcome.
 
     Raises:
         UserCodeError: When the user's code failed as a whole.
@@ -88,12 +106,22 @@ def run_user_code(
         SandboxError: When the container gave no usable answer. Its subclasses
             tell apart the causes that a user can be told about.
     """
+    if measurement is None:
+        measurement = RunMeasurement()
     request = _build_request(code, inputs, kind)
+    measurement.request_bytes = len(request)
     if deadline_s is None:
         deadline_s = DELIVERY_DEADLINE_S if kind == "delivery" else PREVIEW_DEADLINE_S
+    started_at = time.monotonic()
     try:
-        line = _exchange(request, socket_path, ends_at=time.monotonic() + deadline_s)
-        return parse_reply(line, kind=kind, trade_count=len(inputs))
+        try:
+            line = _exchange(request, socket_path, ends_at=started_at + deadline_s)
+        finally:
+            measurement.total_ms = int((time.monotonic() - started_at) * 1000)
+        waited_ms, reply = split_waited_ms(line)
+        # The container is not trusted with more than the relay measured itself.
+        measurement.waited_ms = min(waited_ms, measurement.total_ms)
+        return parse_reply(reply, kind=kind, trade_count=len(inputs))
     except TimeoutError:
         raise SandboxTooSlowError(
             f"The user code sandbox did not answer within {deadline_s:g} s"

@@ -15,6 +15,7 @@ from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
 from .base import BaseNotifier
+from .queued_notifier import QueuedNotifier
 from .records import NotifierRecord, build_notifier
 
 if TYPE_CHECKING:
@@ -58,10 +59,14 @@ def paused_notifiers_for_relay(
 ) -> list[PausedNotifier]:
     """List the notifiers that apply to a relay but are turned off.
 
-    The deliveries db records them as skipped for each delivery.
+    The deliveries db records them as skipped for each delivery. Each is
+    built to know whether it uses the trade queue.
     """
     return [
-        PausedNotifier(id=record.id, name=record.name)
+        PausedNotifier(
+            id=record.id, name=record.name,
+            is_queued=isinstance(build_notifier(record), QueuedNotifier),
+        )
         for record in records
         if not record.enabled
         and applies_to_relay(record, relay_id=relay_id, relay_owner_id=relay_owner_id)

@@ -64,5 +64,6 @@ If your snippet needs an env var that the host Caddy doesn't have, write it as `
 ## Why this exists
 
 Past incidents:
+
 - A new service was added without `route_prefixes` update → shared deploy bombed with a confusing "unknown route" error.
 - A new auth-protected service was deployed with `API_TOKEN=""` → auth was silently disabled (the empty-token check in the auth middleware caught it, but the deploy still went through). `required_env` validation now blocks deploys when tokens are missing or empty.

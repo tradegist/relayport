@@ -1,0 +1,78 @@
+"""What a change to a notifier does to its waiting trades.
+
+Called by the code that saves or deletes a notifier, right after its own
+commit to the console db. The two files cannot be written in one
+transaction, so each function here can fail or be skipped by a crash: the
+upkeep pass then does the same within a minute (deleted notifiers, the days
+a trade is kept), and a failed "try at once" only means the next try comes
+on schedule.
+
+Bound to one owner throughout: nothing here reads another owner's rows.
+"""
+
+import logging
+import sqlite3
+import time
+
+from relay_core.owner_id import OwnerId
+from relay_core.versioned_db import SchemaVersionError
+
+from ..store import connect
+from .store import DELETED_NOTIFIER_ERROR, OwnedTradeQueue
+from .wake import wake_trade_queue
+
+log = logging.getLogger("deliveries.trade_queue")
+
+def try_waiting_trades_at_once(
+    owner_id: OwnerId, notifier_id: str, *, keep_unsent_days: int | None,
+) -> None:
+    """Have the notifier's waiting trades tried now, with its current settings.
+
+    For a queued notifier that was just saved: its owner may have fixed it.
+    *keep_unsent_days* is how long it now keeps unsent trades, None to leave
+    until when they are kept as it is. Blocking (SQLite). Never raises.
+    """
+    try:
+        with connect() as conn:
+            queue = OwnedTradeQueue(conn, owner_id)
+            if keep_unsent_days is not None:
+                queue.apply_keep_unsent_days(notifier_id, keep_unsent_days)
+            waiting_count = queue.try_at_once(notifier_id, now=int(time.time()))
+    except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+        # The type only: the message can hold a file path.
+        log.error(
+            "Notifier %s was saved, but its waiting trades could not be made due (%s) — "
+            "they are tried on schedule",
+            notifier_id, type(exc).__name__,
+        )
+        return
+    if waiting_count:
+        wake_trade_queue()
+
+
+def end_waiting_trades_of_deleted_notifier(owner_id: OwnerId, notifier_id: str) -> None:
+    """Delete the trades that wait for a notifier that was just deleted.
+
+    Blocking (SQLite). Never raises: the upkeep pass ends what this could
+    not.
+    """
+    try:
+        with connect() as conn:
+            queue = OwnedTradeQueue(conn, owner_id)
+            ended_count = queue.end_deliveries_of_notifier(
+                notifier_id, error=DELETED_NOTIFIER_ERROR, reports_loss=False,
+                now=int(time.time()),
+            )
+            queue.forget_notifier(notifier_id)
+    except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+        log.error(
+            "Notifier %s was deleted, but its waiting trades could not be ended (%s) — "
+            "the next upkeep pass ends them",
+            notifier_id, type(exc).__name__,
+        )
+        return
+    if ended_count:
+        log.warning(
+            "Notifier %s was deleted — %d waiting delivery(ies) ended",
+            notifier_id, ended_count,
+        )

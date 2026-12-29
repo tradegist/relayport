@@ -8,6 +8,7 @@ For deployment and user-facing documentation, see the [README](README.md).
 
 - [Architecture](#architecture)
   - [User code sandbox](#user-code-sandbox)
+  - [Trade queue](#trade-queue)
 - [Commands](#commands)
 - [Testing](#testing)
 - [Debug Webhook Inbox](#debug-webhook-inbox)
@@ -41,11 +42,12 @@ RelayPort watches broker accounts and tells other systems about each trade. It r
 | `user_code_sandbox` | Runs the JavaScript that users write                        | When the console is on and a Google OAuth client is set              |
 | `debug`             | Keeps webhooks so that you can look at them                 | When `DEBUG_WEBHOOK_PATH` is set                                     |
 
-Four ideas explain most of the code:
+Five ideas explain most of the code:
 
 - **Google is outside the core.** It lives in `services/integrations/google/` and imports the core, never the other way round: `main.py` builds it and passes it in.
 - **Adapters are thin, engines are shared.** A broker adapter (`services/relays/<broker>/`) only fetches and translates. Polling, listening, deduplication, grouping and sending are the same for every broker (`services/relay_core/`).
 - **Mark after notify.** A fill is marked as sent only after a notifier delivered it, or after its retry was saved. A crash can send a trade twice, but never lose one. Receivers drop duplicates by `deliveryId`.
+- **A slow destination gets a queue.** A notifier whose destination is slow, or adds a row each time (none exists yet; the Google Sheet notifier will be the first), is not sent trades while the relay polls or listens. `notify()` stores them in the deliveries db, which counts as delivered, and the trade queue (`relay_core/deliveries/trade_queue/`) writes them afterwards: four threads, one part of 25 trades at a time per user, users taking turns. A second thread deletes trades whose time is up, every minute. See [Trade queue](#trade-queue).
 - **What belongs to a user stays with that user.** With the web console on, notifiers, deliveries and sessions have an owner, stored secrets are encrypted, and code that users write is locked in a container of its own.
 
 How each package works is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -108,6 +110,86 @@ That code comes from people we do not know, so it is treated as hostile. It runs
 
 **Every protection has a test that fails without it.** `make user-code-sandbox-attack` sends hostile code to the real container. When you change a protection, remove it once and check that a test fails. The rules are in [services/user_code_sandbox/CLAUDE.md](services/user_code_sandbox/CLAUDE.md).
 
+### Trade queue
+
+A webhook receives a payload while the relay polls or listens. A destination that is slow, or that adds a row each time it is sent a trade, cannot be served that way: a write of a minute would hold up the relay, and a write that is repeated adds the row twice. A notifier for such a destination is a `QueuedNotifier`. None exists yet; the Google Sheet notifier will be the first. Its trades are stored first and written afterwards, by `services/relay_core/deliveries/trade_queue/`:
+
+```
+  broker ──► engine thread (poller or listener)
+                  │ a payload of trades
+                  ▼
+┌─ LAYER 1: notify(), in the engine's thread ────────────────────┐
+│ 1. webhooks and other notifiers are sent the payload           │
+│ 2. direct send, only with 0 days or a full queue               │
+│ 3. one commit: the trades not queued before, encrypted,        │
+│    in parts of 25                    fails → nothing is marked │
+└────────────────────────────────────────────────────────────────┘
+                  │ committed → the engine marks the fills
+                  ▼
+┌─ LAYER 2: deliveries db (SQLite, one file) ────────────────────┐
+│ deliveries              one row per delivery: waiting, counts, │
+│                         until when it is kept                  │
+│ trade_queue_parts       the trades, encrypted, 25 per row      │
+│ trade_queue_seen_trades a hash per trade that was queued       │
+│ trade_queue_notifiers   held until when, failures in a row     │
+└────────────────────────────────────────────────────────────────┘
+        ▲ │ reads and commits                  ▲ │ reads and commits
+        │ ▼                                    │ ▼
+┌─ LAYER 3: worker ──────────────┐ ┌─ upkeep ────────────────────┐
+│ 4 threads of its own           │ │ 1 thread, every minute      │
+│ 1 part at a time per user      │ │ deletes trades out of time  │
+│ user served longest ago first  │ │ emails the owner, the host  │
+└────────────────────────────────┘ └─────────────────────────────┘
+        │ prepare_part        │ write_part
+        │                     └──────────────────────┐
+        ▼                                            ▼
+┌─ user code sandbox ────────────┐ ┌─ destination ───────────────┐
+│ runs the user's code,          │ │ one request per part        │
+│ one user after the other       │ │ (a Google Sheet, later)     │
+└────────────────────────────────┘ └─────────────────────────────┘
+```
+
+| Layer         | Where it runs                                 | What it is for                                                                                                                     |
+| ------------- | --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `notify()`    | The thread that polls or listens              | Never waits for the slow destination. Once the trades are committed, the relay owes nothing to the broker's feed                   |
+| Deliveries db | SQLite, on the `relay-config` volume          | The only thing the layers share. Every step that matters is one commit in it, so a crash leaves a state the next start understands |
+| Worker        | Four threads of its own, not those of the API | Writes the trades. One user with a backlog, slow code or a slow destination holds up one thread for one part                       |
+| Upkeep        | One thread of its own                         | Deletes a trade when its time is up, whatever the worker is doing, and sends the emails                                            |
+
+**The path of a part**, from the queue to the destination:
+
+```
+  worker thread            deliveries db          sandbox      destination
+       │                         │                   │              │
+       │  1. who is due?         │                   │              │
+       ├────────────────────────►│                   │              │
+       │  2. read the notifier (console db) and the first part      │
+       ├────────────────────────►│                   │              │
+       │  3. prepare_part: build the rows            │              │
+       ├────────────────────────────────────────────►│              │
+       │  4. begin_send: "about to send", committed  │              │
+       ├────────────────────────►│                   │              │
+       │  5. write_part: one request                 │              │
+       ├───────────────────────────────────────────────────────────►│
+       │  6. delete the part and count its trades, in one commit    │
+       ├────────────────────────►│                   │              │
+       │  7. release the user: the next one has its turn            │
+```
+
+1. A thread claims a user who has something due and whom no other thread serves. Of those, the user served longest ago.
+2. The notifier is read as it is stored now, so a correction, a pause or a deletion applies to the next part.
+3. `prepare_part` runs the user's code. Nothing has left the relay yet, so this step can be repeated any number of times.
+4. `begin_send` commits that the part is about to be sent. It succeeds only if the delivery still waits and its time is not up, which is what keeps expiry, a deletion and a second sender out.
+5. `write_part` makes the one request to the destination.
+6. The part is deleted and its trades are counted in one commit: a trade is deleted as soon as it is written.
+7. The user is released. A failure is recorded instead of step 6, and the part is tried again after 1, 5 and 15 minutes, 1 hour, then every 6 hours.
+
+**What a crash can do.** Before step 4 and after step 6, nothing: the part is still there, or it is gone. Between 4 and 6 nobody can know whether the destination wrote the part, so it is sent again, and after three sends in a row without an answer it is given up and recorded as not delivered. That is the one place where a trade can be written twice, three times at most.
+
+**A trade is queued once.** The poller and the listener can both send the same trade, in payloads that hold different trades. So the queue remembers each trade by a hash of the identifiers its broker gave it, and the check is in the same transaction as the commit.
+
+**Every protection has a test that fails without it**, as for the sandbox. The crash tests (`test_crashes.py`) run each step in a process that kills itself, then start again. The rules, with the full table of what `notify()` does in each case, are in [services/relay_core/CLAUDE.md](services/relay_core/CLAUDE.md) ("The trade queue").
+
 ## Commands
 
 All operations are available via `make` or the Python CLI directly. Run `make help` to see the full list:
@@ -131,7 +213,7 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make types             Regenerate TypeScript + Python types from Pydantic models
   make test              Run unit tests (pytest, the web console's Vitest, the user code sandbox's node:test)
   make typecheck         Run mypy strict type checking (+ tsc)
-  make lint              Run ruff linter (FIX=1 to auto-fix) + Prettier and ESLint on the web console and the user code sandbox
+  make lint              Run ruff linter (FIX=1 to auto-fix) + Prettier and ESLint on the web console and the user code sandbox + Prettier on the Markdown files
   make console-dev       Web console dev server with hot reload (API=http://localhost:15011)
   make console-build     Build the web console bundle into services/console_ui/dist/
   make e2e               Run E2E tests (starts/stops stack automatically)
@@ -209,7 +291,7 @@ This runs a full pre-deploy pipeline before anything reaches the droplet:
 1. Verify you're on `main` (aborts on feature branches)
 2. Verify working tree is clean (aborts on uncommitted changes)
 3. `make typecheck` — mypy strict type checking (and `tsc`)
-4. `make lint` — ruff, plus Prettier and ESLint on the web console and the user code sandbox
+4. `make lint` — ruff, plus Prettier and ESLint on the web console and the user code sandbox, and Prettier on the Markdown files
 5. `make test` — all unit tests
 6. `make e2e` — E2E tests (skip with `SKIP_E2E=1`)
 7. Build the web console bundle (`npm ci` + `npm run build` in `services/console_ui/`)
@@ -231,10 +313,10 @@ make sync LOCAL_FILES=1  # deploy to your droplet
 ```bash
 make test        # all unit tests: pytest, the web console's Vitest, the user code sandbox's node:test
 make typecheck   # strict mypy checking, plus tsc
-make lint        # run ruff, plus Prettier and ESLint on the web console and the user code sandbox
+make lint        # run ruff, plus Prettier and ESLint on the web console and the user code sandbox, and Prettier on the Markdown files
 ```
 
-`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted code cannot pass. A second CI job runs `make user-code-sandbox-attack`, also once a week, because a new version of the base image can come out while nothing changes here; the rest of the E2E tests run only on your machine.
+`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it, and every Markdown file of the repo (`make markdown-format`, with Prettier's defaults, which is what an editor that formats on save applies) — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted code cannot pass. A second CI job runs `make user-code-sandbox-attack`, also once a week, because a new version of the base image can come out while nothing changes here; the rest of the E2E tests run only on your machine.
 
 Node.js 24.12 or later is needed for the web console and the user code sandbox. Their packages are installed on first use.
 
@@ -536,7 +618,7 @@ The directories and what they are for. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 │   │   ├── routes/                # HTTP API of the relays
 │   │   ├── console/               # HTTP API of the web console: sign-in, sessions, notifiers, preview of sandbox code
 │   │   ├── console_db/            # What the console stores: users, sessions, notifiers, Google accounts
-│   │   ├── deliveries/            # What was sent to each notifier, the retries, and the latest trade per source
+│   │   ├── deliveries/            # What was sent to each notifier, the retries, the latest trade per source, and trade_queue/
 │   │   ├── encryption/            # Encryption of the stored secrets
 │   │   ├── user_code_sandbox/     # Client of the user code sandbox
 │   │   └── tests/e2e/             # E2E tests of the relays

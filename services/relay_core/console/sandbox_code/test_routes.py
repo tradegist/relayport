@@ -269,7 +269,7 @@ class TestSandboxThatGivesNoAnswer(SandboxCodeTestCase):
             (None, 503, "is not running"),
             (refusal("busy"), 503, "is busy"),
             (refusal("not_started"), 502, "did not answer as expected"),
-            (send(b"garbage\n"), 502, "did not answer as expected"),
+            (send(b"0 garbage\n"), 502, "did not answer as expected"),
             (lambda _: None, 504, "did not answer in time"),
         ]
         self.deadline_s = 0.3
