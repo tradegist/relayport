@@ -119,7 +119,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - **`requirements-dev.txt`** contains only dev-only tools (mypy, pytest, ruff). Runtime deps belong in service `requirements.txt` exclusively. Both installed together — never duplicate.
 - **New dep** → pin immediately. Runtime: exact (`==`) in service file. Dev: major-version (`>=X,<X+1`).
 - **All services pinning the same dep must use the same version.** Check: `grep -r 'aiohttp==' services/*/requirements.txt`.
-- **The relay image builds SQLite from its source** (`services/relay_core/Dockerfile`): Debian's package has the "WAL-reset bug" (fixed in 3.51.3). Version, address and SHA3-256 are pinned there; the build stops on another hash or if Python loads another version. Dependabot does not see it: update the three values by hand. Never go back to the base image's library or below 3.51.3. A new image that writes a SQLite file in write-ahead mode from several threads or processes needs the same stage.
+- **The relay image builds SQLite from its source** (`services/relay_core/Dockerfile`): Debian's package has the "WAL-reset bug" (fixed in 3.51.3). Version, address and SHA3-256 are pinned there; the build stops on another hash or if Python loads another version. Dependabot does not see it: update the three values by hand. Never go back to the base image's library or below 3.51.3. A new image that opens a SQLite file in write-ahead mode from several threads or processes needs the same stage.
 
 ## Code Style
 

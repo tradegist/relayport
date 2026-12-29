@@ -1,15 +1,20 @@
 # SQLite is built from its source. The one in the base image (Debian's
 # package) has a bug that can corrupt a database in write-ahead mode when two
 # connections write or checkpoint at the same instant
-# (https://sqlite.org/wal.html, "The WAL-reset bug"). Every database file of
-# the relay is in write-ahead mode and is written by several threads.
+# (https://sqlite.org/wal.html, "The WAL-reset bug"). The dedup, console and
+# deliveries databases are in write-ahead mode and are written by several
+# threads.
 #
 # To change the version, take the three values from
 # https://sqlite.org/download.html ("sqlite-autoconf"): the year of the
 # release is in the address of the file. Use 3.51.3 or later.
+#
+# The version is declared before the first FROM so that both stages use it.
+ARG SQLITE_VERSION=3.55.0
+
 FROM python:3.11-slim AS sqlite
 
-ARG SQLITE_VERSION=3.55.0
+ARG SQLITE_VERSION
 ARG SQLITE_SOURCE_URL=https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz
 ARG SQLITE_SOURCE_SHA3_256=21ba795069fe2197759d1622c281c299e1953c6640c327bc5604e2b0a8367a27
 
@@ -27,9 +32,12 @@ open('sqlite.tar.gz', 'wb').write(source)" \
     "$SQLITE_SOURCE_URL" "$SQLITE_SOURCE_SHA3_256" \
     && tar -xzf sqlite.tar.gz --strip-components=1
 
-# The options of Debian's package that change what a statement does or how
-# much it accepts, so that the version is the only difference. The extensions
-# (full-text search, R-tree, sessions) are left out: the relay uses none.
+# Options of Debian's package that change what a statement does or how much it
+# accepts. Left out, because the relay uses none of them: the extensions
+# (full-text search, R-tree, sessions), soundex(), the tables dbstat,
+# sqlite_dbpage and sqlite_stmt, reading the rowid of a view, and DELETE and
+# UPDATE with a LIMIT, which cannot be turned on when compiling from this
+# source.
 RUN CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
         -DSQLITE_SECURE_DELETE \
         -DSQLITE_USE_URI \
@@ -45,7 +53,7 @@ RUN CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
 
 FROM python:3.11-slim
 
-ARG SQLITE_VERSION=3.55.0
+ARG SQLITE_VERSION
 
 # The directory that the loader searches before Debian's own, so that Python
 # loads this library. The build stops if Python loads another version.
