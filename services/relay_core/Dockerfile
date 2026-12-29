@@ -12,7 +12,7 @@
 # The version is declared before the first FROM so that both stages use it.
 ARG SQLITE_VERSION=3.55.0
 
-FROM python:3.11-slim AS sqlite
+FROM python:3.15-slim AS sqlite
 
 ARG SQLITE_VERSION
 ARG SQLITE_SOURCE_URL=https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz
@@ -53,7 +53,7 @@ RUN CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
     && test -f "/opt/sqlite/lib/libsqlite3.so.$SQLITE_VERSION"
 
 
-FROM python:3.11-slim
+FROM python:3.15-slim
 
 ARG SQLITE_VERSION
 
