@@ -34,6 +34,12 @@ class SecretFilesTestCase(unittest.TestCase):
         saved_config.start()
         self.addCleanup(saved_config.stop)
         self.steps: list[str] = []
+        # The steps that check the host key strictly: a restored droplet can have a new one.
+        self.strict_steps: list[str] = []
+        # The local file of each copy, by remote path.
+        self.copies: dict[str, object] = {}
+        # A remote step that contains this text fails.
+        self.failing_step: str | None = None
         self.use_config(files=["first", "second"])
 
     def use_config(
@@ -57,12 +63,24 @@ class SecretFilesTestCase(unittest.TestCase):
 
     def record_remote_steps(self, module: str) -> None:
         """Replace ssh and scp in *module* with recorders."""
-        def ssh(ip: str, command: str, **_: object) -> subprocess.CompletedProcess[str]:
-            self.steps.append(f"ssh {command}")
+        def record(step: str, strict_host_check: bool, capture: bool = False) -> None:
+            self.steps.append(step)
+            if strict_host_check:
+                self.strict_steps.append(step)
+            if self.failing_step and self.failing_step in step:
+                raise subprocess.CalledProcessError(
+                    1, step, stderr="reason of the failure" if capture else None,
+                )
+
+        def ssh(
+            ip: str, command: str, strict_host_check: bool = True, capture: bool = False,
+        ) -> subprocess.CompletedProcess[str]:
+            record(f"ssh {command}", strict_host_check, capture)
             return subprocess.CompletedProcess([], 0, stdout="", stderr="")
 
-        def scp(local: object, remote: str, ip: str, **_: object) -> None:
-            self.steps.append(f"scp {remote}")
+        def scp(local: object, remote: str, ip: str, strict_host_check: bool = True) -> None:
+            self.copies[remote] = local
+            record(f"scp {remote}", strict_host_check)
 
         for name, recorder in (("ssh_cmd", ssh), ("scp_file", scp)):
             patcher = unittest.mock.patch(f"{module}.{name}", side_effect=recorder)

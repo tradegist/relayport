@@ -4,7 +4,17 @@ import subprocess
 import sys
 import time
 
-from cli.core import config, die, do_api, load_env, scp_file, ssh_cmd
+from cli.core import (
+    compose_invocation,
+    config,
+    die,
+    do_api,
+    ensure_shared_network,
+    load_env,
+    scp_file,
+    shared_network_compose_flag,
+    ssh_cmd,
+)
 from cli.core.secret_files import (
     check_droplet_secret_files,
     find_secret_files,
@@ -34,7 +44,8 @@ def run(args: argparse.Namespace) -> None:
     reserved_ip = state["RESERVED_IP"]
     region = state["DROPLET_REGION"]
 
-    profiles = cfg.compose_profiles()
+    # Before the droplet is created: this exits on an invalid setting.
+    compose_env, compose_files = compose_invocation()
     droplet_size = cfg.droplet_size()
     find_secret_files()
 
@@ -99,23 +110,37 @@ def run(args: argparse.Namespace) -> None:
     else:
         die("Could not push .env to droplet after 10 attempts.")
 
+    compose_cmd = (
+        f"cd {cfg.remote_dir} && {compose_env}"
+        f"docker compose {compose_files}up -d --force-recreate"
+    )
     try:
+        relays_env = cfg.project_dir / ".env.relays"
+        if relays_env.exists():
+            scp_file(relays_env, f"{cfg.remote_dir}/.env.relays", reserved_ip,
+                     strict_host_check=False)
+        if shared_network_compose_flag():
+            # SHARED_NETWORK may have been set after the snapshot was taken.
+            scp_file(
+                cfg.project_dir / "docker-compose.shared-network.yml",
+                f"{cfg.remote_dir}/docker-compose.shared-network.yml",
+                reserved_ip, strict_host_check=False,
+            )
         check_droplet_secret_files(reserved_ip, strict_host_check=False)
         push_secret_files(reserved_ip, strict_host_check=False)
-    except (SystemExit, subprocess.CalledProcessError):
-        print("The droplet is running again, with the secret files it was paused with. "
+        ensure_shared_network(reserved_ip, strict_host_check=False)
+        result = ssh_cmd(reserved_ip, compose_cmd, strict_host_check=False, capture=True)
+    except (SystemExit, subprocess.CalledProcessError) as exc:
+        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
+            # The output of the start command is captured: nothing has shown it yet.
+            print(exc.stderr, file=sys.stderr)
+        print("The droplet was created, but resume did not finish: its services may be "
+              "stopped, or still run with the settings from before the pause. "
               "Do not run resume a second time: it would create another droplet. Solve "
               "the problem, run sync, then delete .pause-state and the snapshot "
               f"{snapshot_name}.", file=sys.stderr)
         raise
 
-    # The file is always named: left out, Compose takes it from a COMPOSE_FILE
-    # in .env.
-    compose_cmd = (
-        f"cd {cfg.remote_dir} && COMPOSE_PROFILES='{profiles}' "
-        "docker compose -f docker-compose.yml up -d --force-recreate"
-    )
-    result = ssh_cmd(reserved_ip, compose_cmd, strict_host_check=False, capture=True)
     for line in result.stdout.strip().splitlines()[-5:]:
         print(f"  {line}")
 

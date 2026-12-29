@@ -130,7 +130,7 @@ make sync LOCAL_FILES=1  # rsync files + rebuild + restart + claude sanity check
 make sync SKIP_POST_CHECK=1  # skip the post-deploy claude sanity check
 make destroy   # Terraform destroy
 make pause     # Snapshot + delete droplet (save costs)
-make resume    # Restore from snapshot
+make resume    # Restore from snapshot, push .env + .env.relays, start the services like deploy/sync
 make sanity-check-deployment  # Run the claude sanity check against the droplet
 make poll      # Trigger immediate poll (RELAY=ibkr, IDX=1)
 make encryption-key     # Create the console's encryption key [CHANGE=1 | FINISH=1] [ENV=local]

@@ -1481,6 +1481,8 @@ make pause
 make resume
 ```
 
+`make resume` also sends your current `.env` and `.env.relays`, so settings you changed during the pause apply when the services start. If it fails after it created the droplet, do not run it again: that would create a second one.
+
 With the [web console](#web-console) enabled, the snapshot contains the encryption key together with the data it protects. `make resume` compares that key with the one on your machine, like `make sync`.
 
 **Costs while paused:**
