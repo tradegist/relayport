@@ -348,7 +348,7 @@ Set `DROPLET_SIZE` in `.env.droplet` to control the droplet size. The relay is l
 DROPLET_SIZE=s-1vcpu-512mb   # $4/month (default)
 ```
 
-With the web console on, this size needs swap. `make deploy` in standalone mode creates a 2 GB swap file; on a shared droplet, check that there is one (`swapon --show`).
+This size needs swap: the relay image is built on the droplet and compiles SQLite, which takes about 350 MB of memory, and the web console needs swap to run. In standalone mode, a new droplet gets a 2 GB swap file when `make deploy` creates it. On a shared droplet, or one created before RelayPort added that file, check that there is one (`swapon --show`).
 
 ## Configuration
 
