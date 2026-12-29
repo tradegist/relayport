@@ -3,9 +3,15 @@
 Each request has a deadline for the whole exchange and a limit on the size
 of the answer: a spreadsheet can be made by anyone, and its description is
 as long as its author wants.
+
+A request that fails says how far it got, because a write that may have
+reached Google must not be repeated without end: ``GoogleNotReachedError``,
+``GoogleNoAnswerError`` or ``GoogleAnswerCutOffError``.
 """
 
+import json
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TypeVar
 
@@ -14,13 +20,15 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .errors import (
     AccessTokenRefusedError,
+    GoogleAnswerCutOffError,
     GoogleClientRefusedError,
     GoogleError,
+    GoogleNoAnswerError,
+    GoogleNotReachedError,
     GoogleUnavailableError,
 )
 
 _CONNECT_TIMEOUT_S = 5.0
-_READ_TIMEOUT_S = 15.0
 # For one request as a whole: a read timeout alone lets a slow answer go on.
 DEADLINE_S = 20.0
 MAX_ANSWER_BYTES = 2 * 1024 * 1024
@@ -75,12 +83,15 @@ class _ApiError(GoogleModel):
     error: _ApiErrorBody
 
 
+def _build_timeout(deadline_s: float) -> httpx.Timeout:
+    """Share *deadline_s* between opening the connection and waiting for the answer."""
+    connect_s = min(_CONNECT_TIMEOUT_S, deadline_s / 2)
+    return httpx.Timeout(deadline_s - connect_s, connect=connect_s)
+
+
 def _open_client() -> httpx.Client:
     """Open the client of one request. Tests replace it with a fake Google."""
-    return httpx.Client(
-        timeout=httpx.Timeout(_READ_TIMEOUT_S, connect=_CONNECT_TIMEOUT_S),
-        follow_redirects=False,
-    )
+    return httpx.Client(timeout=_build_timeout(DEADLINE_S), follow_redirects=False)
 
 
 def send_to_google(
@@ -90,31 +101,49 @@ def send_to_google(
     access_token: str | None = None,
     params: dict[str, str] | None = None,
     form: dict[str, str] | None = None,
+    json_body: Mapping[str, object] | None = None,
+    deadline_s: float = DEADLINE_S,
 ) -> GoogleAnswer:
     """Send one request and return the answer, whatever its status.
 
-    Blocking.
+    The body is *form* or *json_body*, or nothing. Blocking.
 
     Raises:
-        GoogleUnavailableError: When no complete answer came in time.
+        GoogleNotReachedError: When no connection could be opened.
+        GoogleNoAnswerError: When the request was sent and no answer came in time.
+        GoogleAnswerCutOffError: When the status came, and not the whole answer.
+        ValueError: When *json_body* holds a number that JSON has not (NaN,
+            infinity). Nothing was sent.
     """
     headers = {} if access_token is None else {"Authorization": f"Bearer {access_token}"}
-    deadline = time.monotonic() + DEADLINE_S
+    content: bytes | None = None
+    if json_body is not None:
+        content = json.dumps(json_body, allow_nan=False).encode()
+        headers["Content-Type"] = "application/json"
+    deadline = time.monotonic() + deadline_s
+    status: int | None = None
     body = bytearray()
     try:
         with _open_client() as client, client.stream(
-            method, url, headers=headers, params=params, data=form,
+            method, url, headers=headers, params=params, data=form, content=content,
+            timeout=_build_timeout(deadline_s),
         ) as response:
+            status = response.status_code
             for chunk in response.iter_bytes():
                 body += chunk
                 if len(body) > MAX_ANSWER_BYTES:
-                    raise GoogleUnavailableError("the answer is too large")
+                    raise GoogleAnswerCutOffError("the answer is too large", status=status)
                 if time.monotonic() > deadline:
-                    raise GoogleUnavailableError("the answer took too long")
-            return GoogleAnswer(response.status_code, bytes(body))
+                    raise GoogleAnswerCutOffError("the answer took too long", status=status)
+            return GoogleAnswer(status, bytes(body))
     except httpx.HTTPError as exc:
         # The type only: the message can hold the address, with a file id.
-        raise GoogleUnavailableError(f"no answer ({type(exc).__name__})") from None
+        description = f"no answer ({type(exc).__name__})"
+        if status is not None:
+            raise GoogleAnswerCutOffError(description, status=status) from None
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)):
+            raise GoogleNotReachedError(description) from None
+        raise GoogleNoAnswerError(description) from None
 
 
 def parse_answer(model: type[_ModelT], answer: GoogleAnswer) -> _ModelT:

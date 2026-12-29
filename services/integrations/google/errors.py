@@ -15,6 +15,22 @@ class GoogleUnavailableError(GoogleError):
     that cannot be understood. Trying again later may work."""
 
 
+class GoogleNotReachedError(GoogleUnavailableError):
+    """No connection to Google could be opened: nothing was sent."""
+
+
+class GoogleNoAnswerError(GoogleUnavailableError):
+    """The request was sent and no answer came. Google may have done what it asks."""
+
+
+class GoogleAnswerCutOffError(GoogleUnavailableError):
+    """Google answered with ``status``, and the rest of its answer could not be read."""
+
+    def __init__(self, message: str, *, status: int) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 class GoogleClientRefusedError(GoogleError):
     """Google refuses this deployment's client or project. Only the host can
     fix it: no user did anything wrong."""
@@ -37,6 +53,11 @@ class FileRefusedError(GoogleError):
     def __init__(self, user_message: str) -> None:
         super().__init__("file refused")
         self.user_message = user_message
+
+
+class RowsRefusedError(GoogleError):
+    """Google refuses the rows and only its message says why: the tab is gone
+    or protected, or the spreadsheet takes no more. ``sheets.check_tab`` tells."""
 
 
 class ScopeNotGrantedError(GoogleError):

@@ -1,5 +1,6 @@
 """Unit tests for one request to Google and what its answer means."""
 
+import json
 import unittest
 import unittest.mock
 from collections.abc import Callable, Iterator
@@ -9,10 +10,14 @@ import httpx
 from integrations.google import http_client
 from integrations.google.errors import (
     AccessTokenRefusedError,
+    GoogleAnswerCutOffError,
     GoogleClientRefusedError,
+    GoogleNoAnswerError,
+    GoogleNotReachedError,
     GoogleUnavailableError,
 )
 from integrations.google.http_client import (
+    DEADLINE_S,
     MAX_ANSWER_BYTES,
     GoogleAnswer,
     GoogleModel,
@@ -34,7 +39,10 @@ class _Chunks(httpx.SyncByteStream):
 
 
 class TestSendToGoogle(unittest.TestCase):
-    def _send(self, handler: Callable[[httpx.Request], httpx.Response]) -> GoogleAnswer:
+    def _send(
+        self, handler: Callable[[httpx.Request], httpx.Response], *,
+        json_body: dict[str, object] | None = None, deadline_s: float = DEADLINE_S,
+    ) -> GoogleAnswer:
         def open_client() -> httpx.Client:
             # The product's own client, with another transport.
             client = real_open_client()
@@ -43,7 +51,10 @@ class TestSendToGoogle(unittest.TestCase):
 
         real_open_client = http_client._open_client
         with unittest.mock.patch.object(http_client, "_open_client", open_client):
-            return send_to_google("GET", _URL, access_token="secret-token")
+            return send_to_google(
+                "GET", _URL, access_token="secret-token", json_body=json_body,
+                deadline_s=deadline_s,
+            )
 
     def test_returns_an_answer_of_any_status(self) -> None:
         answer = self._send(lambda _: httpx.Response(503, content=b"down"))
@@ -76,6 +87,35 @@ class TestSendToGoogle(unittest.TestCase):
             # Neither in a traceback.
             self.assertIsNone(ctx.exception.__cause__)
             self.assertTrue(ctx.exception.__suppress_context__)
+
+    def test_a_failure_says_how_far_the_request_got(self) -> None:
+        """A write that may have arrived must be told from one that did not leave."""
+        cases: list[tuple[type[httpx.TransportError], type[GoogleUnavailableError]]] = [
+            (httpx.ConnectError, GoogleNotReachedError),
+            (httpx.ConnectTimeout, GoogleNotReachedError),
+            (httpx.PoolTimeout, GoogleNotReachedError),
+            (httpx.ReadTimeout, GoogleNoAnswerError),
+            (httpx.ReadError, GoogleNoAnswerError),
+            (httpx.WriteTimeout, GoogleNoAnswerError),
+            (httpx.WriteError, GoogleNoAnswerError),
+            (httpx.RemoteProtocolError, GoogleNoAnswerError),
+        ]
+        for raised, expected in cases:
+            def handler(request: httpx.Request, error: type[httpx.TransportError] = raised) -> httpx.Response:
+                raise error("failed", request=request)
+
+            with self.subTest(raised=raised), self.assertRaises(GoogleUnavailableError) as ctx:
+                self._send(handler)
+            self.assertIs(type(ctx.exception), expected)
+
+    def test_answer_that_breaks_off_keeps_its_status(self) -> None:
+        def breaks() -> Iterator[bytes]:
+            yield b"{"
+            raise httpx.ReadError("connection lost")
+
+        with self.assertRaises(GoogleAnswerCutOffError) as ctx:
+            self._send(lambda _: httpx.Response(200, stream=_Chunks(breaks())))
+        self.assertEqual(ctx.exception.status, 200)
 
     def test_redirect_is_not_followed(self) -> None:
         """The token would go to the address it names."""
@@ -119,6 +159,36 @@ class TestSendToGoogle(unittest.TestCase):
             self.assertIsNotNone(client.timeout.connect)
             self.assertIsNotNone(client.timeout.read)
             self.assertIsNotNone(client.timeout.write)
+
+    def test_timeouts_of_one_request_stay_within_its_deadline(self) -> None:
+        for deadline_s in (4.0, 20.0, 60.0):
+            timeouts: list[dict[str, float]] = []
+
+            def handler(
+                request: httpx.Request, seen: list[dict[str, float]] = timeouts,
+            ) -> httpx.Response:
+                seen.append(request.extensions["timeout"])
+                return httpx.Response(200)
+
+            with self.subTest(deadline_s=deadline_s):
+                self._send(handler, deadline_s=deadline_s)
+                (timeout,) = timeouts
+                self.assertLessEqual(timeout["connect"] + timeout["read"], deadline_s)
+                self.assertGreaterEqual(timeout["read"], deadline_s / 2)
+
+    def test_json_body(self) -> None:
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(200)
+
+        self._send(handler, json_body={"cell": "é =1+1"})
+        self.assertEqual(json.loads(requests[0].content), {"cell": "é =1+1"})
+        self.assertEqual(requests[0].headers["Content-Type"], "application/json")
+        with self.assertRaises(ValueError):
+            self._send(handler, json_body={"cell": float("nan")})
+        self.assertEqual(len(requests), 1)
 
 
 class _Token(GoogleModel):

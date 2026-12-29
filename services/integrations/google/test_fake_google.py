@@ -2,7 +2,8 @@
 
 ``RECORDED`` is what ``scripts/google_sign_in_check.py`` printed against the
 real Google on 2026-12-28: the status and the names of the fields, and the
-codes that say what went wrong.
+codes that say what went wrong. Of the writes, the status and the code were
+recorded; the fields of an accepted one are those of Google's reference.
 """
 
 from typing import NamedTuple
@@ -38,6 +39,12 @@ RECORDED = {
     "Sheets, file never picked": _Recorded(404, {"code", "message", "status"}, "NOT_FOUND"),
     "Drive, wrong access token": _Recorded(401, {"code", "errors", "message"}, "authError"),
     "Sheets, wrong access token": _Recorded(401, {"code", "message", "status"}, "UNAUTHENTICATED"),
+    "write, file never picked": _Recorded(404, {"code", "message", "status"}, "NOT_FOUND"),
+    "write, file to view only": _Recorded(403, {"code", "message", "status"}, "PERMISSION_DENIED"),
+    "write, deleted tab": _Recorded(400, {"code", "message", "status"}, "INVALID_ARGUMENT"),
+    "write, protected tab": _Recorded(400, {"code", "message", "status"}, "INVALID_ARGUMENT"),
+    "write, file in the bin": _Recorded(200, {"spreadsheetId", "replies"}),
+    "write": _Recorded(200, {"spreadsheetId", "replies"}),
 }
 
 
@@ -58,6 +65,16 @@ class TestFakeGoogleAnswersLikeTheRealOne(FakeGoogleTestCase):
         return self.google.handle(
             httpx.Request("GET", url, headers={"Authorization": f"Bearer {token}"}),
         )
+
+    def _write(self, token: str, file_id: str, tab_id: int = 0) -> httpx.Response:
+        return self.google.handle(httpx.Request(
+            "POST", f"{SHEETS_URL}/{file_id}:batchUpdate",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"requests": [{"appendCells": {
+                "sheetId": tab_id, "fields": "userEnteredValue",
+                "rows": [{"values": [{"userEnteredValue": {"stringValue": "x"}}]}],
+            }}]},
+        ))
 
     def _exchange(self, code: str, verifier: str, secret: str = CLIENT.client_secret) -> httpx.Response:
         return self._post(
@@ -86,9 +103,61 @@ class TestFakeGoogleAnswersLikeTheRealOne(FakeGoogleTestCase):
             "Drive, file never picked": self._get(f"{DRIVE_URL}/files/{_FILE}", access_token),
             "Sheets, file never picked": self._get(f"{SHEETS_URL}/{_FILE}", access_token),
         }
+        for file_id, properties in (
+            ("plain-file-0123", {}), ("binned-file-0123", {"trashed": True}),
+            ("viewed-file-0123", {"can_edit": False}),
+            ("protected-file-0123", {"sheets": [{
+                "properties": {"sheetId": 0, "title": "T", "sheetType": "GRID"},
+                "protectedRanges": [{"range": {}}],
+            }]}),
+        ):
+            account.add_file(file_id, **properties)
+            account.picked.add(file_id)
+        answers |= {
+            "write": self._write(access_token, "plain-file-0123"),
+            "write, file in the bin": self._write(access_token, "binned-file-0123"),
+            "write, file to view only": self._write(access_token, "viewed-file-0123"),
+            "write, protected tab": self._write(access_token, "protected-file-0123"),
+            "write, deleted tab": self._write(access_token, "plain-file-0123", tab_id=9),
+            "write, file never picked": self._write(access_token, _FILE),
+        }
         self.assertEqual(self._post(REVOCATION_URL, token=refresh_token).status_code, 200)
         answers["revoked refresh token"] = self._post(
             TOKEN_URL, grant_type="refresh_token", client_id=CLIENT.client_id,
             client_secret=CLIENT.client_secret, refresh_token=refresh_token,
         )
         self.assertEqual({name: _describe(answer) for name, answer in answers.items()}, RECORDED)
+
+    def test_writes_that_google_does_not_take(self) -> None:
+        """What Google's reference says of the request, so that ours is checked."""
+        account = self.google.add_account("person@example.com")
+        file = account.add_file(_FILE)
+        account.picked.add(_FILE)
+        self.google.access_tokens["token"] = account
+        rows = [{"values": [{"userEnteredValue": {"numberValue": 1}}]}]
+
+        def cells(*values: object) -> dict[str, object]:
+            return {"sheetId": 0, "fields": "userEnteredValue", "rows": [{"values": list(values)}]}
+
+        refused: dict[str, dict[str, object]] = {
+            "no fields": {"sheetId": 0, "rows": rows},
+            "empty fields": {"sheetId": 0, "rows": rows, "fields": ""},
+            "unknown field": {"sheetId": 0, "rows": rows, "fields": "userEnteredValue", "tab": 1},
+            "tab id as text": {"sheetId": "0", "rows": rows, "fields": "userEnteredValue"},
+            "bare cell": cells("text"),
+            "two values": cells({"userEnteredValue": {"stringValue": "a", "numberValue": 1}}),
+            "unknown value": cells({"userEnteredValue": {"dateValue": "2026-01-01"}}),
+            "number as text": cells({"userEnteredValue": {"stringValue": 1}}),
+            "boolean as number": cells({"userEnteredValue": {"numberValue": True}}),
+            # The good cell before it is not written either.
+            "good and bad": cells({"userEnteredValue": {"numberValue": 1}}, "text"),
+        }
+        for name, append in refused.items():
+            with self.subTest(name):
+                answer = self.google.handle(httpx.Request(
+                    "POST", f"{SHEETS_URL}/{_FILE}:batchUpdate",
+                    headers={"Authorization": "Bearer token"},
+                    json={"requests": [{"appendCells": append}]},
+                ))
+                self.assertEqual(answer.status_code, 400)
+        self.assertEqual(file.rows, {})

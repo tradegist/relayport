@@ -35,6 +35,7 @@ from relay_core.inflight import INFLIGHT_ORDERS
 from relay_core.notifier import NotificationError, is_transient_failure, notify
 from relay_core.notifier.audit import log_fills
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.unsent_errors import UNSENT_ERROR_EMAILS
 from shared import Fill, RelayName, aggregate_fills, to_epoch
 
 from .relay_id import RelayId
@@ -405,6 +406,15 @@ def _send_and_mark(
             INFLIGHT_ORDERS.release(relay_id, in_flight_orders)
     finally:
         conn.close()
+    _tell_owner_about_unsent_errors(relay_id, all_errors)
+
+
+def _tell_owner_about_unsent_errors(relay_id: RelayId, errors: list[str]) -> None:
+    """Email about *errors* if no notifier of the relay carries any. Blocking."""
+    relay = get_relay(relay_id)
+    UNSENT_ERROR_EMAILS.tell_owner(
+        errors, relay.notifiers, relay_id=relay.id, owner_id=relay.owner_id,
+    )
 
 
 def send_made_up_fills_and_mark(relay_id: RelayId, fills: list[Fill]) -> None:
@@ -611,6 +621,9 @@ class DebounceBuffer:
         if not fills:
             # Parse errors were already logged by the caller; an
             # errors-only webhook is not sent (same as before buffering).
+            await asyncio.to_thread(
+                _tell_owner_about_unsent_errors, self._relay_id, parse_errors,
+            )
             return
         try:
             await asyncio.to_thread(
@@ -946,9 +959,8 @@ async def _handle_event(
         else:
             await debounce_buf.send_now([f for f, _ in mark_fills], parse_errors)
     elif parse_errors:
-        # TODO: route to a dedicated error notifier (email, configurable cadence)
-        # once that system exists. For now, errors are visible in server logs only.
-        pass
+        # Not sent to a webhook: without a fill they are in the logs only.
+        await asyncio.to_thread(_tell_owner_about_unsent_errors, relay_id, parse_errors)
 
     # Fire-and-forget fills skip the buffer but not the stale-fill guard.
     no_mark_fills = debounce_buf.drop_stale(no_mark_fills)
