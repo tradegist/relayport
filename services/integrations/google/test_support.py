@@ -13,8 +13,9 @@ import json
 import secrets
 import unittest
 import unittest.mock
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
+from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs, urlsplit
@@ -52,6 +53,11 @@ class FakeFile:
     sheets: list[_Json] = field(default_factory=lambda: [
         {"properties": {"sheetId": 0, "title": "Sheet1", "sheetType": "GRID"}},
     ])
+    # The rows that were added to each tab, by tab id. A cell is what
+    # ``userEnteredValue`` held, ``{}`` for an empty one.
+    rows: defaultdict[int, list[list[_Json]]] = field(
+        default_factory=lambda: defaultdict(list),
+    )
 
 
 @dataclass
@@ -100,10 +106,55 @@ def drive_error(status: int, reason: str) -> httpx.Response:
     }})
 
 
-def sheets_error(status: int, code: str) -> httpx.Response:
+def sheets_error(
+    status: int, code: str, message: str = "A message of Google that can quote an id",
+) -> httpx.Response:
     return httpx.Response(status, json={"error": {
-        "code": status, "message": "A message of Google that can quote an id", "status": code,
+        "code": status, "message": message, "status": code,
     }})
+
+
+class _InvalidRequestError(Exception):
+    """The body of a write is not one the Sheets API takes."""
+
+
+def _read_object(
+    value: object, *, required: AbstractSet[str], optional: AbstractSet[str] = frozenset(),
+) -> _Json:
+    """Return *value* if it is an object with these fields and no other."""
+    if not isinstance(value, dict) or not required <= set(value) <= required | optional:
+        raise _InvalidRequestError("Invalid JSON payload received")
+    return value
+
+
+def _read_list(value: object) -> list[object]:
+    if not isinstance(value, list):
+        raise _InvalidRequestError("Invalid JSON payload received")
+    return value
+
+
+_VALUE_TYPES: dict[str, tuple[type, ...]] = {
+    "stringValue": (str,), "numberValue": (int, float), "boolValue": (bool,),
+    "formulaValue": (str,),
+}
+
+
+def _read_cell(value: object) -> _Json:
+    cell = _read_object(value, required=set(), optional={"userEnteredValue"})
+    if "userEnteredValue" not in cell:
+        return {}
+    entered = _read_object(cell["userEnteredValue"], required=set(), optional=set(_VALUE_TYPES))
+    if len(entered) != 1:
+        raise _InvalidRequestError("A cell holds one value")
+    ((kind, content),) = entered.items()
+    is_wrong_bool = isinstance(content, bool) and kind != "boolValue"
+    if is_wrong_bool or not isinstance(content, _VALUE_TYPES[kind]):
+        raise _InvalidRequestError("Invalid value")
+    return entered
+
+
+def _refuse_constant(name: str) -> object:
+    raise _InvalidRequestError(f"{name} is not JSON")
 
 
 class FakeGoogle:
@@ -121,6 +172,9 @@ class FakeGoogle:
         # Called before an endpoint answers. It can wait, raise what a
         # network error raises, or return an answer to give instead.
         self.before: dict[str, Callable[[], httpx.Response | None]] = {}
+        # The same, once the endpoint has done what it was asked: an error
+        # raised here is an answer that got lost.
+        self.after: dict[str, Callable[[], httpx.Response | None]] = {}
 
     def add_account(self, email: str, permission_id: str = "") -> FakeAccount:
         account = FakeAccount(email, permission_id or f"permission-{len(self.accounts)}")
@@ -191,11 +245,23 @@ class FakeGoogle:
         self.calls[endpoint] += 1
         before = self.before.get(endpoint)
         replacement = None if before is None else before()
-        return answer() if replacement is None else replacement
+        if replacement is not None:
+            return replacement
+        given = answer()
+        after = self.after.get(endpoint)
+        replacement = None if after is None else after()
+        return given if replacement is None else replacement
 
     def _route(
         self, request: httpx.Request, url: str,
     ) -> tuple[str, Callable[[], httpx.Response]]:
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        if (
+            request.method == "POST"
+            and url.startswith(f"{SHEETS_URL}/") and url.endswith(":batchUpdate")
+        ):
+            file_id = url.removeprefix(f"{SHEETS_URL}/").removesuffix(":batchUpdate")
+            return "append", lambda: self._append(token, file_id, request)
         if request.method == "POST":
             form = {
                 name: values[0] for name, values in parse_qs(request.content.decode()).items()
@@ -206,7 +272,6 @@ class FakeGoogle:
                 return "refresh", lambda: self._refresh(form)
             if url == REVOCATION_URL:
                 return "revoke", lambda: self._revoke(form["token"])
-        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
         if request.method == "GET":
             if url == f"{DRIVE_URL}/about":
                 return "about", lambda: self._about(token)
@@ -310,6 +375,74 @@ class FakeGoogle:
         ):
             return sheets_error(404, "NOT_FOUND")
         return httpx.Response(200, content=json.dumps({"sheets": file.sheets}))
+
+    def _append(self, token: str, file_id: str, request: httpx.Request) -> httpx.Response:
+        account = self.access_tokens.get(token)
+        if account is None:
+            return sheets_error(401, "UNAUTHENTICATED")
+        file = account.files.get(file_id)
+        # A file in the bin is not refused.
+        if file is None or file_id not in account.picked:
+            return sheets_error(404, "NOT_FOUND")
+        if not file.can_edit:
+            return sheets_error(403, "PERMISSION_DENIED")
+        try:
+            tab_id, rows = self._read_append(request)
+            self._refuse_tab_without_new_rows(file, tab_id)
+        except _InvalidRequestError as exc:
+            return sheets_error(400, "INVALID_ARGUMENT", str(exc))
+        # After every check: all the rows are added, or none.
+        file.rows[tab_id] += rows
+        return httpx.Response(200, json={"spreadsheetId": file.id, "replies": [{}]})
+
+    def _read_append(self, request: httpx.Request) -> tuple[int, list[list[_Json]]]:
+        """Read a body that holds one ``appendCells``, as strictly as Google does."""
+        if request.headers.get("Content-Type") != "application/json":
+            raise _InvalidRequestError("Invalid JSON payload received")
+        body = _read_object(
+            json.loads(request.content, parse_constant=_refuse_constant), required={"requests"},
+        )
+        (only_request,) = _read_list(body["requests"])
+        append = _read_object(
+            _read_object(only_request, required={"appendCells"})["appendCells"],
+            required={"rows", "fields"}, optional={"sheetId"},
+        )
+        if append["fields"] != "userEnteredValue":
+            raise _InvalidRequestError("At least one field must be listed in 'fields'")
+        tab_id = append.get("sheetId", 0)
+        if not isinstance(tab_id, int):
+            raise _InvalidRequestError("Invalid value at 'sheetId'")
+        return tab_id, [
+            [
+                _read_cell(cell)
+                for cell in _read_list(_read_object(row, required={"values"})["values"])
+            ]
+            for row in _read_list(append["rows"])
+        ]
+
+    def _refuse_tab_without_new_rows(self, file: FakeFile, tab_id: int) -> None:
+        for sheet in file.sheets:
+            properties, ranges = sheet["properties"], sheet.get("protectedRanges", [])
+            if not isinstance(properties, dict) or not isinstance(ranges, list):
+                raise AssertionError("the test's tab has another form than Google's")
+            if properties.get("sheetId", 0) != tab_id:
+                continue
+            # What Google answers to a write to a tab that is not a grid (a
+            # chart) was not asked. ``check_tab`` refuses such a tab as gone,
+            # so the write is refused like one to a tab that is gone.
+            if properties.get("sheetType") != "GRID":
+                break
+            for protected in ranges:
+                if (
+                    "endRowIndex" not in protected.get("range", {})
+                    and not protected.get("warningOnly")
+                    and not protected.get("requestingUserCanEdit")
+                ):
+                    raise _InvalidRequestError(
+                        "You are trying to edit a protected cell or object.",
+                    )
+            return
+        raise _InvalidRequestError(f"No grid with id: {tab_id}")
 
 
 @contextmanager

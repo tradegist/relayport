@@ -1,20 +1,47 @@
 """Unit tests for the tabs of a spreadsheet."""
 
-from integrations.google.errors import FileRefusedError
-from integrations.google.sheets import SheetTab, list_tabs
-from integrations.google.test_support import FakeGoogleTestCase
+from collections.abc import Iterator
+from unittest.mock import patch
+
+import httpx
+
+from integrations.google.drive import FILE_NOT_REACHABLE, FILE_VIEW_ONLY, check_spreadsheet
+from integrations.google.errors import (
+    AccessTokenRefusedError,
+    FileRefusedError,
+    GoogleClientRefusedError,
+    GoogleError,
+    GoogleNoAnswerError,
+    GoogleNotReachedError,
+    GoogleUnavailableError,
+    RowsRefusedError,
+)
+from integrations.google.http_client import GoogleAnswer
+from integrations.google.sheets import (
+    TAB_NOT_FOUND,
+    TAB_PROTECTED,
+    SheetTab,
+    append_rows,
+    check_tab,
+    list_tabs,
+)
+from integrations.google.test_support import FakeGoogleTestCase, drive_error, sheets_error
 
 _FILE = "file-id-0123456789"
 
 
-class TestListTabs(FakeGoogleTestCase):
+class _SheetTestCase(FakeGoogleTestCase):
+    """An account whose access token is ``token``, and the file it picked."""
+
     def setUp(self) -> None:
         super().setUp()
-        account = self.google.add_account("person@example.com")
-        self.google.access_tokens["token"] = account
-        self.file = account.add_file(_FILE)
-        account.picked.add(_FILE)
+        self.account = self.google.add_account("person@example.com")
+        self.google.access_tokens["token"] = self.account
+        self.file = self.account.add_file(_FILE)
+        self.account.picked.add(_FILE)
 
+
+class TestListTabs(_SheetTestCase):
     def _is_protected(self, *ranges: dict[str, object]) -> bool:
         self.file.sheets = [{
             "properties": {"sheetId": 7, "title": "T", "sheetType": "GRID"},
@@ -56,3 +83,166 @@ class TestListTabs(FakeGoogleTestCase):
     def test_file_out_of_reach(self) -> None:
         with self.assertRaises(FileRefusedError):
             list_tabs("token", "another-file-id")
+
+
+class TestCheckTab(_SheetTestCase):
+    def test_returns_the_tab(self) -> None:
+        self.assertEqual(check_tab("token", _FILE, 0).title, "Sheet1")
+
+    def test_refused_tabs(self) -> None:
+        self.file.sheets = [
+            {"properties": {"sheetId": 1, "title": "Chart", "sheetType": "OBJECT"}},
+            {"properties": {"sheetId": 2, "title": "P", "sheetType": "GRID"},
+             "protectedRanges": [{"range": {}}]},
+        ]
+        for tab_id, message in ((0, TAB_NOT_FOUND), (1, TAB_NOT_FOUND), (2, TAB_PROTECTED)):
+            with self.subTest(tab_id=tab_id), self.assertRaises(FileRefusedError) as ctx:
+                check_tab("token", _FILE, tab_id)
+            self.assertEqual(ctx.exception.user_message, message)
+
+
+class TestAppendRows(_SheetTestCase):
+    def _error_of_append(self) -> GoogleError:
+        with self.assertRaises(GoogleError) as ctx:
+            append_rows("token", _FILE, 0, [["x"]])
+        self.assertNotIn("quote", str(ctx.exception))
+        self.assertNotIn(_FILE, str(ctx.exception))
+        return ctx.exception
+
+    def test_every_kind_of_cell(self) -> None:
+        append_rows("token", _FILE, 0, [
+            ["AAPL", 1.5, True, False, None, "", 0.0], ["second row"],
+        ])
+        self.assertEqual(self.file.rows[0], [
+            [
+                {"stringValue": "AAPL"}, {"numberValue": 1.5}, {"boolValue": True},
+                {"boolValue": False}, {}, {"stringValue": ""}, {"numberValue": 0.0},
+            ],
+            [{"stringValue": "second row"}],
+        ])
+        self.assertEqual(self.google.calls["append"], 1)
+
+    def test_text_is_never_a_formula(self) -> None:
+        texts = ["=1+1", "+1", "-1", "@A1", "'=1", "=IMPORTXML(\"x\")", "12", "TRUE", "é" * 1000]
+        append_rows("token", _FILE, 0, [texts])
+        self.assertEqual(self.file.rows[0], [[{"stringValue": text} for text in texts]])
+
+    def test_time_google_gets_to_add_rows(self) -> None:
+        for arguments, expected in (({}, 60.0), ({"deadline_s": 7.0}, 7.0)):
+            with self.subTest(expected=expected), \
+                 patch("integrations.google.sheets.send_to_google") as send:
+                send.return_value = GoogleAnswer(200, b"{}")
+                append_rows("token", _FILE, 0, [["x"]], **arguments)
+                self.assertEqual(send.call_args.kwargs["deadline_s"], expected)
+
+    def test_rows_go_to_the_chosen_tab(self) -> None:
+        self.file.sheets.append({"properties": {"sheetId": 7, "title": "T", "sheetType": "GRID"}})
+        append_rows("token", _FILE, 7, [["x"]])
+        self.assertEqual(set(self.file.rows), {7})
+
+    def test_file_in_the_bin_takes_rows_and_only_the_file_check_refuses_it(self) -> None:
+        self.file.trashed = True
+        append_rows("token", _FILE, 0, [["x"]])
+        self.assertEqual(len(self.file.rows[0]), 1)
+        with self.assertRaises(FileRefusedError):
+            check_spreadsheet("token", _FILE)
+
+    def test_deleted_and_protected_tabs(self) -> None:
+        self.file.sheets = [{"properties": {"sheetId": 7, "title": "T", "sheetType": "GRID"}}]
+        self.assertIsInstance(self._error_of_append(), RowsRefusedError)
+        self.file.sheets = [{
+            "properties": {"sheetId": 0, "title": "T", "sheetType": "GRID"},
+            "protectedRanges": [{"range": {}}],
+        }]
+        self.assertIsInstance(self._error_of_append(), RowsRefusedError)
+        self.assertEqual(self.file.rows, {})
+
+    def test_fake_takes_no_rows_for_a_tab_that_check_tab_refuses_as_not_a_grid(self) -> None:
+        self.file.sheets = [{"properties": {"sheetId": 0, "title": "C", "sheetType": "OBJECT"}}]
+        with self.assertRaises(FileRefusedError):
+            check_tab("token", _FILE, 0)
+        self.assertIsInstance(self._error_of_append(), RowsRefusedError)
+        self.assertEqual(self.file.rows, {})
+
+    def test_no_rows_sends_nothing(self) -> None:
+        append_rows("token", _FILE, 0, [])
+        self.assertEqual(self.google.calls["append"], 0)
+        self.assertEqual(self.file.rows, {})
+        # The file id is still checked.
+        with self.assertRaises(FileRefusedError):
+            append_rows("token", "short", 0, [])
+
+    def test_file_that_cannot_be_written(self) -> None:
+        self.file.can_edit = False
+        error = self._error_of_append()
+        self.assertIsInstance(error, FileRefusedError)
+        self.assertEqual(getattr(error, "user_message", None), FILE_VIEW_ONLY)
+        self.account.picked.clear()
+        error = self._error_of_append()
+        self.assertEqual(getattr(error, "user_message", None), FILE_NOT_REACHABLE)
+
+    def test_what_each_refusal_means(self) -> None:
+        cases: list[tuple[httpx.Response, type[GoogleError]]] = [
+            (sheets_error(401, "UNAUTHENTICATED"), AccessTokenRefusedError),
+            (sheets_error(429, "RESOURCE_EXHAUSTED"), GoogleUnavailableError),
+            # A quota error that is a 403 is temporary, not a lack of access.
+            (drive_error(403, "rateLimitExceeded"), GoogleUnavailableError),
+            (drive_error(403, "accessNotConfigured"), GoogleClientRefusedError),
+            (sheets_error(500, "INTERNAL"), GoogleUnavailableError),
+            (httpx.Response(302), GoogleUnavailableError),
+            # These can come from a server in front of the one that adds rows:
+            # the rows may be there.
+            (httpx.Response(502, content=b"<html>"), GoogleNoAnswerError),
+            (sheets_error(503, "UNAVAILABLE"), GoogleNoAnswerError),
+            (sheets_error(504, "DEADLINE_EXCEEDED"), GoogleNoAnswerError),
+        ]
+        for response, expected in cases:
+            self.google.answer("append", response)
+            with self.subTest(status=response.status_code):
+                self.assertIs(type(self._error_of_append()), expected)
+
+    def test_request_that_did_not_leave_and_answer_that_is_lost(self) -> None:
+        self.google.answer("append", httpx.ConnectError("refused"))
+        self.assertIsInstance(self._error_of_append(), GoogleNotReachedError)
+        self.assertEqual(self.file.rows, {})
+
+        def lose_answer() -> None:
+            raise httpx.ReadTimeout("no answer")
+
+        self.google.before.clear()
+        self.google.after["append"] = lose_answer
+        self.assertIsInstance(self._error_of_append(), GoogleNoAnswerError)
+        # What makes a send without an answer different: the row is there.
+        self.assertEqual(len(self.file.rows[0]), 1)
+
+    def test_answer_that_breaks_off_counts_by_its_status(self) -> None:
+        def break_off(status: int) -> httpx.Response:
+            return httpx.Response(status, stream=_BrokenBody())
+
+        self.google.after["append"] = lambda: break_off(200)
+        append_rows("token", _FILE, 0, [["x"]])
+        cases: list[tuple[int, type[GoogleError]]] = [
+            (401, AccessTokenRefusedError), (403, GoogleUnavailableError),
+            (500, GoogleUnavailableError), (502, GoogleNoAnswerError),
+            (503, GoogleNoAnswerError), (504, GoogleNoAnswerError),
+        ]
+        self.google.after.clear()
+        for status, expected in cases:
+            def before(status: int = status) -> httpx.Response:
+                return break_off(status)
+
+            self.google.before["append"] = before
+            with self.subTest(status=status):
+                self.assertIs(type(self._error_of_append()), expected)
+
+    def test_file_id_that_is_not_one_is_never_put_in_an_address(self) -> None:
+        for file_id in ("", "short", "../../drive/v3/files", f"{_FILE}?x=1", f"{_FILE}\n"):
+            with self.subTest(file_id=file_id), self.assertRaises(FileRefusedError):
+                append_rows("token", file_id, 0, [["x"]])
+        self.assertEqual(self.google.calls["append"], 0)
+
+
+class _BrokenBody(httpx.SyncByteStream):
+    def __iter__(self) -> Iterator[bytes]:
+        yield b"{"
+        raise httpx.ReadError("connection lost")

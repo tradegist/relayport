@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass, field
 
 from .errors import FileRefusedError, GoogleUnavailableError
-from .http_client import GoogleModel, api_error, parse_answer, send_to_google
+from .http_client import DEADLINE_S, GoogleModel, api_error, parse_answer, send_to_google
 from .oauth import SPREADSHEET_MIME_TYPE
 
 DRIVE_URL = "https://www.googleapis.com/drive/v3"
@@ -15,6 +15,10 @@ FILE_ID_PATTERN = r"^[A-Za-z0-9_-]{10,200}$"
 FILE_NOT_REACHABLE = (
     "RelayPort cannot open this file: it is gone, or it was not chosen in Google's window. "
     "Choose the file again"
+)
+FILE_VIEW_ONLY = (
+    "This Google account can only view this Google Sheet. Ask its owner for the right "
+    "to edit it, or choose another one"
 )
 
 
@@ -75,7 +79,9 @@ def get_account(access_token: str) -> GoogleAccount:
     return GoogleAccount(id=user.permissionId, email=user.emailAddress)
 
 
-def check_spreadsheet(access_token: str, file_id: str) -> Spreadsheet:
+def check_spreadsheet(
+    access_token: str, file_id: str, *, deadline_s: float = DEADLINE_S,
+) -> Spreadsheet:
     """Check that *file_id* is a spreadsheet the account can write to.
 
     The id comes from the browser and is not trusted. Google accepts rows
@@ -94,6 +100,7 @@ def check_spreadsheet(access_token: str, file_id: str) -> Spreadsheet:
             "fields": "id,name,mimeType,trashed,capabilities(canEdit,canModifyContent)",
             "supportsAllDrives": "true",
         },
+        deadline_s=deadline_s,
     )
     if not answer.is_success:
         raise api_error(answer) or FileRefusedError(FILE_NOT_REACHABLE)
@@ -103,8 +110,5 @@ def check_spreadsheet(access_token: str, file_id: str) -> Spreadsheet:
     if file.trashed:
         raise FileRefusedError("This Google Sheet is in the bin. Restore it or choose another one")
     if not file.capabilities.canEdit or not file.capabilities.canModifyContent:
-        raise FileRefusedError(
-            "This Google account can only view this Google Sheet. Ask its owner for the right "
-            "to edit it, or choose another one",
-        )
+        raise FileRefusedError(FILE_VIEW_ONLY)
     return Spreadsheet(id=file.id, name=file.name)

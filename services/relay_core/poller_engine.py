@@ -31,6 +31,7 @@ from relay_core.inflight import INFLIGHT_ORDERS
 from relay_core.notifier import notify
 from relay_core.notifier.audit import log_fills
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.unsent_errors import UNSENT_ERROR_EMAILS
 from shared import Fill, RelayName, Trade, aggregate_fills, to_epoch
 
 from .relay_id import RelayId
@@ -478,6 +479,10 @@ def poll_once(
         relay_log.info("%d new fill(s) after dedup", len(new_fills))
 
         if not new_fills:
+            # Nothing to mark here, so the email can come first.
+            UNSENT_ERROR_EMAILS.tell_owner(
+                parse_errors, notifiers, relay_id=relay_id, owner_id=relay.owner_id,
+            )
             if replay and all_fills:
                 sorted_fills = sorted(all_fills, key=lambda f: f.timestamp, reverse=True)
                 replay_fills = sorted_fills[:replay]
@@ -571,6 +576,9 @@ def poll_once(
         )
 
         relay_log.info("Sent 1 webhook with %d trade(s)", len(trades))
+        UNSENT_ERROR_EMAILS.tell_owner(
+            parse_errors, notifiers, relay_id=relay_id, owner_id=relay.owner_id,
+        )
         return trades
     finally:
         if close_dedup:
