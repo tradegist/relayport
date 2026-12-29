@@ -487,6 +487,12 @@ async def _send_alert_in_a_thread(*, subject: str, body: str, key: str) -> None:
     await asyncio.to_thread(send_alert, subject=subject, body=body, key=key)
 
 
+async def _tell_owner_about_unsent_errors_in_a_thread(
+    relay_id: RelayId, errors: list[str],
+) -> None:
+    await asyncio.to_thread(_tell_owner_about_unsent_errors, relay_id, errors)
+
+
 # ── Fill helpers (pure) ──────────────────────────────────────────────
 
 def _split_stale(
@@ -823,6 +829,10 @@ class DebounceBuffer:
                 "[%s] Discarding %d parse error(s) sent with the dropped batch",
                 self._relay_id, len(parse_errors),
             )
+            # No notifier gets them now: tell the owner, as for errors without a fill.
+            self._spawn(_tell_owner_about_unsent_errors_in_a_thread(
+                self._relay_id, parse_errors,
+            ))
         if not fills:
             return
         reason = (

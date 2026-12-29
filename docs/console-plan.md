@@ -1393,7 +1393,7 @@ What was not checked:
 What was built:
 
 - **`sheets.append_rows()`**: one `batchUpdate` with one `appendCells`, by tab id, with 60 s for the whole exchange. Text is a `stringValue`, never a `formulaValue`. Only the values are written, so the user's formatting stays.
-- **An error of a request says how far it got**: nothing sent (`GoogleNotReachedError`), sent without an answer (`GoogleNoAnswerError`, a 504 included), answered but cut off (`GoogleAnswerCutOffError`, with its status). A cut-off success counts as written. The 400 of a write is `RowsRefusedError`.
+- **An error of a request says how far it got**: nothing sent (`GoogleNotReachedError`), sent without an answer (`GoogleNoAnswerError`; a 502, 503 or 504 to a write counts as this, a 500 does not: decided on 2026-12-29, not checked against the real Google), answered but cut off (`GoogleAnswerCutOffError`, with its status). A cut-off success counts as written. The 400 of a write is `RowsRefusedError`.
 - **`sheets.check_tab()`** tells a tab that is gone from one that is protected.
 - **Each request can have its own time limit**, shared between opening the connection and waiting for the answer.
 - **The fake Google takes writes** and refuses what the real one refused in the table of pull request 3. It reads the body strictly: an unknown field or kind of cell is refused.

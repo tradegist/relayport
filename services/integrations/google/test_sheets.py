@@ -157,6 +157,21 @@ class TestAppendRows(_SheetTestCase):
         self.assertIsInstance(self._error_of_append(), RowsRefusedError)
         self.assertEqual(self.file.rows, {})
 
+    def test_fake_takes_no_rows_for_a_tab_that_check_tab_refuses_as_not_a_grid(self) -> None:
+        self.file.sheets = [{"properties": {"sheetId": 0, "title": "C", "sheetType": "OBJECT"}}]
+        with self.assertRaises(FileRefusedError):
+            check_tab("token", _FILE, 0)
+        self.assertIsInstance(self._error_of_append(), RowsRefusedError)
+        self.assertEqual(self.file.rows, {})
+
+    def test_no_rows_sends_nothing(self) -> None:
+        append_rows("token", _FILE, 0, [])
+        self.assertEqual(self.google.calls["append"], 0)
+        self.assertEqual(self.file.rows, {})
+        # The file id is still checked.
+        with self.assertRaises(FileRefusedError):
+            append_rows("token", "short", 0, [])
+
     def test_file_that_cannot_be_written(self) -> None:
         self.file.can_edit = False
         error = self._error_of_append()
@@ -174,10 +189,11 @@ class TestAppendRows(_SheetTestCase):
             (drive_error(403, "rateLimitExceeded"), GoogleUnavailableError),
             (drive_error(403, "accessNotConfigured"), GoogleClientRefusedError),
             (sheets_error(500, "INTERNAL"), GoogleUnavailableError),
-            (httpx.Response(502, content=b"<html>"), GoogleUnavailableError),
-            (sheets_error(503, "UNAVAILABLE"), GoogleUnavailableError),
             (httpx.Response(302), GoogleUnavailableError),
-            # Google's front server got no answer: the rows may be there.
+            # These can come from a server in front of the one that adds rows:
+            # the rows may be there.
+            (httpx.Response(502, content=b"<html>"), GoogleNoAnswerError),
+            (sheets_error(503, "UNAVAILABLE"), GoogleNoAnswerError),
             (sheets_error(504, "DEADLINE_EXCEEDED"), GoogleNoAnswerError),
         ]
         for response, expected in cases:
@@ -207,7 +223,8 @@ class TestAppendRows(_SheetTestCase):
         append_rows("token", _FILE, 0, [["x"]])
         cases: list[tuple[int, type[GoogleError]]] = [
             (401, AccessTokenRefusedError), (403, GoogleUnavailableError),
-            (500, GoogleUnavailableError), (504, GoogleNoAnswerError),
+            (500, GoogleUnavailableError), (502, GoogleNoAnswerError),
+            (503, GoogleNoAnswerError), (504, GoogleNoAnswerError),
         ]
         self.google.after.clear()
         for status, expected in cases:

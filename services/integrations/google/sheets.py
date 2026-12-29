@@ -37,6 +37,10 @@ _TAB_FIELDS = (
 # How long Google may take to add rows. It ends a request of its own after 180 s.
 APPEND_DEADLINE_S = 60.0
 
+# To a write, these can come from a server in front of the one that adds rows,
+# after the rows were added. A 500 counts as an answer: no row was added.
+_STATUSES_THAT_MAY_FOLLOW_A_WRITE = frozenset({502, 503, 504})
+
 TAB_NOT_FOUND = "This tab is gone, or it cannot hold rows. Choose another tab"
 TAB_PROTECTED = (
     "This tab is protected: this Google account cannot add rows to it. Ask the owner of the "
@@ -164,16 +168,20 @@ def append_rows(
 
     One request, which Google applies completely or not at all. It has no way
     to recognise a request it was sent before: sent again, the rows are added
-    again.
+    again. Without rows, nothing is sent: the token and the tab are not
+    checked.
 
     Raises:
         GoogleNotReachedError: Nothing was sent.
-        GoogleNoAnswerError: The rows may have been added.
+        GoogleNoAnswerError: The rows may have been added: no answer came, or
+            a 502, 503 or 504.
         GoogleError: Any other one: Google answered and did not add them.
             ``RowsRefusedError`` and ``FileRefusedError`` are the user's to fix.
     """
     if re.fullmatch(FILE_ID_PATTERN, file_id) is None:
         raise FileRefusedError(FILE_NOT_REACHABLE)
+    if not rows:
+        return
     try:
         answer = send_to_google(
             "POST", f"{SHEETS_URL}/{file_id}:batchUpdate", access_token=access_token,
@@ -199,15 +207,14 @@ def _append_error_from_status(status: int) -> GoogleError:
     description = f"HTTP {status} without its reason"
     if status == 401:
         return AccessTokenRefusedError(description)
-    if status == 504:
+    if status in _STATUSES_THAT_MAY_FOLLOW_A_WRITE:
         return GoogleNoAnswerError(description)
     return GoogleUnavailableError(description)
 
 
 def _append_error(answer: GoogleAnswer) -> GoogleError:
-    if answer.status == 504:
-        # Google's front server got no answer from the one that adds rows.
-        return GoogleNoAnswerError("HTTP 504")
+    if answer.status in _STATUSES_THAT_MAY_FOLLOW_A_WRITE:
+        return GoogleNoAnswerError(f"HTTP {answer.status}")
     error = api_error(answer)
     if error is None:
         return FileRefusedError(

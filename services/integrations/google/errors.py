@@ -20,7 +20,10 @@ class GoogleNotReachedError(GoogleUnavailableError):
 
 
 class GoogleNoAnswerError(GoogleUnavailableError):
-    """The request was sent and no answer came. Google may have done what it asks."""
+    """The request was sent and no answer came. Google may have done what it asks.
+
+    Also a 502, 503 or 504 to a write (``sheets.append_rows``).
+    """
 
 
 class GoogleAnswerCutOffError(GoogleUnavailableError):

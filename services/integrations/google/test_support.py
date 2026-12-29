@@ -427,6 +427,11 @@ class FakeGoogle:
                 raise AssertionError("the test's tab has another form than Google's")
             if properties.get("sheetId", 0) != tab_id:
                 continue
+            # What Google answers to a write to a tab that is not a grid (a
+            # chart) was not asked. ``check_tab`` refuses such a tab as gone,
+            # so the write is refused like one to a tab that is gone.
+            if properties.get("sheetType") != "GRID":
+                break
             for protected in ranges:
                 if (
                     "endRowIndex" not in protected.get("range", {})

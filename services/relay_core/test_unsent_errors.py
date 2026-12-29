@@ -1,5 +1,6 @@
 """Tests of the email about errors that no notifier of a relay can carry."""
 
+import asyncio
 import tempfile
 import unittest
 from collections.abc import Callable
@@ -20,7 +21,7 @@ from relay_core.owner_id import OwnerId
 from relay_core.poller_engine import init_meta_db, poll_once
 from relay_core.relay_id import RelayId
 from relay_core.unsent_errors import EMAIL_INTERVAL_S, UnsentErrorEmails
-from shared import BuySell, Fill
+from shared import BuySell, Fill, to_epoch
 
 _IBKR = RelayId("ibkr")
 _KRAKEN = RelayId("kraken")
@@ -159,6 +160,13 @@ class TestEnginesTellTheOwner(unittest.IsolatedAsyncioTestCase):
             connect=AsyncMock(), on_message=on_message, event_filter=lambda _: True,
         )
 
+    def _buffer_of_fresh_fills(self, *, retry_delays_s: tuple[float, ...]) -> DebounceBuffer:
+        """A buffer whose clock is at the time of ``_make_fill()``, so that it is not stale."""
+        return DebounceBuffer(
+            _IBKR, 0, self.dedup_path, retry_delays_s=retry_delays_s,
+            clock=lambda: to_epoch(_make_fill().timestamp),
+        )
+
     def test_poll_without_a_new_fill(self) -> None:
         self._poll()
         self.assertEqual(self.events, ["email about 1"])
@@ -189,6 +197,26 @@ class TestEnginesTellTheOwner(unittest.IsolatedAsyncioTestCase):
              patch("relay_core.notifier.log_payload"):
             _send_and_mark(_IBKR, [_make_fill()], self.dedup_path, [_ERROR])
         self.assertEqual(self.events, ["email about 1"])
+
+    async def test_listener_batch_that_is_dropped(self) -> None:
+        """The send keeps failing, so the errors of the batch reach no notifier."""
+        buffer = self._buffer_of_fresh_fills(retry_delays_s=())
+        with patch("relay_core.listener_engine.notify", side_effect=RuntimeError), \
+             patch("relay_core.listener_engine._send_alert_in_a_thread", AsyncMock()), \
+             self.assertLogs("relay_core.listener_engine", "ERROR"):
+            await buffer.send_now([_make_fill()], [_ERROR])
+            await asyncio.gather(*buffer._background_tasks)
+        self.assertEqual(self.events, ["email about 1"])
+
+    async def test_no_email_while_a_failed_batch_waits_for_its_retry(self) -> None:
+        buffer = self._buffer_of_fresh_fills(retry_delays_s=(600,))
+        with patch("relay_core.listener_engine.notify", side_effect=RuntimeError), \
+             self.assertLogs("relay_core.listener_engine", "ERROR"):
+            await buffer.send_now([_make_fill()], [_ERROR])
+            await asyncio.gather(*buffer._background_tasks)
+        for timer in buffer._flush_tasks.values():
+            timer.cancel()
+        self.assertEqual(self.events, [])
 
     async def test_listener_event_without_a_fill(self) -> None:
         self._listen(OnMessageResult(fill=None, error=_ERROR))
