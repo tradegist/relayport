@@ -14,6 +14,11 @@
 
 services:
   relays:
+    # The command of services/relay_core/Dockerfile, plus --local-stack: the
+    # relay then sends made-up fills (`make fake-fill`) to the notifiers' own
+    # destinations. Never turn it into a variable, and never pass it in another
+    # compose file: on the droplet a made-up fill must not reach a real one.
+    command: ["python", "-u", "-m", "relay_core.main", "--local-stack"]
     env_file: !override
       - .env.local
     ports:

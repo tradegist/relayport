@@ -1,4 +1,5 @@
-"""Tests for ``env_files.py``: no production value may reach the local stack.
+"""Tests for ``env_files.py`` and the compose files: no production value may reach
+the local stack, and no env file may turn another stack into the local one.
 
 Everything runs in a throwaway project directory with made-up env files, never
 on those of the developer.
@@ -7,6 +8,7 @@ on those of the developer.
 import argparse
 import contextlib
 import io
+import json
 import os
 import re
 import shlex
@@ -20,12 +22,15 @@ from pathlib import Path
 
 from cli import PROJECT_DIR, encryption_key, poll, reset_db, watermark
 from cli import test_webhook as webhook_command
-from cli.core import config, set_config
+from cli.core import compose_invocation, config, set_config
 from cli.env_files import LOCAL_COMPOSE_COMMAND, load_env_of_stack, load_local_env, read_env_file
 
 _LOCAL_TEMPLATE = PROJECT_DIR / "env_examples/env.local"
 _PRODUCTION = "production-value"
 _COMPOSE_FILES = ("docker-compose.yml", "docker-compose.local.yml")
+# Tells the relay that it is on the local stack, where made-up fills go to the
+# notifiers' own destinations.
+_LOCAL_STACK_ARGUMENT = "--local-stack"
 # What the docker command needs of the environment, which each test empties.
 _DOCKER_ENV = {name: os.environ[name] for name in ("PATH", "HOME") if name in os.environ}
 
@@ -215,6 +220,29 @@ class TestLocalTemplate(unittest.TestCase):
         )
 
 
+class TestLocalStackArgument(unittest.TestCase):
+    def test_only_the_local_compose_file_passes_it(self) -> None:
+        """On the droplet a made-up fill must never reach a real destination."""
+        files = [
+            *PROJECT_DIR.glob("docker-compose*.yml"),
+            PROJECT_DIR / "services/relay_core/Dockerfile",
+        ]
+        self.assertGreater(len(files), 4)
+        self.assertEqual(
+            [file.name for file in files if _LOCAL_STACK_ARGUMENT in file.read_text()],
+            ["docker-compose.local.yml"],
+        )
+
+    def test_the_rest_of_the_local_command_is_that_of_the_image(self) -> None:
+        dockerfile = (PROJECT_DIR / "services/relay_core/Dockerfile").read_text()
+        compose_file = (PROJECT_DIR / "docker-compose.local.yml").read_text()
+        (image_command,) = re.findall(r"^CMD (\[.*\])$", dockerfile, re.MULTILINE)
+        (local_command,) = re.findall(r"^    command: (\[.*\])$", compose_file, re.MULTILINE)
+        self.assertEqual(
+            json.loads(local_command), [*json.loads(image_command), _LOCAL_STACK_ARGUMENT],
+        )
+
+
 class TestLocalComposeFile(unittest.TestCase):
     def test_every_port_is_published_on_this_machine_only(self) -> None:
         """The template's tokens and password are public."""
@@ -314,6 +342,7 @@ class TestMakefileRecipes(EnvFilesTestCase):
         """``npm`` has a stand-in too, which returns at once: the session then ends."""
         shutil.copy(self.stand_in, self.stand_in.parent / "npm")
         (self.project_dir / "services" / "console_ui").mkdir(parents=True)
+        self.write_local_env(_LOCAL_TEMPLATE.read_text() + "DEBUG_WEBHOOK_PATH=local-dev\n")
         # CONSOLE_DEPS is emptied so that make does not install the console's packages.
         records = self.run_make("dev", "CONSOLE_DEPS=")
         self.assertIn("\nDEBUG_REPLICAS=1\n", self.compose_call_of(records, "up -d --build"))
@@ -341,11 +370,13 @@ class TestMakefileRecipes(EnvFilesTestCase):
         self.assertEqual(len(targets_that_start_services), 2)
         for arguments, compose_arguments in targets_that_start_services:
             with self.subTest(target=" ".join(arguments), debug_webhook_path="set"):
-                self.write_local_env()
+                self.write_local_env(
+                    _LOCAL_TEMPLATE.read_text() + "DEBUG_WEBHOOK_PATH=local-dev\n",
+                )
                 record = self.compose_call_of(self.run_make(*arguments), compose_arguments)
                 self.assertIn("\nDEBUG_REPLICAS=1\n", record)
             with self.subTest(target=" ".join(arguments), debug_webhook_path="not set"):
-                self.write_local_env("API_TOKEN=a\nMD_API_TOKEN=b\nSITE_DOMAIN=unused\n")
+                self.write_local_env()
                 record = self.compose_call_of(self.run_make(*arguments), compose_arguments)
                 self.assertNotIn("\nDEBUG_REPLICAS=", record)
 
@@ -366,3 +397,46 @@ class TestLocalStack(EnvFilesTestCase):
         self.assertIn(" API_TOKEN: local-api-token", result.stdout)
         self.assertIn(" MD_API_TOKEN: local-md-api-token", result.stdout)
         self.assertNotIn(_PRODUCTION, result.stdout)
+
+
+@unittest.skipUnless(_has_docker_compose(), "needs Docker Compose")
+class TestStackOfEachComposeCommand(EnvFilesTestCase):
+    """Which command Compose starts the relay with. Starts nothing."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for file in PROJECT_DIR.glob("docker-compose*.yml"):
+            shutil.copy(file, self.project_dir)
+        # The worst mistake with env files: .env.local copied to the droplet
+        # twice, under its name and over .env, with a line that names the
+        # local compose file, and variables that look like the argument.
+        copied = _LOCAL_TEMPLATE.read_text() + (
+            "COMPOSE_FILE=docker-compose.yml:docker-compose.local.yml\n"
+            "LOCAL_STACK=true\n"
+            "SHARED_NETWORK=test-net\n"
+        )
+        for name in (".env", ".env.relays", ".env.local"):
+            (self.project_dir / name).write_text(copied)
+
+    def relay_command_of(self, compose_command: list[str]) -> list[str] | None:
+        """Return the command that replaces the image's own, None when nothing does."""
+        result = subprocess.run(
+            [*compose_command, "config", "--format", "json"],
+            cwd=self.project_dir, env=_DOCKER_ENV, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        command: list[str] | None = json.loads(result.stdout)["services"]["relays"].get("command")
+        return command
+
+    def test_local_stack_gets_the_argument(self) -> None:
+        command = self.relay_command_of(list(LOCAL_COMPOSE_COMMAND))
+        self.assertIn(_LOCAL_STACK_ARGUMENT, command or [])
+
+    def test_droplet_never_gets_it_whatever_its_env_files_hold(self) -> None:
+        for mode, network in (("standalone", ""), ("standalone", "test-net"), ("shared", "test-net")):
+            with self.subTest(mode=mode, network=network):
+                os.environ.update({"DEPLOY_MODE": mode, "SHARED_NETWORK": network})
+                _, file_arguments = compose_invocation()
+                self.assertIsNone(
+                    self.relay_command_of(["docker", "compose", *shlex.split(file_arguments)]),
+                )

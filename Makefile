@@ -115,7 +115,7 @@ poll: ## Trigger an immediate poll (RELAY=ibkr, IDX=1, V=1 verbose, REPLAY=N res
 	relay=$${relay:-ibkr}; \
 	CLI_ENV=$$env $(PYTHON) -m cli poll $$relay $(or $(IDX),1) $(if $(V),-v) $(if $(REPLAY),--replay $(REPLAY))
 
-fake-fill: ## Send a made-up fill through a relay's notifiers, debug mode only; local stack unless ENV=prod (RELAY=ibkr SIDE=buy SYMBOL= VOLUME= PRICE= EXEC_ID= ORDER_ID=)
+fake-fill: ## Send a made-up fill to a relay's notifiers, at their real destinations unless DEBUG_WEBHOOK_PATH is set; local stack unless ENV=prod, which needs that variable (RELAY=ibkr SIDE=buy SYMBOL= VOLUME= PRICE= EXEC_ID= ORDER_ID=)
 	@$(PYTHON) -m cli fake-fill $(if $(ENV),--env $(ENV)) $(if $(RELAY),--relay $(RELAY)) $(if $(SIDE),--side $(SIDE)) $(if $(SYMBOL),--symbol $(SYMBOL)) $(if $(VOLUME),--volume $(VOLUME)) $(if $(PRICE),--price $(PRICE)) $(if $(EXEC_ID),--exec-id $(EXEC_ID)) $(if $(ORDER_ID),--order-id $(ORDER_ID))
 
 encryption-key: ## Create the key that encrypts the secrets stored by the web console [CHANGE=1 | FINISH=1] [ENV=local]
@@ -273,7 +273,7 @@ local-down: check-local-env ## Stop local stack
 
 $(LOCAL_ENV):
 	@cp env_examples/env.local $@
-	@echo "  Created $@ from env_examples/env.local — console on, no relay connected, webhooks to the local debug inbox"
+	@echo "  Created $@ from env_examples/env.local — console on, no relay connected, no notifier"
 
 # One foreground session: the local stack, `docker compose watch` restarting a
 # service when its source changes, and the console's Vite dev server. Ctrl-C

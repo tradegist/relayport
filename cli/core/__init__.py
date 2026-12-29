@@ -345,8 +345,9 @@ def compose_invocation() -> tuple[str, str]:
     """Return ``(env_prefix, file_args)`` matching how deploy/sync invoke compose.
 
     ``env_prefix`` is the shell ``KEY='value' KEY2='value2' `` prefix.
-    ``file_args`` is the ``-f docker-compose.yml [-f overlay.yml ...] `` string
-    (or empty when no overlays apply).
+    ``file_args`` is the ``-f docker-compose.yml [-f overlay.yml ...] `` string.
+    The first file is always named: left out, Compose takes the files from a
+    ``COMPOSE_FILE`` line of ``.env``.
 
     Mirrors the construction in ``deploy.py`` / ``sync.py`` so consumers that
     enumerate containers or tail logs after a deploy (e.g. ``sanity_check``)
@@ -358,7 +359,7 @@ def compose_invocation() -> tuple[str, str]:
     if is_shared():
         overlays += "-f docker-compose.shared.yml "
     overlays += shared_network_compose_flag()
-    file_args = f"-f docker-compose.yml {overlays}" if overlays else ""
+    file_args = f"-f docker-compose.yml {overlays}"
 
     profiles = cfg.compose_profiles()
     compose_env = cfg.compose_env()

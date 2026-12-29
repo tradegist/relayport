@@ -109,9 +109,11 @@ def run(args: argparse.Namespace) -> None:
               f"{snapshot_name}.", file=sys.stderr)
         raise
 
+    # The file is always named: left out, Compose takes it from a COMPOSE_FILE
+    # in .env.
     compose_cmd = (
         f"cd {cfg.remote_dir} && COMPOSE_PROFILES='{profiles}' "
-        "docker compose up -d --force-recreate"
+        "docker compose -f docker-compose.yml up -d --force-recreate"
     )
     result = ssh_cmd(reserved_ip, compose_cmd, strict_host_check=False, capture=True)
     for line in result.stdout.strip().splitlines()[-5:]:

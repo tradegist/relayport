@@ -201,7 +201,8 @@ def _sync(args: argparse.Namespace, cfg: CoreConfig, droplet_ip: str) -> None:
     if is_shared():
         overlays += "-f docker-compose.shared.yml "
     overlays += shared_network_compose_flag()
-    compose_files = f"-f docker-compose.yml {overlays}" if overlays else ""
+    # Always named: left out, Compose takes them from a COMPOSE_FILE in .env.
+    compose_files = f"-f docker-compose.yml {overlays}"
 
     print("Pushing env files to droplet...")
     scp_file(cfg.project_dir / ".env", f"{cfg.remote_dir}/.env", droplet_ip)
