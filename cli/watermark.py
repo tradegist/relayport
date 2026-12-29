@@ -63,6 +63,6 @@ def run(args: argparse.Namespace) -> None:
         ip = env("DROPLET_IP")
         remote_cmd = (
             f"cd {REMOTE_DIR} && "
-            f"docker compose exec -T relays python3 -c '{script}'"
+            f"docker compose -f docker-compose.yml exec -T relays python3 -c '{script}'"
         )
         ssh_cmd(ip, remote_cmd)
