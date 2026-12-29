@@ -270,7 +270,7 @@ For each relay, the latest trade it sent from each source (`trade.source`), so t
 - **Made-up fills (MANDATORY)** — one rule, `made_up_fills.are_made_up_fills_accepted(is_local_stack=…)`, used by the route and by `FAKE_FILL_RELAYS`; never test for it another way.
   - **On the local stack**: always accepted, and sent to the notifiers' own destinations, unless `DEBUG_WEBHOOK_PATH` sends everything to the debug inbox.
   - **On any other stack, the droplet first**: only while `DEBUG_WEBHOOK_PATH` is set, so a made-up trade never reaches a real destination there. A new type of notifier must send to the debug inbox while it is set before it ships.
-  - **The relay knows that it is the local stack from its `--local-stack` argument**, which only `docker-compose.local.yml` passes. `main()` reads it and hands it down as `is_local_stack`, whose default is `False` everywhere. Never read it from an env var, a file or the console db: an env file can be copied to the droplet, and cannot add an argument.
+  - **The relay knows that it is the local stack from its `--local-stack` argument**, which only `docker-compose.local.yml` passes. `main()` reads it and hands it down as `is_local_stack`, which defaults to `False` wherever it has a default. Never read it from an env var, a file or the console db: an env file can be copied to the droplet, and cannot add an argument.
 
 ## Web Console (`relay_core/console/`)
 

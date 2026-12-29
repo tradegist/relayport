@@ -75,15 +75,16 @@ class RelayContainer:
     def wait_until_it_answers(self) -> str:
         """Return the address of its API."""
         ends_at = time.monotonic() + _START_TIMEOUT_S
+        last_error: httpx.HTTPError | None = None
         while time.monotonic() < ends_at and self.is_running():
             url = f"http://{_docker('port', self.name, '8000/tcp').splitlines()[0]}"
             try:
                 if httpx.get(f"{url}/health", timeout=2.0).status_code == 200:
                     return url
-            except httpx.HTTPError:
-                pass
+            except httpx.HTTPError as error:
+                last_error = error  # Not listening yet: try again.
             time.sleep(0.5)
-        pytest.fail(f"The relay did not start: {self.logs()[-2000:]}")
+        pytest.fail(f"The relay did not start (last error: {last_error!r}): {self.logs()[-2000:]}")
 
     def wait_until_it_ends(self) -> int:
         """Return its exit code."""

@@ -57,6 +57,7 @@ services/                  # Business-logic services
     context.py             # Relay context singleton
     env.py                 # get_env() / get_env_int() helpers
     registry.py            # Relay registry (RELAYS → adapter loading)
+    made_up_fills.py       # When the relay accepts made-up fills (local stack, or every notifier sent to the debug inbox)
     poller_engine.py       # Generic poller (dedup, fetch, parse, notify, mark)
     listener_engine.py     # Generic WS listener (connect, dedup, notify, reconnect)
     inflight.py            # In-flight order registry (listener/poller duplicate window)

@@ -203,7 +203,7 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make sync              Push .env + .env.relays + restart (S=service B=1 LOCAL_FILES=1 ENV=local)
   make poll              Trigger an immediate poll (RELAY=ibkr IDX=1 V=1 REPLAY=N)
   make encryption-key    Create the key that encrypts the web console's stored secrets [CHANGE=1 | FINISH=1] [ENV=local]
-  make fake-fill         Send a made-up fill through a relay's notifiers (debug mode, local stack unless ENV=prod)
+  make fake-fill         Send a made-up fill to a relay's notifiers, at their real destinations unless DEBUG_WEBHOOK_PATH is set (local stack unless ENV=prod, which needs that variable)
   make watermark-reset   Reset the timestamp from which fills are polled [RELAY=ibkr] [ENV=local]
   make sanity-check-deployment  Check the droplet's containers and logs with the claude CLI
   make reset-db          Drop dedup and metadata tables (fresh state) [ENV=local Y=1]
