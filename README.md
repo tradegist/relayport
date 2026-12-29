@@ -79,8 +79,8 @@ sudo apt-get install docker-compose-plugin && sudo apt-get install terraform
 
 ```bash
 # 1. Clone and set up
-git clone https://github.com/tradegist/ibkr_relay.git
-cd ibkr_relay
+git clone https://github.com/tradegist/relayport.git
+cd relayport
 make setup                    # Create .venv, install deps, copy env templates
 
 # 2. Configure (3 files)
