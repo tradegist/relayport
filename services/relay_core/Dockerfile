@@ -38,6 +38,8 @@ open('sqlite.tar.gz', 'wb').write(source)" \
 # sqlite_dbpage and sqlite_stmt, reading the rowid of a view, and DELETE and
 # UPDATE with a LIMIT, which cannot be turned on when compiling from this
 # source.
+# "install-dll" builds the shared library alone. "install" also compiles the
+# sqlite3 program, which the image does not use.
 RUN CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
         -DSQLITE_SECURE_DELETE \
         -DSQLITE_USE_URI \
@@ -47,7 +49,7 @@ RUN CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
         -DSQLITE_MAX_VARIABLE_NUMBER=250000" \
     LDFLAGS="-Wl,-z,relro -Wl,-z,now" \
     ./configure --prefix=/opt/sqlite --disable-static --disable-readline --column-metadata \
-    && make install \
+    && make install-dll \
     && test -f "/opt/sqlite/lib/libsqlite3.so.$SQLITE_VERSION"
 
 
