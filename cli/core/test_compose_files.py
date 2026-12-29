@@ -10,6 +10,7 @@ import os
 import re
 import subprocess
 import unittest.mock
+import urllib.error
 
 from cli.core import compose_invocation, config
 from cli.core.test_secret_files import StartServicesTestCase
@@ -90,6 +91,38 @@ class TestStartCommandsNameTheComposeFiles(StartServicesTestCase):
                 self.assertEqual("reason of the failure" in stderr.getvalue(), step == " up -d")
                 self.assertNotIn(("DELETE", "/snapshots/1"), self.api_calls)
                 self.assertTrue((self.project_dir / ".pause-state").exists())
+
+    def assert_resume_warns_against_a_second_run(self, error: type[BaseException]) -> None:
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(error):
+            self.run_resume()
+        self.assertIn("Do not run resume a second time", stderr.getvalue())
+        self.assertTrue((self.project_dir / ".pause-state").exists())
+
+    def test_resume_warns_when_the_droplet_does_not_start_in_time(self) -> None:
+        self.droplet_status = "new"
+        self.assert_resume_warns_against_a_second_run(SystemExit)
+
+    def test_resume_warns_when_env_cannot_be_pushed(self) -> None:
+        self.failing_step = "scp /opt/test-project/.env"
+        self.assert_resume_warns_against_a_second_run(SystemExit)
+        self.assertNotIn(("DELETE", "/snapshots/1"), self.api_calls)
+
+    def test_resume_warns_when_digitalocean_fails_once_the_droplet_exists(self) -> None:
+        for call, error in (
+            (("GET", "/droplets/1"), KeyboardInterrupt()),  # Ctrl-C during the wait
+            (("GET", "/droplets/1"), urllib.error.URLError("no network")),
+            (("POST", "/reserved_ips/1.2.3.4/actions"), SystemExit(1)),
+            (("DELETE", "/snapshots/1"), SystemExit(1)),
+        ):
+            with self.subTest(call=call, error=error):
+                self.api_errors = {call: error}
+                self.assert_resume_warns_against_a_second_run(type(error))
+
+    def test_resume_can_be_run_again_when_no_droplet_was_created(self) -> None:
+        self.api_errors = {("POST", "/droplets"): SystemExit(1)}
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+            self.run_resume()
+        self.assertNotIn("Do not run resume", stderr.getvalue())
 
     def test_resume_passes_the_same_variables_as_deploy(self) -> None:
         self.use_standalone_mode(shared_network="test-net")

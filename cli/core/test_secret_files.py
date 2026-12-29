@@ -40,6 +40,9 @@ class SecretFilesTestCase(unittest.TestCase):
         self.copies: dict[str, object] = {}
         # A remote step that contains this text fails.
         self.failing_step: str | None = None
+        # What run_resume's stand-in for DigitalOcean raises, by method and path.
+        self.api_errors: dict[tuple[str, str], BaseException] = {}
+        self.droplet_status = "active"
         self.use_config(files=["first", "second"])
 
     def use_config(
@@ -189,10 +192,14 @@ class StartServicesTestCase(SecretFilesTestCase):
         (self.project_dir / ".pause-state").write_text(
             f"SNAPSHOT_ID=1\nSNAPSHOT_NAME=snap\nRESERVED_IP={_IP}\nDROPLET_REGION=xyz\n"
         )
+
+        def answer(method: str, path: str, data: object = None) -> dict[str, object]:
+            if (method, path) in self.api_errors:
+                raise self.api_errors[method, path]
+            return {"ssh_keys": [], "droplet": {"id": 1, "status": self.droplet_status}}
+
         with unittest.mock.patch("cli.core.resume.time.sleep"), \
-             unittest.mock.patch("cli.core.resume.do_api", return_value={
-                 "ssh_keys": [], "droplet": {"id": 1, "status": "active"},
-             }) as do_api:
+             unittest.mock.patch("cli.core.resume.do_api", side_effect=answer) as do_api:
             try:
                 resume.run(argparse.Namespace())
             finally:
