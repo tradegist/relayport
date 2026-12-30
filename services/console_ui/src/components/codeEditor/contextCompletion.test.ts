@@ -19,10 +19,19 @@ const SEEN: SeenContext[] = [
   },
 ];
 
+/** The code without the one `|` that marks the cursor, and where it stood. */
+function readCursor(code: string): { doc: string; position: number } {
+  const [before, after, ...others] = code.split("|");
+  if (before === undefined || after === undefined || others.length > 0) {
+    throw new Error(`Mark the cursor with one "|" in: ${code}`);
+  }
+  return { doc: before + after, position: before.length };
+}
+
 /** What is suggested where `|` stands. */
 function complete(code: string, { isAsked = false } = {}): CompletionResult | null {
-  const position = code.indexOf("|");
-  const state = EditorState.create({ doc: code.replace("|", "") });
+  const { doc, position } = readCursor(code);
+  const state = EditorState.create({ doc });
   return completeContext(() => SEEN)(new CompletionContext(state, position, isAsked));
 }
 
@@ -38,8 +47,8 @@ function find(code: string, label: string): Completion {
 
 /** The code after the suggestion was chosen. */
 function choose(code: string, label: string): string {
-  const position = code.indexOf("|");
-  const view = new EditorView({ doc: code.replace("|", "") });
+  const { doc, position } = readCursor(code);
+  const view = new EditorView({ doc });
   const option = find(code, label);
   if (typeof option.apply !== "function") throw new Error("The suggestion has no code");
   option.apply(view, option, complete(code)?.from ?? position, position);
