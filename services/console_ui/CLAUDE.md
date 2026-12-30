@@ -21,20 +21,26 @@ Run from the repo root. Each installs the npm dependencies first when `package-l
 
 ```
 src/
+  routes.tsx  every address of the console, for React Router's data mode · App.tsx · main.tsx
   api/        client.ts (fetch wrapper, ApiError) · types.ts (generated contract)
-              queries/  TanStack Query hooks, one file per feature: queryClient.ts · session.ts · notifiers.ts · relays.ts · googleAccounts.ts
-  auth/       LoginPage · RequireSession
+              queries/  TanStack Query hooks, one file per feature: queryClient.ts · session.ts · notifiers.ts · relays.ts · googleAccounts.ts · sandboxCode.ts
+  auth/       LoginPage · SignInForm · RequireSession · SessionEndedCover · keptForm.ts (a form that waits behind the sign-in)
   shell/      DashboardPage (header, banners)
   components/ shared UI used by more than one feature, grouped by kind: form/ (SecretField) · status/ (Freshness)
+              unsavedChanges/ (DiscardChangesModal, useLeaveBlocker.ts) · useIsPhone.ts
               useFocusReturnOnUnmount.ts: for a dialog that is mounted open
-  notifiers/  NotifiersSection · NotifierList · NotifierDrawer · NotifierForm · ConfirmModals · DeliveryStatusCell
-              form.ts · relaysWithoutNotifier.ts · consequences.ts · deliveryStatus.ts · format.ts   ← pure logic, no React
+  notifiers/  NotifiersSection · NotifierList · NotifierDrawer · NotifierTypePicker · NotifierForm · ConfirmModals · DeliveryStatusCell
+              form.ts · newNotifierRoutes.ts · relaysWithoutNotifier.ts · consequences.ts · deliveryStatus.ts · format.ts   ← pure logic, no React
               webhook/  what only a webhook has: WebhookForm · WebhookFields · webhookValues.ts (pure logic)
-              googleSheet/  GoogleSheetNotice: where it writes, and that it cannot be edited here yet · waitingTrades.ts (texts)
-  googleAccounts/  GoogleAccountsSection · DisconnectAccountModal · RepairOutcome
+              googleSheet/  GoogleSheetForm · SheetFields (account, file) · TabSelect · ColumnsFields (code, fields, preview) · TradeFields
+                            KeptTradesSwitches · PreviewResults · KeepUnsentDaysField
+                            googleSheetValues.ts · seenTrades.ts · untrustedText.ts · waitingTrades.ts (texts)   ← pure logic, no React
+                code/  CodeEditor (CodeMirror, a file of its own in the bundle) · PlainCodeBox (stands in for it) · codeBox.ts (what both offer)
+                       contextFields.ts (what `$context` holds) · contextPaths.ts · contextReferences.ts · contextCompletion.ts   ← pure logic, no React
+  googleAccounts/  GoogleAccountsSection · DisconnectAccountModal · RepairButtons · RepairOutcome
               signIn/  googleReturn.ts (Google's answer in the address) · captureGoogleReturn.ts · returnVisit.ts · GoogleReturnPage
                        useGoogleSignIn.ts (the window) · GoogleSignInProgress · signInChannel.ts (between the two pages)
-  test/       setup.ts · fakeApi.ts · fakeGoogle.ts (Google's window and its answer) · render.tsx
+  test/       setup.ts · fakeApi.ts · fakeGoogle.ts (Google's window and its answer) · codeBox.ts (the editor) · browserKeys.ts · render.tsx
 ```
 
 ## Rules
@@ -49,7 +55,13 @@ src/
 - **One form for every type of notifier, one folder per type.** `NotifierForm` holds what all types share: name, on or off, relays, test, save, delete, server errors. `form.ts` has the logic of those fields. A type's folder (`webhook/`) brings its texts, its fields, its validation, its payloads and its map of server field errors, and renders `NotifierForm` with them. Nothing in the shared files names a field of one type. Every patch sends the stored `type`, also the on/off switch in the list; `isEmptyPatch` ignores it.
 - **Secrets are write-only — in the UI too.** The API never returns one, so there is nothing to pre-fill. A stored secret is shown through `SecretField` as "Set · ends in …" with explicit Replace / Remove. Never render a masked, pre-filled input: a blank could then mean "keep" or "erase". On save, an untouched secret must be **absent** from the patch (`toWebhookPatchPayload`), a replaced one a string, a removed one `null`.
 - **Secret inputs opt out of autofill** (`autoComplete="off"`, `data-1p-ignore`, `data-lpignore`), so a password manager does not drop the console password into a webhook secret.
-- **A Google Sheet notifier has no form yet.** Made through the API, it is listed with its file and its tab, can be paused and deleted, and its drawer says that it cannot be edited here. "Add notifier" opens the webhook form. A type without a branch in `NotifierDrawer` or `destinationLabel` fails the typecheck.
+- **"Add notifier" asks for the type first**, with an address for each form (`newNotifierRoutes.ts`), unless the API offers one type only. A type without a branch in `NotifierDrawer` or `destinationLabel` fails the typecheck.
+- **A user's code reads one object, `$context`.** `contextFields.ts` describes each of its fields, checked against the generated type: a change in `relay_core/user_code_sandbox/context.py` fails the typecheck until it is described. "Insert" always writes the full path from `$context`, whatever names the code declares.
+- **The console reads the user's code, and never runs it.** `contextReferences.ts` works on the syntax tree, for the suggestions and to underline a name that `$context` does not have. Nothing in `raw` is underlined: only the broker knows what is there.
+- **The code editor is loaded with the sheet form only** (`lazy` in `ColumnsFields`). When it cannot be loaded, `PlainCodeBox` takes its place, so everything the form does with the code goes through `codeBox.ts`. Nothing outside `CodeEditor` and the pure logic next to it may import CodeMirror. Tab leaves the editor: do not bind it.
+- **A form that holds code outlives its session** (`useKeepFormBehindSignIn`). `RequireSession` hides it with React's `Activity` and shows the sign-in over it: the same user goes on, and for anyone else the form and all cached data are dropped. It is in memory only: never in browser storage. A hidden form has no effects, so an effect must be able to stop and start again. This is also why no query is ever dropped for being unused (`gcTime` in `queryClient.ts`).
+- **The router takes one blocker at a time** (`useLeaveBlocker`), which only works in React Router's data mode. The sheet form asks before Back, a link or a reload drops its changes; the webhook form asks on Cancel only. Call `allowLeaving()` before a navigation of the form's own.
+- **The access to a Google file is the server's to judge.** The form shows its answers. It asks for the tabs once per file, since Google's checks are limited to 5 per minute and a save uses one.
 - **The list never shows a full destination URL** — host only (`destinationHost`). Webhook paths and queries carry tokens. The full URL belongs in the edit drawer.
 - **Never claim a state the console cannot back up.** No green "healthy" mark without delivery data; a test result is hidden once the form values it was obtained with change; while the data is stale (two failed fetches) the dashboard says so and dims the list.
 - **The "Last delivery" column comes from `deliveryStatus.ts`** (`findDeliveryStatus`), which reads the list response's `deliverySummaries`. `null` there means the delivery records could not be read and is shown as "Unknown", never as "No deliveries yet". A paused notifier reads "Paused" whatever its records say. The icon and colour come from a `Record` over the status kinds in `DeliveryStatusCell`; the word next to the icon carries the state.
@@ -59,8 +71,9 @@ src/
 - **Never read `popup.closed` to learn that the user gave up.** Google's file window sends an opener policy that makes it read `true` while the window is open, and the page can no longer close it (tested in Chromium and Chrome). The page says "If you closed it, start again", and gives up after ten minutes.
 - **The two pages speak through a `BroadcastChannel`** (`signInChannel.ts`), by the public `attemptId`. Every message is parsed, and one about another attempt is ignored. The return page closes itself only when the page that asked has answered; otherwise it says what to do.
 - **A page can be told that a sign-in failed although the account is connected**, so the accounts are read again after every end.
-- **Text from Google, a broker or a user is shown as text only**: file names, tab names, account addresses, errors.
-- **Forms and details are drawers with their own route** (`/notifiers/new`, `/notifiers/:id`), rendered through the dashboard's `<Outlet />`. Modals are for confirmations only. No toasts for errors: a field error goes on its field (`mapServerErrors`), anything else in an alert at the top of the form.
+- **Text from Google, a broker or a user is shown as text only**: file names, tab names, account addresses, trades, cells, code, errors. A name or a value of a trade goes through `untrustedText.ts`, which cuts it and makes invisible characters visible.
+- **Forms and details are drawers with their own route** (`/notifiers/new`, `/notifiers/:id`), rendered through the dashboard's `<Outlet />`. A drawer or a dialog gets the name of its close button from `theme.ts`. Modals are for confirmations only. No toasts for errors: a field error goes on its field (`mapServerErrors`), anything else in an alert at the top of the form.
+- **Escape closes one layer.** Mantine hears the key on `window`, for every open dialog, and React can render between two of its listeners. So a dialog over the drawer is mounted only while it is open, the drawer ignores Escape meanwhile (`closeOnEscape`), and the code editor marks itself while its suggestions are open (`data-mantine-stop-propagation`). jsdom does not show a mistake here: use `renderBetweenKeyListeners()` (`test/browserKeys.ts`) in the test, and try it in a real browser.
 - **Server validation is the authority.** The form's own validation (`validateSharedValues`, `validateWebhookValues`) only saves a round trip. Map every server field error onto the form; an error that matches no field must still be shown (`unmapped`).
 - **Never refetch under an open form.** `useNotifiers({ paused })` stops the interval and the focus refetch while a drawer route is open.
 - **The sign-in page asks for a user name and a password.** It sends the name trimmed (`signInName`) and the password exactly as typed. The API answers a wrong name and a wrong password alike, so the page says "Wrong user name or password." and must never suggest which one it was.
@@ -76,6 +89,7 @@ src/
 - **Flow tests render the whole app** (`renderConsole(path)`) against `installFakeApi()`, an in-memory console API over `fetch`. It enforces what the UI relies on: session required, CSRF header, write-only secrets, patch semantics. Assert on what was sent with `api.callsTo("PATCH /notifiers/n1")`; inject a failure with `api.respondOnce(...)` or `api.offline = true`.
 - **When the backend contract changes, update `fakeApi.ts` with it.** It is typed with the generated types, so a shape change fails the typecheck, but a behaviour change (a new rule in a handler) does not.
 - **Pure logic is tested without React** (`webhook/webhookValues.test.ts`, `relaysWithoutNotifier.test.ts`, `deliveryStatus.test.ts`, `client.test.ts`).
+- **The code editor in a test:** `writeCode()` and `readCode()` (`test/codeBox.ts`). jsdom has no layout, so typing in it is only tried in a real browser.
 - Query by role and accessible name, as an operator would find the control. `App` takes `env="test"`, which turns off Mantine's transitions and portals.
 - No real timers or sleeps: use `findBy…` / `waitFor`.
 

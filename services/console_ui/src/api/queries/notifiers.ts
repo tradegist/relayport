@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiRequest } from "../client";
@@ -8,6 +9,7 @@ import type {
   NotifierPatch,
   NotifierTestResult,
 } from "../types";
+import { GOOGLE_ACCOUNTS_KEY } from "./googleAccounts";
 import { REFRESH_INTERVAL_MS } from "./queryClient";
 
 export const NOTIFIERS_KEY = ["notifiers"] as const;
@@ -38,6 +40,14 @@ function replaceInList(
   };
 }
 
+/** Read again what a change to *notifier* changes elsewhere: each Google account lists its notifiers. */
+function refreshAfterChange(queryClient: QueryClient, notifier: Notifier | undefined): void {
+  void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
+  if (notifier?.type === "google_sheet") {
+    void queryClient.invalidateQueries({ queryKey: GOOGLE_ACCOUNTS_KEY });
+  }
+}
+
 export function useCreateNotifier() {
   const queryClient = useQueryClient();
   return useMutation({
@@ -46,7 +56,7 @@ export function useCreateNotifier() {
       queryClient.setQueryData<NotifierListResponse>(NOTIFIERS_KEY, (list) =>
         replaceInList(list, notifier),
       );
-      void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
+      refreshAfterChange(queryClient, notifier);
     },
   });
 }
@@ -60,7 +70,7 @@ export function useUpdateNotifier() {
       queryClient.setQueryData<NotifierListResponse>(NOTIFIERS_KEY, (list) =>
         replaceInList(list, notifier),
       );
-      void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
+      refreshAfterChange(queryClient, notifier);
     },
   });
 }
@@ -71,6 +81,9 @@ export function useDeleteNotifier() {
     mutationFn: (id: string) =>
       apiRequest<undefined>("DELETE", `/notifiers/${encodeURIComponent(id)}`),
     onSuccess: (_result, id) => {
+      const deleted = queryClient
+        .getQueryData<NotifierListResponse>(NOTIFIERS_KEY)
+        ?.notifiers.find((item) => item.id === id);
       queryClient.setQueryData<NotifierListResponse>(NOTIFIERS_KEY, (list) =>
         list === undefined
           ? undefined
@@ -79,7 +92,7 @@ export function useDeleteNotifier() {
               notifiers: list.notifiers.filter((item) => item.id !== id),
             },
       );
-      void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
+      refreshAfterChange(queryClient, deleted);
     },
   });
 }

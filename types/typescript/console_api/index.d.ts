@@ -46,6 +46,8 @@ export type {
   SandboxCodePreviewResult,
   SecretStatus,
   SessionResponse,
+  UserCodeContext,
+  UserCodeRelay,
   WebhookNotifierCreate,
   WebhookNotifierPatch,
   WebhookNotifierView,

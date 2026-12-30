@@ -262,6 +262,7 @@ For each relay, the latest trade it sent from each source (`trade.source`), so t
 - **A reply starts with the milliseconds the request waited for its turn**, written by the container's supervisor in front of what the run answered. `split_waited_ms` accepts a whole number of at most seven digits and nothing else, and the client never believes more than the exchange took. `run_user_code(measurement=…)` gives it to the caller.
 - **It blocks**: call it from a worker thread.
 - **`UserCodeError` and a `SheetRowError` result mean that the user's code failed**, `SandboxError` that the container did, `UserCodeRequestError` that the request breaks a limit. The message of a `SandboxError` is the relay's own and holds nothing of the user's: of a refusal by the container (`invalid_request`, `not_started`, `busy`) it keeps the code, never the text sent with it.
+- **`context.py` is what a user's code can read** (`UserCodeContext`, `$context` in the code), and a public interface: users' saved code depends on its names. Add a field, never rename or remove one. After a change run `make types`: the console's editor then fails the typecheck until it describes the field.
 - `limits.py` repeats the container's limits; `test_limits.py` compares the two. The container's own rules: `services/user_code_sandbox/CLAUDE.md`.
 
 ## Routes (`relay_core/routes/`)

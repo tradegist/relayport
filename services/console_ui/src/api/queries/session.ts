@@ -1,17 +1,38 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { apiRequest, isApiError } from "../client";
 import type { LoginRequest, SessionResponse } from "../types";
 
 export const SESSION_KEY = ["session"] as const;
+/** The id of the user whose data is in the cache. It outlives their session. */
+const DATA_OWNER_KEY = ["session", "dataOwner"] as const;
+
+/** Drop everything that was read under a session. */
+function dropUserData(queryClient: QueryClient): void {
+  queryClient.removeQueries({
+    predicate: (query) => query.queryKey[0] !== SESSION_KEY[0],
+  });
+}
+
+/** Record who is signed in. The data of anyone else is dropped. */
+function recordDataOwner(queryClient: QueryClient, session: SessionResponse): void {
+  if (queryClient.getQueryData<string>(DATA_OWNER_KEY) !== session.userId) {
+    dropUserData(queryClient);
+  }
+  queryClient.setQueryData(DATA_OWNER_KEY, session.userId);
+}
 
 /** The current session, or `null` when not signed in. */
 export function useSession() {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: SESSION_KEY,
     queryFn: async (): Promise<SessionResponse | null> => {
       try {
-        return await apiRequest<SessionResponse>("GET", "/session");
+        const session = await apiRequest<SessionResponse>("GET", "/session");
+        recordDataOwner(queryClient, session);
+        return session;
       } catch (error) {
         if (isApiError(error) && error.status === 401) return null;
         throw error;
@@ -27,6 +48,7 @@ export function useLogin() {
   return useMutation({
     mutationFn: (body: LoginRequest) => apiRequest<SessionResponse>("POST", "/session", body),
     onSuccess: (session) => {
+      recordDataOwner(queryClient, session);
       queryClient.setQueryData(SESSION_KEY, session);
     },
   });
@@ -41,10 +63,8 @@ export function useLogout() {
     // signed in and says so. A 401 (already ended) shows the login through
     // createQueryClient.
     onSuccess: () => {
-      // Drop everything that was read under the session, then show the login.
-      queryClient.removeQueries({
-        predicate: (query) => query.queryKey[0] !== SESSION_KEY[0],
-      });
+      dropUserData(queryClient);
+      // Last: this shows the login.
       queryClient.setQueryData(SESSION_KEY, null);
     },
   });

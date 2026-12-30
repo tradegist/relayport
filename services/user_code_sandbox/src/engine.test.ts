@@ -5,7 +5,10 @@ import { describeSyntaxError, parseResult } from "./engine.ts";
 import type { RunKind, RunReply, TradeResult } from "./protocol.ts";
 import { runUserCode } from "./run.ts";
 
-const TRADE = { symbol: "AAPL", volume: -3, price: 10.5, raw: { note: "a\0b", "@x": null } };
+const CONTEXT = {
+  trade: { symbol: "AAPL", volume: -3, price: 10.5, raw: { note: "a\0b", "@x": null } },
+  relay: { id: "my-relay", broker: "ibkr" },
+};
 
 /** Code that closes the function it is put in, so that `statement` runs when the code is evaluated. */
 function closeFunctionThenRun(statement: string): string {
@@ -14,10 +17,10 @@ function closeFunctionThenRun(statement: string): string {
 
 async function run(
   code: string,
-  trades: Record<string, unknown>[] = [TRADE],
+  contexts: Record<string, unknown>[] = [CONTEXT],
   kind: RunKind = "preview",
 ): Promise<RunReply> {
-  return runUserCode({ kind, code, trades });
+  return runUserCode({ kind, code, contexts });
 }
 
 async function runOne(code: string): Promise<TradeResult> {
@@ -40,26 +43,31 @@ async function errorOf(code: string): Promise<{ message: string; line: number | 
 }
 
 describe("the user's code", () => {
-  it("reads the fields of the trade and returns the cells", async () => {
-    assert.deepEqual(
-      await cellsOf("return [symbol.toLowerCase(), volume, price > 1, null, undefined]"),
-      ["aapl", -3, true, null, null],
-    );
+  it("reads $context and returns the cells", async () => {
+    const code = `
+      const { trade, relay } = $context;
+      return [trade.symbol.toLowerCase(), $context.trade.volume, relay.broker, null, undefined]`;
+    assert.deepEqual(await cellsOf(code), ["aapl", -3, "ibkr", null, null]);
   });
-  it("can reuse the name of a field for its own variable", async () => {
-    assert.deepEqual(await cellsOf("const price = 1; let symbol = 'x'; return [price, symbol]"), [
-      1,
-      "x",
-    ]);
+  it("is given one name only, so every other one is free for its own variables", async () => {
+    const own = Object.keys({ ...CONTEXT, ...CONTEXT.trade, ...CONTEXT.relay });
+    const declarations = own.map((name) => `const ${name} = typeof globalThis.${name};`).join("");
+    assert.deepEqual(
+      await cellsOf(`${declarations} return [${own.join()}]`),
+      own.map(() => "undefined"),
+    );
   });
   it("can end with a comment", async () => {
     assert.deepEqual(await cellsOf("return [1] // done"), [1]);
   });
   it("gets text with a NUL character whole, and can return it", async () => {
-    assert.deepEqual(await cellsOf("return [raw.note, raw.note.length]"), ["a\0b", 3]);
+    assert.deepEqual(
+      await cellsOf("const { raw } = $context.trade; return [raw.note, raw.note.length]"),
+      ["a\0b", 3],
+    );
   });
   it("runs once per trade, in order", async () => {
-    const reply = await run("return [n]", [{ n: 1 }, { n: 2 }]);
+    const reply = await run("return [$context.n]", [{ n: 1 }, { n: 2 }]);
     assert.deepEqual(reply, { results: [{ cells: [1] }, { cells: [2] }] });
   });
   it("returns half of a surrogate pair as a replacement character", async () => {
@@ -101,11 +109,11 @@ describe("code that fails", () => {
     );
   });
   it("stops a delivery at its first failed trade, not a preview", async () => {
-    const code = "if (n === 1) throw new Error('no'); return [n]";
-    const trades = [{ n: 0 }, { n: 1 }, { n: 2 }];
+    const code = "if ($context.n === 1) throw new Error('no'); return [$context.n]";
+    const contexts = [{ n: 0 }, { n: 1 }, { n: 2 }];
     const counts = await Promise.all(
       (["delivery", "preview"] as const).map(async (kind) => {
-        const reply = await run(code, trades, kind);
+        const reply = await run(code, contexts, kind);
         return "results" in reply ? reply.results.length : -1;
       }),
     );
@@ -130,7 +138,7 @@ describe("code that fails", () => {
 
 describe("a result that is not a row", () => {
   const refused: [string, string, RegExp][] = [
-    ["no array", "return symbol", /must return an array/],
+    ["no array", "return $context.trade.symbol", /must return an array/],
     ["nothing", "", /must return an array/],
     ["an empty array", "return []", /empty array/],
     ["too many cells", "return Array(51).fill(1)", /51 cells/],
@@ -294,11 +302,13 @@ describe("hostile code", () => {
 
   it("leaves nothing for the next trade", async () => {
     const code = `
+      const was = $context.trade.symbol
       const found = [typeof globalThis.left, [].left, ({}).left, Math.left].map(String)
       globalThis.left = Array.prototype.left = Object.prototype.left = Math.left = "left"
-      JSON.parse = () => ({ symbol: "forged" })
-      return [found.join(), symbol]`;
-    const reply = await run(code, [TRADE, TRADE, TRADE]);
+      $context.trade.symbol = "forged"
+      JSON.parse = () => ({ trade: { symbol: "forged" } })
+      return [found.join(), was]`;
+    const reply = await run(code, [CONTEXT, CONTEXT, CONTEXT]);
     const clean = { cells: ["undefined,undefined,undefined,undefined", "AAPL"] };
     assert.deepEqual(reply, { results: [clean, clean, clean] });
   });

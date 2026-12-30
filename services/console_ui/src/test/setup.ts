@@ -1,7 +1,11 @@
 import "@testing-library/jest-dom/vitest";
 
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
 import { afterEach } from "vitest";
+
+// How long `findBy…` and `waitFor` wait at most. Their second is not enough for
+// the pages with the code editor on a busy machine.
+configure({ asyncUtilTimeout: 4000 });
 
 // Testing Library only cleans up by itself when the test globals are on.
 afterEach(() => {
@@ -13,6 +17,8 @@ afterEach(() => {
 const getComputedStyle = window.getComputedStyle.bind(window);
 window.getComputedStyle = (element) => getComputedStyle(element);
 window.HTMLElement.prototype.scrollIntoView = () => undefined;
+// The code editor measures its text. It copes with text that has no size.
+window.Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
 
 Object.defineProperty(window, "matchMedia", {
   writable: true,

@@ -60,8 +60,8 @@ class TestSelectPreviewTrades(unittest.TestCase):
 
     def test_code_reads_the_broker_and_id_of_the_relay(self) -> None:
         [*_, trade] = select_preview_trades([_latest("a", _KRAKEN)], _RELAYS, None).trades
-        fields = trade.user_code_input.to_fields()
-        self.assertEqual((fields["broker"], fields["relayId"]), ("kraken", "kraken"))
+        relay = trade.user_code_input.to_context().relay
+        self.assertEqual((relay.broker, relay.id), ("kraken", "kraken"))
 
 
 class TestLargestPreviewFitsInOneRequest(unittest.TestCase):

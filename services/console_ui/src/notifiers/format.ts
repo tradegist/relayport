@@ -7,6 +7,10 @@ const BROKER_LABELS: Record<RelayName, string> = {
   kraken: "Kraken",
 };
 
+export function brokerLabel(broker: RelayName): string {
+  return BROKER_LABELS[broker];
+}
+
 function isBroker(value: string): value is RelayName {
   return Object.hasOwn(BROKER_LABELS, value);
 }

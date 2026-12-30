@@ -1,37 +1,66 @@
-import { Alert, Button, Center, Drawer, Group, Loader, Modal, Stack, Text } from "@mantine/core";
-import { useMediaQuery } from "@mantine/hooks";
+import { Alert, Button, Center, Drawer, Loader, Stack, Text } from "@mantine/core";
 import { useState } from "react";
 import { useNavigate, useParams } from "react-router";
 
 import { errorMessage } from "../api/client";
 import { useNotifiers } from "../api/queries/notifiers";
 import { useRelays } from "../api/queries/relays";
-import { GoogleSheetNotice } from "./googleSheet/GoogleSheetNotice";
+import type { Notifier } from "../api/types";
+import { useKeepFormBehindSignIn } from "../auth/keptForm";
+import { DiscardChangesModal } from "../components/unsavedChanges/DiscardChangesModal";
+import { useLeaveBlocker } from "../components/unsavedChanges/useLeaveBlocker";
+import { useIsPhone } from "../components/useIsPhone";
+import { GoogleSheetForm } from "./googleSheet/GoogleSheetForm";
+import { findTypeOfSlug } from "./newNotifierRoutes";
+import { NotifierTypePicker } from "./NotifierTypePicker";
 import { useNotifierActions } from "./useNotifierActions";
 import { WebhookForm } from "./webhook/WebhookForm";
 
+const DRAWER_WIDTHS: Record<Notifier["type"], string | number> = {
+  webhook: "md",
+  // The code next to the fields it can use.
+  google_sheet: 1100,
+};
+
 /**
- * Add or edit a notifier. Rendered by the `/notifiers/new` and
- * `/notifiers/:notifierId` routes over the dashboard, so the URL can be
- * linked to and Back closes the drawer.
+ * Add or edit a notifier. Rendered by the `/notifiers/new`,
+ * `/notifiers/new/:newType` and `/notifiers/:notifierId` routes over the
+ * dashboard, so the URL can be linked to and Back closes the drawer.
  */
 export function NotifierDrawer() {
-  const { notifierId } = useParams();
+  const { notifierId, newType } = useParams();
   const navigate = useNavigate();
-  const isPhone = useMediaQuery("(max-width: 48em)");
+  const isPhone = useIsPhone();
   // Same query as the dashboard (shared cache). Paused: no refresh under a form.
   const notifiers = useNotifiers({ paused: true });
   const relays = useRelays();
   const [dirty, setDirty] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
 
-  const close = () => void navigate("/");
+  const list = notifiers.data?.notifiers ?? [];
+  const isNew = notifierId === undefined;
+  const notifier = isNew ? null : (list.find((item) => item.id === notifierId) ?? null);
+  const availableTypes = notifiers.data?.availableTypes ?? [];
+  /** The type of the form to show. Null while the user has to choose one. */
+  const type: Notifier["type"] | null = isNew
+    ? (findTypeOfSlug(newType) ??
+      (availableTypes.length === 1 ? (availableTypes[0] ?? null) : null))
+    : (notifier?.type ?? null);
+
+  // This form holds code: it is neither left by accident nor lost with the session.
+  const holdsUnsavedCode = dirty && type === "google_sheet";
+  const leaveBlocker = useLeaveBlocker(holdsUnsavedCode);
+  useKeepFormBehindSignIn(holdsUnsavedCode);
+
+  const close = () => {
+    leaveBlocker.allowLeaving();
+    void navigate("/");
+  };
   const requestClose = () => {
     if (dirty) setConfirmingDiscard(true);
     else close();
   };
 
-  const list = notifiers.data?.notifiers ?? [];
   const runningRelays = relays.data?.relays ?? null;
   const actions = useNotifierActions({
     notifiers: list,
@@ -42,8 +71,7 @@ export function NotifierDrawer() {
     onPaused: close,
   });
 
-  const isNew = notifierId === undefined;
-  const notifier = isNew ? null : (list.find((item) => item.id === notifierId) ?? null);
+  const isAskingToDiscard = confirmingDiscard || leaveBlocker.isBlocked;
 
   let title = "Add notifier";
   let body;
@@ -68,41 +96,62 @@ export function NotifierDrawer() {
         </Button>
       </Stack>
     );
-  } else if (notifier?.type === "google_sheet") {
-    title = notifier.name;
+  } else if (type === null) {
+    body = <NotifierTypePicker availableTypes={availableTypes} />;
+  } else if (isNew && !availableTypes.includes(type)) {
     body = (
-      <GoogleSheetNotice
-        notifier={notifier}
-        onClose={close}
-        onDelete={() => {
-          actions.requestDelete(notifier);
-        }}
-      />
+      <Stack align="flex-start">
+        <Text size="sm">
+          Google Sheets are not available on this RelayPort. Its administrator has to set up Google
+          first.
+        </Text>
+        <Button variant="default" onClick={close}>
+          Back to the dashboard
+        </Button>
+      </Stack>
     );
   } else {
     if (notifier !== null) title = notifier.name;
-    body = (
-      // A webhook, or a new notifier: only a webhook can be added here. Another
-      // type fails the typecheck on this line until it has a branch above.
-      <WebhookForm
-        // A different notifier is a different form: never carry values over.
-        key={notifier?.id ?? "new"}
-        notifier={notifier}
-        allNotifiers={list}
-        relays={runningRelays}
-        debugOverrideActive={notifiers.data.debugOverrideActive}
-        onSaved={close}
-        onCancel={requestClose}
-        onDirtyChange={setDirty}
-        onDelete={
-          notifier === null
-            ? undefined
-            : () => {
-                actions.requestDelete(notifier);
-              }
-        }
-      />
-    );
+    const formProps = {
+      allNotifiers: list,
+      relays: runningRelays,
+      debugOverrideActive: notifiers.data.debugOverrideActive,
+      onSaved: close,
+      onCancel: requestClose,
+      onDirtyChange: setDirty,
+      onDelete:
+        notifier === null
+          ? undefined
+          : () => {
+              actions.requestDelete(notifier);
+            },
+    };
+    // A different notifier is a different form: never carry values over.
+    const key = notifier?.id ?? "new";
+    switch (type) {
+      case "webhook":
+        body = (
+          <WebhookForm
+            key={key}
+            notifier={notifier?.type === "webhook" ? notifier : null}
+            {...formProps}
+          />
+        );
+        break;
+      case "google_sheet":
+        if (notifier === null) title = "Add Google Sheet notifier";
+        body = (
+          <GoogleSheetForm
+            key={key}
+            notifier={notifier?.type === "google_sheet" ? notifier : null}
+            {...formProps}
+          />
+        );
+        break;
+      default:
+        // A new type fails the typecheck here until it has its form.
+        throw new Error(`No form for the type ${String(type satisfies never)}`);
+    }
   }
 
   return (
@@ -110,39 +159,25 @@ export function NotifierDrawer() {
       <Drawer
         opened
         onClose={requestClose}
+        // A question over the form takes the key for itself.
+        closeOnEscape={!isAskingToDiscard && actions.modals === null}
         position="right"
-        size={isPhone ? "100%" : "md"}
+        size={isPhone ? "100%" : DRAWER_WIDTHS[type ?? "webhook"]}
         title={title}
         styles={{ title: { fontWeight: 600 } }}
       >
         {body}
       </Drawer>
 
-      <Modal
-        opened={confirmingDiscard}
-        onClose={() => {
-          setConfirmingDiscard(false);
-        }}
-        title="Discard your changes?"
-        centered
-      >
-        <Stack>
-          <Text size="sm">The changes in this form have not been saved.</Text>
-          <Group justify="flex-end">
-            <Button
-              variant="default"
-              onClick={() => {
-                setConfirmingDiscard(false);
-              }}
-            >
-              Keep editing
-            </Button>
-            <Button color="red" onClick={close}>
-              Discard
-            </Button>
-          </Group>
-        </Stack>
-      </Modal>
+      {isAskingToDiscard && (
+        <DiscardChangesModal
+          onKeepEditing={() => {
+            setConfirmingDiscard(false);
+            leaveBlocker.stay();
+          }}
+          onDiscard={leaveBlocker.isBlocked ? leaveBlocker.leave : close}
+        />
+      )}
 
       {actions.modals}
     </>

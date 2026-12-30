@@ -16,7 +16,7 @@ from relay_core.user_code_sandbox.client import UserCodeInput
 from relay_core.user_code_sandbox.reply import Cell, SheetRow, SheetRowError
 
 # Texts that must never be in a log or an email.
-CODE = "return ['ZZ-CODE', trade.orderId];"
+CODE = "return ['ZZ-CODE', $context.trade.orderId];"
 FILE_NAME = "ZZ-FILE-NAME"
 TAB_NAME = "ZZ-TAB-NAME"
 CELL = "ZZ-CELL"

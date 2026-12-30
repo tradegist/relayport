@@ -93,7 +93,19 @@ export function useGoogleSignIn({
     if (attempt.attemptId === null) attempt.popup.close();
   }, []);
 
-  useEffect(() => abandon, [abandon]);
+  useEffect(
+    () => () => {
+      if (attemptRef.current === null) return;
+      abandon();
+      // The form can come back: it was hidden behind the sign-in to RelayPort.
+      setState({
+        step: "failed",
+        message: "Your session ended meanwhile. Start again.",
+        isCancelledByUser: false,
+      });
+    },
+    [abandon],
+  );
 
   const fail = (message: string, { isCancelledByUser = false } = {}) => {
     abandon();

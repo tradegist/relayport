@@ -35,8 +35,9 @@ from relay_core.notifier.webhook.settings import (
     check_header_value,
 )
 from relay_core.relay_id import RelayId
+from relay_core.user_code_sandbox.context import UserCodeContext
 from relay_core.user_code_sandbox.reply import Cell
-from shared import RelayName, Source, Trade
+from shared import RelayName, Source
 
 from .auth.settings import MAX_PASSWORD_LENGTH
 
@@ -417,14 +418,12 @@ SampleTradeName = Literal["stock_buy", "stock_sell", "option", "crypto"]
 
 
 class PreviewSampleTrade(BaseModel):
-    """An invented trade. The code reads the fields of ``trade``, ``broker`` and ``relayId``."""
+    """An invented trade, as the code reads it."""
 
     model_config = _SANDBOX_CODE_CONFIG
 
     name: SampleTradeName
-    broker: RelayName
-    relayId: RelayId
-    trade: Trade = Field(repr=False)
+    context: UserCodeContext = Field(repr=False)
 
 
 class PreviewLatestTrade(BaseModel):
@@ -434,8 +433,9 @@ class PreviewLatestTrade(BaseModel):
 
     # Development only: sent with the fake-fill route.
     isMadeUp: bool
-    # ``raw`` is the first fill's, while the amounts cover ``fillCount`` fills.
-    trade: Trade = Field(repr=False)
+    # What the code reads. The trade's ``raw`` is the first fill's, while the
+    # amounts cover ``fillCount`` fills.
+    context: UserCodeContext = Field(repr=False)
 
 
 class RelayPreviewTrades(BaseModel):

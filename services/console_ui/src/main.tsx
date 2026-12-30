@@ -5,11 +5,12 @@ import "@mantine/core/styles.css";
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { BrowserRouter } from "react-router";
+import { createBrowserRouter } from "react-router";
 
 import { createQueryClient } from "./api/queries/queryClient";
 import { App } from "./App";
 import { startReturnVisit } from "./googleAccounts/signIn/returnVisit";
+import { buildRoutes } from "./routes";
 
 // Must match `base` in vite.config.ts and the Caddy route.
 const BASENAME = "/console";
@@ -22,10 +23,11 @@ if (root === null) throw new Error("index.html has no #root element");
 const googleReturnVisit =
   capturedGoogleReturn === null ? null : startReturnVisit(capturedGoogleReturn);
 
+// A data router: only one can hold the user on a form with unsaved changes.
+const router = createBrowserRouter(buildRoutes(googleReturnVisit), { basename: BASENAME });
+
 createRoot(root).render(
   <StrictMode>
-    <BrowserRouter basename={BASENAME}>
-      <App queryClient={createQueryClient()} googleReturnVisit={googleReturnVisit} />
-    </BrowserRouter>
+    <App router={router} queryClient={createQueryClient()} />
   </StrictMode>,
 );

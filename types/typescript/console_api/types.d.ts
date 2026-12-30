@@ -244,7 +244,14 @@ export interface RelayPreviewTrades {
  */
 export interface PreviewLatestTrade {
   isMadeUp: boolean;
+  context: UserCodeContext;
+}
+/**
+ * ``$context``, for one run of the code. The code runs once for each trade.
+ */
+export interface UserCodeContext {
   trade: Trade;
+  relay: UserCodeRelay;
 }
 /**
  * Aggregated trade (one or more fills for the same order).
@@ -293,13 +300,18 @@ export interface OptionContract {
   type: "call" | "put";
 }
 /**
- * An invented trade. The code reads the fields of ``trade``, ``broker`` and ``relayId``.
+ * The relay a trade came from.
+ */
+export interface UserCodeRelay {
+  id: string;
+  broker: RelayName;
+}
+/**
+ * An invented trade, as the code reads it.
  */
 export interface PreviewSampleTrade {
   name: SampleTradeName;
-  broker: RelayName;
-  relayId: string;
-  trade: Trade;
+  context: UserCodeContext;
 }
 export interface SandboxCodePreviewRequest {
   sandboxCode: string;

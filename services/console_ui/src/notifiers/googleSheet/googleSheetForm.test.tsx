@@ -1,0 +1,931 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+import { openSignInChannel } from "../../googleAccounts/signIn/signInChannel";
+import { findCodeEditor, readCode, writeCode } from "../../test/codeBox";
+import type { FakeApi } from "../../test/fakeApi";
+import { envRelay, installFakeApi, makeContext, makeGoogleSheetNotifier } from "../../test/fakeApi";
+import {
+  ACCESS_ENDED,
+  installFakePopups,
+  makeGoogleAccount,
+  returnFromGoogle,
+  SECRET_MARK,
+} from "../../test/fakeGoogle";
+import { renderConsole } from "../../test/render";
+import { MAX_CODE_BYTES, STARTING_CODE } from "./googleSheetValues";
+
+const NEW_FORM = "/notifiers/new/google-sheet";
+const TABS = "POST /google/connections/connection-1/sheets/get-tabs";
+const PREVIEW = "POST /sandbox-code/preview";
+const HTML = '<img src=x onerror="alert(1)">';
+
+type User = ReturnType<typeof renderConsole>["user"];
+
+beforeAll(async () => {
+  // Loaded with the first form otherwise, which can take longer than a test waits.
+  await import("./code/CodeEditor");
+});
+
+/** A button of the form: the dashboard behind it can have one of the same name. */
+function button(name: string | RegExp) {
+  return within(screen.getByRole("dialog")).getByRole("button", { name });
+}
+
+function tabField() {
+  return screen.findByRole("combobox", { name: /^Tab/ });
+}
+
+/** An empty form, with the editor loaded. */
+async function openNewForm(options: Parameters<typeof installFakeApi>[0] = { notifiers: [] }) {
+  const api = installFakeApi(options);
+  const popups = installFakePopups();
+  const page = renderConsole(NEW_FORM);
+  await findCodeEditor();
+  await screen.findByRole("combobox", { name: "Fields of" });
+  return { api, popups, ...page };
+}
+
+/** The form of a saved notifier, whose account is connected unless `endedAt` is set. */
+async function openSavedForm(
+  notifier = makeGoogleSheetNotifier(),
+  { endedAt = null, prepare }: { endedAt?: string | null; prepare?: (api: FakeApi) => void } = {},
+) {
+  const api = installFakeApi({ notifiers: [notifier] });
+  api.google.accounts = [makeGoogleAccount({ endedAt })];
+  prepare?.(api);
+  const popups = installFakePopups();
+  const page = renderConsole(`/notifiers/${notifier.id}`);
+  await findCodeEditor();
+  return { api, popups, ...page };
+}
+
+async function chooseFile(user: User, popups: ReturnType<typeof installFakePopups>) {
+  await user.click(button(/^Choose a(nother)? (Google Sheet|file)$/));
+  await screen.findByText(/^Finish in Google's window/);
+  const popup = popups.at(-1);
+  if (popup === undefined) throw new Error("No window was opened");
+  returnFromGoogle(popup.address);
+  await screen.findByText("Trades 2026 · person@example.com");
+}
+
+async function chooseTab(user: User, name: string) {
+  await user.click(await tabField());
+  await user.click(await screen.findByRole("option", { name }));
+}
+
+/** Everything a new notifier needs. */
+async function fillForm(user: User, popups: ReturnType<typeof installFakePopups>) {
+  await user.type(screen.getByLabelText(/^Name/), "Journal");
+  await chooseFile(user, popups);
+  await chooseTab(user, "Fills");
+}
+
+describe("adding a Google Sheet notifier", () => {
+  it("goes from the dashboard to a saved notifier", async () => {
+    const api = installFakeApi({ notifiers: [] });
+    const popups = installFakePopups();
+    const { user } = renderConsole("/");
+    await user.click(await screen.findByRole("link", { name: "Add notifier" }));
+    await user.click(await screen.findByRole("link", { name: "Google Sheet" }));
+
+    // Nothing has to be written to start: the box holds an example that works.
+    expect(await readCode()).toBe(STARTING_CODE);
+    await fillForm(user, popups);
+    const code = "return [$context.trade.symbol];";
+    await writeCode(code);
+    await user.click(button("Run preview"));
+    expect(await screen.findByRole("table", { name: "Rows of the preview" })).toBeInTheDocument();
+    await user.click(button("Add a test row"));
+    expect(await screen.findByText("Test row added")).toBeInTheDocument();
+    await user.click(button("Add notifier"));
+
+    expect(await screen.findByRole("link", { name: "Journal" })).toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    const settings = {
+      connectionId: "connection-1",
+      fileId: "file-9",
+      tabId: 7,
+      sandboxCode: code,
+      keepUnsentDays: 7,
+    };
+    const payload = {
+      type: "google_sheet",
+      name: "Journal",
+      enabled: true,
+      relays: null,
+      settings,
+    };
+    expect(api.callsTo("POST /notifiers/test")[0]?.body).toEqual(payload);
+    expect(api.callsTo("POST /notifiers")[0]?.body).toEqual(payload);
+    // The account on the dashboard is up to date too.
+    expect(await screen.findByText("Used by: Journal")).toBeInTheDocument();
+  });
+
+  it("asks Google for a file, and says what RelayPort gets access to first", async () => {
+    const { api, user, popups } = await openNewForm();
+    expect(
+      screen.getByText(/access to read and change that whole file, and no other file/),
+    ).toBeInTheDocument();
+
+    await chooseFile(user, popups);
+
+    expect(api.callsTo("POST /google/sign-in")[0]?.body).toEqual({
+      purpose: "choose_spreadsheet",
+      connectionId: null,
+    });
+    expect(api.callsTo(TABS)[0]?.body).toEqual({ fileId: "file-9" });
+  });
+
+  it("forgets the tab when another file is chosen", async () => {
+    const { api, user, popups } = await openSavedForm();
+    expect(await tabField()).toHaveValue("Journal tab");
+
+    await chooseFile(user, popups);
+
+    expect(api.callsTo("POST /google/sign-in")[0]?.body).toMatchObject({
+      connectionId: "connection-1",
+    });
+    expect(await tabField()).toHaveValue("");
+    await user.click(button("Save changes"));
+    expect(await screen.findByText("Choose a tab")).toBeInTheDocument();
+    expect(api.callsTo("PATCH /notifiers/s1")).toHaveLength(0);
+  });
+
+  it("is not sent while something is missing, and goes to what is", async () => {
+    const { api, user } = await openNewForm();
+    await user.type(screen.getByLabelText(/^Name/), "Journal");
+    await user.click(button("Add notifier"));
+
+    const choose = button("Choose a Google Sheet");
+    expect(choose).toHaveAccessibleDescription("Choose a Google Sheet");
+    await waitFor(() => {
+      expect(choose).toHaveFocus();
+    });
+    expect(api.callsTo("POST /notifiers")).toHaveLength(0);
+  });
+
+  it("ignores the end of a sign-in that another form started", async () => {
+    const { user } = await openNewForm();
+    await user.click(button("Choose a Google Sheet"));
+    await screen.findByText(/^Finish in Google's window/);
+
+    const channel = openSignInChannel(() => undefined);
+    channel.send({
+      kind: "ended",
+      attemptId: "attempt-of-another-form",
+      end: {
+        kind: "completed",
+        result: {
+          connection: makeGoogleAccount(),
+          spreadsheet: { id: "file-of-another-form", name: "Another file" },
+          fileProblems: [],
+        },
+      },
+    });
+    // The page answers its own end: once it has, the other message was read too.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    channel.close();
+
+    expect(screen.queryByText(/Another file/)).not.toBeInTheDocument();
+    expect(screen.getByText(/^Finish in Google's window/)).toBeInTheDocument();
+  });
+
+  it("says why Google's window did not open", async () => {
+    const { user } = await openNewForm();
+    vi.spyOn(window, "open").mockReturnValue(null);
+    await user.click(button("Choose a Google Sheet"));
+    expect(await screen.findByText(/Your browser blocked Google's window/)).toBeInTheDocument();
+  });
+
+  it("keeps no code, token, state or trade in the browser's storage, address or log", async () => {
+    const logs = (["log", "info", "warn", "error", "debug"] as const).map((name) =>
+      vi.spyOn(console, name).mockImplementation(() => undefined),
+    );
+    const { user, popups } = await openNewForm();
+    await fillForm(user, popups);
+    await writeCode("return ['MY-CODE'];");
+    await user.click(button("Run preview"));
+    await screen.findByRole("table");
+
+    expect([localStorage.length, sessionStorage.length]).toEqual([0, 0]);
+    expect(screen.getByTestId("location")).toHaveTextContent(NEW_FORM);
+    expect(window.location.href).not.toMatch(/MY-CODE|ACME|SECRET/);
+    expect(JSON.stringify(logs.flatMap((log) => log.mock.calls))).not.toMatch(
+      new RegExp(`MY-CODE|ACME|${SECRET_MARK}`),
+    );
+    expect(document.body.textContent).not.toContain(SECRET_MARK);
+  });
+});
+
+describe("the tab of the chosen file", () => {
+  it("can be a hidden one, but not one the user cannot edit", async () => {
+    const { user } = await openSavedForm(undefined, {
+      prepare: (api) => {
+        api.google.tabs = [
+          { id: 0, title: "Journal tab", isHidden: false, isProtected: false },
+          { id: 1, title: "Fills", isHidden: true, isProtected: false },
+          { id: 2, title: "Totals", isHidden: false, isProtected: true },
+        ];
+      },
+    });
+    await user.click(await tabField());
+    await user.click(
+      await screen.findByRole("option", { name: "Totals (protected, you cannot edit it)" }),
+    );
+    expect(await tabField()).toHaveValue("Journal tab");
+    await user.click(screen.getByRole("option", { name: "Fills (hidden)" }));
+    expect(await tabField()).toHaveValue("Fills (hidden)");
+  });
+
+  it("is asked for again when it is gone", async () => {
+    await openSavedForm(undefined, {
+      prepare: (api) => {
+        api.google.tabs = [{ id: 7, title: "Fills", isHidden: false, isProtected: false }];
+      },
+    });
+    expect(await tabField()).toHaveValue("");
+    expect(await tabField()).toHaveAccessibleDescription(
+      'The tab "Journal tab" is gone. Choose another one.',
+    );
+  });
+
+  it("is asked for again when it was protected meanwhile", async () => {
+    await openSavedForm(undefined, {
+      prepare: (api) => {
+        api.google.tabs = [
+          { id: 0, title: "Journal tab", isHidden: false, isProtected: true },
+          { id: 7, title: "Fills", isHidden: false, isProtected: false },
+        ];
+      },
+    });
+    expect(await tabField()).toHaveAccessibleDescription(
+      'You cannot edit the tab "Journal tab". Choose another one.',
+    );
+  });
+
+  it("says what to do when the file has none left, and finds a new one", async () => {
+    const { api, user } = await openSavedForm(undefined, {
+      prepare: (fake) => {
+        fake.google.tabs = [];
+      },
+    });
+    const noTab =
+      "This file has no tab that can hold rows. Add one in Google Sheets, then reload the tabs.";
+    expect(await screen.findByText(noTab)).toBeInTheDocument();
+
+    api.google.tabs = [{ id: 3, title: "New one", isHidden: false, isProtected: false }];
+    await user.click(button("Reload tabs"));
+    await waitFor(() => {
+      expect(screen.queryByText(noTab)).not.toBeInTheDocument();
+    });
+    await chooseTab(user, "New one");
+    expect(await tabField()).toHaveValue("New one");
+  });
+
+  it("shows that the tabs are loading, and why they could not be", async () => {
+    let release: () => void = () => undefined;
+    const { user } = await openSavedForm(undefined, {
+      prepare: (api) => {
+        release = api.holdOnce(TABS);
+        api.respondOnce(TABS, {
+          status: 429,
+          body: { error: "Too many file checks" },
+          headers: { "Retry-After": "40" },
+        });
+      },
+    });
+    expect(await screen.findByText("Loading the tabs…")).toBeInTheDocument();
+    release();
+    expect(
+      await screen.findByText("Too many file checks. You can try again in 40 seconds."),
+    ).toBeInTheDocument();
+
+    await user.click(button("Try again"));
+    expect(await tabField()).toHaveValue("Journal tab");
+  });
+
+  it("offers another file when this one is gone", async () => {
+    await openSavedForm(undefined, {
+      prepare: (api) => {
+        api.respondOnce(TABS, { status: 400, body: { error: "The file is in the bin" } });
+      },
+    });
+    expect(await screen.findByText("The file is in the bin")).toBeInTheDocument();
+    expect(button("Choose another file")).toBeEnabled();
+  });
+});
+
+describe("the Google account of a saved notifier", () => {
+  it.each([
+    ["Reconnect Google", "reconnect"],
+    ["Choose any Google Sheet", "choose_spreadsheet"],
+  ])("is repaired with %j, and the notifier keeps its file", async (repair, purpose) => {
+    const { api, user, popups } = await openSavedForm(undefined, {
+      endedAt: "2026-05-01T00:00:00Z",
+    });
+    expect(
+      await screen.findByText("RelayPort no longer has access to this Google account."),
+    ).toBeInTheDocument();
+    // Google would refuse: the tabs are not even asked for.
+    expect(api.callsTo(TABS)).toHaveLength(0);
+
+    await user.click(button(repair));
+    await screen.findByText(/^Finish in Google's window/);
+    returnFromGoogle(popups[0]?.address ?? "", {
+      code: `${SECRET_MARK}-code`,
+      ...(purpose === "reconnect" ? {} : { picked_file_ids: "file-of-any-kind" }),
+    });
+
+    expect(await screen.findByText("person@example.com is connected again")).toBeInTheDocument();
+    expect(await tabField()).toHaveValue("Journal tab");
+    expect(api.callsTo("POST /google/sign-in")[0]?.body).toEqual({
+      purpose,
+      connectionId: "connection-1",
+    });
+    // Neither the file nor the tab changed: there is nothing to save.
+    await user.click(button("Save changes"));
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+    expect(api.callsTo("PATCH /notifiers/s1")).toHaveLength(0);
+  });
+
+  it("whose access ends while the tabs are read offers the repairs", async () => {
+    await openSavedForm(undefined, {
+      prepare: (api) => {
+        api.respondOnce(TABS, { status: 409, body: { error: ACCESS_ENDED } });
+        // Google said so just now: the next list of accounts has it.
+        const release = api.holdOnce(TABS);
+        void Promise.resolve().then(async () => {
+          await waitFor(() => {
+            expect(api.callsTo(TABS)).toHaveLength(1);
+          });
+          api.google.accounts = [makeGoogleAccount({ endedAt: "2026-05-01T00:00:00Z" })];
+          release();
+        });
+      },
+    });
+    await waitFor(() => {
+      expect(button("Reconnect Google")).toBeInTheDocument();
+    });
+  });
+
+  it("that was disconnected asks for the file again", async () => {
+    await openSavedForm(undefined, {
+      prepare: (api) => {
+        api.google.accounts = [];
+      },
+    });
+    expect(
+      await screen.findByText(
+        "This Google account is not connected. Choose the Google Sheet again.",
+      ),
+    ).toBeInTheDocument();
+    expect(button("Choose another file")).toBeEnabled();
+  });
+});
+
+describe("the fields next to the code", () => {
+  const latest = (raw: Record<string, unknown>, fillCount = 1) => [
+    { isMadeUp: false, context: makeContext({ symbol: "MINE", raw, fillCount }) },
+  ];
+
+  async function openWithTrades(raw: Record<string, unknown>, fillCount = 1) {
+    const api = installFakeApi({ notifiers: [] });
+    api.latestTrades.ibkr = latest(raw, fillCount);
+    const { user } = renderConsole(NEW_FORM);
+    await findCodeEditor();
+    const chooser = await screen.findByRole("combobox", { name: "Fields of" });
+    return { api, user, chooser };
+  }
+
+  it("are those of the user's latest trade first, raw included, with their values", async () => {
+    const { user, chooser } = await openWithTrades({ accountId: "UXXXXXXX", "Trade ID": 5 });
+    expect(chooser).toHaveValue("IBKR · flex · MINE");
+    const raw = within(
+      screen.getByRole("region", { name: "raw: what the broker sent, IBKR · flex" }),
+    );
+    expect(raw.getByText("raw.accountId")).toBeInTheDocument();
+    expect(raw.getByText('"UXXXXXXX"')).toBeInTheDocument();
+
+    await user.click(chooser);
+    await user.click(screen.getByRole("option", { name: /^Crypto/ }));
+    expect(await screen.findByText('"BTC/EUR"')).toBeInTheDocument();
+    expect(screen.queryByText('"UXXXXXXX"')).not.toBeInTheDocument();
+  });
+
+  it("are put into the code where the cursor is, by their full path", async () => {
+    const { user } = await openWithTrades({ "Trade ID": 5 });
+    await writeCode("return [");
+    await user.click(button("Insert $context.trade.symbol"));
+    await user.click(button('Insert $context.trade.raw["Trade ID"]'));
+
+    expect(await readCode()).toBe('return [$context.trade.symbol, $context.trade.raw["Trade ID"]');
+    expect((await findCodeEditor()).hasFocus).toBe(true);
+    expect(
+      screen.getByText('$context.trade.raw["Trade ID"] was inserted in your code'),
+    ).toBeInTheDocument();
+  });
+
+  it("are put after the last value of the example at first", async () => {
+    const { user } = await openWithTrades({});
+    await user.click(button("Insert $context.trade.fee"));
+    expect(await readCode()).toContain("relay.broker, $context.trade.fee];");
+  });
+
+  it("can be searched", async () => {
+    const { user } = await openWithTrades({ accountId: "UXXXXXXX" });
+    await user.type(screen.getByRole("textbox", { name: "Find a field" }), "ACCOUNT");
+    expect(screen.getByText("raw.accountId", { exact: false })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /symbol/ })).not.toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: "Find a field" }), "zzz");
+    expect(screen.getByText("No field has this in its name.")).toBeInTheDocument();
+  });
+
+  it("say what raw holds of a trade with several fills", async () => {
+    await openWithTrades({}, 2);
+    expect(screen.getByText(/^This trade has 2 fills\./)).toHaveTextContent(
+      "raw is from the first one, while price, volume, cost and fee cover them all.",
+    );
+  });
+
+  it("show HTML of a broker as text", async () => {
+    await openWithTrades({ [HTML]: HTML });
+    expect(screen.getByText(JSON.stringify(HTML))).toBeInTheDocument();
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("are those of the samples before the first trade", async () => {
+    await openNewForm();
+    expect(
+      screen.getByText(/^No trade received yet\. You can use the samples below\./),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: "Fields of" })).toHaveValue(
+      "Stock, bought · IBKR flex",
+    );
+  });
+
+  it("can be loaded again, while the code can be written without them", async () => {
+    const api = installFakeApi({ notifiers: [] });
+    api.respondOnce("GET /sandbox-code/preview-trades", {
+      status: 500,
+      body: { error: "Server broke" },
+    });
+    const { user } = renderConsole(NEW_FORM);
+    expect(await screen.findByText("Could not load your trades.")).toBeInTheDocument();
+    await writeCode("return [1];");
+    await user.click(button("Try again"));
+    expect(await screen.findByRole("combobox", { name: "Fields of" })).toBeInTheDocument();
+    expect(await readCode()).toBe("return [1];");
+  });
+
+  it("no longer hold the trades of a relay that stops keeping them", async () => {
+    const { api, user, chooser } = await openWithTrades({ accountId: "UXXXXXXX" });
+    const keeps = screen.getByRole("switch", {
+      name: /^Keep the latest trades of IBKR for the preview/,
+    });
+    expect(keeps).toBeChecked();
+    expect(keeps).toHaveAccessibleName(/Turning it off deletes them\.$/);
+
+    api.respondOnce("PATCH /relays/ibkr", {
+      status: 429,
+      body: { error: "Too many changes" },
+      headers: { "Retry-After": "60" },
+    });
+    await user.click(keeps);
+    expect(
+      await screen.findByText("Too many changes. You can try again in 60 seconds."),
+    ).toBeInTheDocument();
+    expect(keeps).toBeChecked();
+
+    await user.click(keeps);
+    await waitFor(() => {
+      expect(keeps).not.toBeChecked();
+    });
+    expect(api.callsTo("PATCH /relays/ibkr").at(-1)?.body).toEqual({ keepsLatestTrade: false });
+    expect(chooser).toHaveValue("Stock, bought · IBKR flex");
+    expect(screen.getByText(/RelayPort does not keep your latest trades/)).toBeInTheDocument();
+  });
+});
+
+describe("the code box", () => {
+  it("names a field that does not exist, with its line, and lets it be saved", async () => {
+    const { api, user, popups } = await openNewForm();
+    await fillForm(user, popups);
+    await writeCode("const { trade } = $context;\nreturn [trade.simbol];");
+    expect(await screen.findByText(/has no field/)).toHaveTextContent(
+      "Line 2: the trade has no field simbol, so it is always empty.",
+    );
+    expect(document.querySelector(".cm-unknownField")).toHaveTextContent("simbol");
+
+    await user.click(button("Add notifier"));
+    await screen.findByRole("link", { name: "Journal" });
+    expect(api.callsTo("POST /notifiers")).toHaveLength(1);
+  });
+
+  it("counts the bytes, and refuses too many before anything is sent", async () => {
+    const { api, user } = await openNewForm();
+    await writeCode("é".repeat(MAX_CODE_BYTES / 2 + 1));
+    expect(screen.getByText("10,242 of 10,240 bytes")).toBeInTheDocument();
+
+    await user.click(button("Run preview"));
+    expect(await screen.findByText("The code is longer than 10,240 bytes")).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Code" })).toBeInvalid();
+    expect(api.callsTo(PREVIEW)).toHaveLength(0);
+  });
+});
+
+describe("the preview", () => {
+  const trade = {
+    relayId: "ibkr",
+    broker: "ibkr" as const,
+    source: "flex" as const,
+    symbol: "MINE",
+    timestamp: "2026-01-05T10:30:00",
+    fillCount: 1,
+    sampleName: null,
+    isMadeUp: false,
+  };
+
+  async function runPreview(
+    prepare: (api: FakeApi) => void = () => undefined,
+    options?: Parameters<typeof installFakeApi>[0],
+  ) {
+    const page = await openNewForm(options);
+    prepare(page.api);
+    await page.user.click(button("Run preview"));
+    return page;
+  }
+
+  it("shows the user's trades first, marks a made-up one, then the samples", async () => {
+    const api = installFakeApi({ notifiers: [] });
+    api.latestTrades.ibkr = [
+      { isMadeUp: false, context: makeContext({ symbol: "MINE" }) },
+      {
+        isMadeUp: true,
+        context: makeContext({ symbol: "FAKE", source: "commissionReportEvent" }),
+      },
+    ];
+    const { user } = renderConsole(NEW_FORM);
+    await findCodeEditor();
+    await user.click(button("Run preview"));
+
+    const table = await screen.findByRole("table", { name: "Rows of the preview" });
+    expect(
+      within(table)
+        .getAllByRole("rowheader")
+        .map((cell) => cell.textContent),
+    ).toEqual([
+      "IBKR · flex · MINE",
+      "IBKR · commissionReportEvent · FAKE (made up)",
+      "Sample: Stock, bought",
+      "Sample: Crypto",
+    ]);
+    expect(screen.getByText("Nothing is written to your sheet.")).toBeInTheDocument();
+  });
+
+  it("numbers the columns, and shows every kind of cell as text", async () => {
+    await runPreview((api) => {
+      api.runCode = () => ({
+        results: [
+          { trade, cells: [HTML, 1.5, true, null], error: null },
+          { trade: { ...trade, fillCount: 2 }, cells: ["=1+1"], error: null },
+        ],
+      });
+    });
+    const table = within(await screen.findByRole("table"));
+    expect(table.getAllByRole("columnheader").map((cell) => cell.textContent)).toEqual([
+      "Trade",
+      "1",
+      "2",
+      "3",
+      "4",
+    ]);
+    const [, first, second] = table.getAllByRole("row");
+    expect(
+      within(first as HTMLElement)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ).toEqual([HTML, "1.5", "TRUE", ""]);
+    expect(second).toHaveTextContent("=1+1");
+    expect(document.querySelector("img")).toBeNull();
+    expect(screen.getByText(/^When a trade has several fills,/)).toBeInTheDocument();
+  });
+
+  it("shows the line of an error on one trade, and the rows of the others", async () => {
+    await runPreview((api) => {
+      api.runCode = () => ({
+        results: [
+          { trade, cells: null, error: { message: `TypeError ${HTML}`, line: 3 } },
+          { trade, cells: ["fine"], error: null },
+        ],
+        leftOutTradeCount: 2,
+      });
+    });
+    expect(await screen.findByText(`Line 3: TypeError ${HTML}`)).toBeInTheDocument();
+    expect(screen.getByRole("cell", { name: "fine" })).toBeInTheDocument();
+    expect(screen.getByText("1 row. The code failed on 1 trade")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "2 of your latest trades were left out: a preview runs a limited number of trades.",
+      ),
+    ).toBeInTheDocument();
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it.each([
+    [{ message: "Unexpected token", line: 2 }, "Line 2: Unexpected token"],
+    [{ message: "The code took too long", line: null }, "The code took too long"],
+  ])("shows one error and no table when the code did not run", async (error, text) => {
+    await runPreview((api) => {
+      api.runCode = () => ({ results: [], error });
+    });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The code did not run");
+    expect(alert).toHaveTextContent(text);
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [503, undefined, "The sandbox is not running", "The sandbox is not running"],
+    [429, "20", "Too many previews", "Too many previews. You can try again in 20 seconds."],
+  ])("says why there is none (%i), and keeps the code", async (status, wait, error, text) => {
+    await runPreview((api) => {
+      api.respondOnce(PREVIEW, {
+        status,
+        body: { error },
+        ...(wait === undefined ? {} : { headers: { "Retry-After": wait } }),
+      });
+    });
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    expect(await readCode()).toBe(STARTING_CODE);
+  });
+
+  it("puts a refusal of the code on the code", async () => {
+    await runPreview((api) => {
+      api.respondOnce(PREVIEW, {
+        status: 400,
+        body: { error: "Invalid request", fields: { sandboxCode: "The code is too long" } },
+      });
+    });
+    expect(await screen.findByText("The code is too long")).toBeInTheDocument();
+    expect(await screen.findByRole("textbox", { name: "Code" })).toBeInvalid();
+    expect(screen.queryByText("Invalid request")).not.toBeInTheDocument();
+  });
+
+  it("says that it is old once the code changed, until it runs again", async () => {
+    const { user } = await runPreview();
+    await screen.findByRole("table");
+    const isOld = "The code changed since this preview. Run it again.";
+    expect(screen.queryByText(isOld)).not.toBeInTheDocument();
+
+    await writeCode("return [2];");
+    expect(await screen.findByText(isOld)).toBeInTheDocument();
+    await user.click(button("Run preview"));
+    await waitFor(() => {
+      expect(screen.queryByText(isOld)).not.toBeInTheDocument();
+    });
+  });
+
+  it("runs on the trades of the chosen relays only", async () => {
+    const { api, user } = await openNewForm({
+      notifiers: [],
+      relays: [envRelay("ibkr"), envRelay("kraken")],
+    });
+    await user.click(screen.getByRole("radio", { name: "Only selected relays" }));
+    await user.click(screen.getByRole("checkbox", { name: "Kraken" }));
+    expect(screen.queryByRole("switch", { name: /latest trades of IBKR/ })).not.toBeInTheDocument();
+    await user.click(button("Run preview"));
+    await screen.findByRole("table");
+    expect(api.callsTo(PREVIEW)[0]?.body).toEqual({
+      sandboxCode: STARTING_CODE,
+      relays: ["kraken"],
+    });
+
+    await user.click(screen.getByRole("radio", { name: /^All relays/ }));
+    expect(
+      await screen.findByText("The relays changed since this preview. Run it again."),
+    ).toBeInTheDocument();
+  });
+
+  it("is a list of cards on a phone, with the fields folded", async () => {
+    vi.spyOn(window, "matchMedia").mockImplementation(
+      (query) =>
+        ({
+          matches: query.includes("max-width"),
+          media: query,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    const api = installFakeApi({ notifiers: [] });
+    const { user } = renderConsole(NEW_FORM);
+    await findCodeEditor();
+    const showFields = await screen.findByRole("button", { name: "Show the trade's fields" });
+    expect(showFields).toHaveAttribute("aria-expanded", "false");
+    await user.click(showFields);
+    expect(button("Hide the trade's fields")).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByRole("combobox", { name: "Fields of" })).toBeInTheDocument();
+
+    api.runCode = () => ({ results: [{ trade, cells: ["one", "two"], error: null }] });
+    await user.click(button("Run preview"));
+    expect(await screen.findByText("IBKR · flex · MINE")).toBeInTheDocument();
+    expect(screen.getByText("two")).toBeInTheDocument();
+    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+  });
+});
+
+describe("a save the server refuses", () => {
+  it.each([
+    ["name", () => screen.getByLabelText(/^Name/)],
+    ["settings.connectionId", () => button("Choose another file")],
+    ["settings.fileId", () => button("Choose another file")],
+    ["settings.tabId", () => screen.getByRole("combobox", { name: /^Tab/ })],
+    ["settings.sandboxCode", () => screen.getByRole("textbox", { name: "Code" })],
+    ["settings.keepUnsentDays", () => screen.getByLabelText(/^Keep unsent trades for/)],
+  ])("because of %s shows it there, as text, and goes there", async (field, getControl) => {
+    const { api, user, popups } = await openNewForm();
+    await fillForm(user, popups);
+    const message = `Refused ${HTML}`;
+    api.respondOnce("POST /notifiers", {
+      status: 400,
+      body: { error: "Invalid request", fields: { [field]: message } },
+    });
+    await user.click(button("Add notifier"));
+
+    expect(await screen.findByText(message)).toBeInTheDocument();
+    const control = getControl();
+    expect(control).toHaveAttribute("aria-invalid", "true");
+    expect(control).toHaveAccessibleDescription(expect.stringContaining(message) as string);
+    await waitFor(() => {
+      expect(control).toHaveFocus();
+    });
+    expect(screen.queryByText("Invalid request")).not.toBeInTheDocument();
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it.each([
+    [
+      { status: 400, body: { error: "x", fields: { "settings.other": "Odd" } } },
+      "settings.other: Odd",
+    ],
+    [
+      {
+        status: 409,
+        body: { error: "This notifier was changed meanwhile. Reload it and try again" },
+      },
+      "This notifier was changed meanwhile. Reload it and try again",
+    ],
+    [
+      {
+        status: 429,
+        body: { error: "Too many changes" },
+        headers: { "Retry-After": "120" },
+      },
+      "Too many changes. You can try again in 2 minutes.",
+    ],
+    [{ status: 503, body: { error: "The sandbox is busy" } }, "The sandbox is busy"],
+  ])("for another reason shows it at the top", async (canned, text) => {
+    const { api, user } = await openSavedForm();
+    await tabField();
+    await writeCode("return [1];");
+    api.respondOnce("PATCH /notifiers/s1", canned);
+    await user.click(button("Save changes"));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(text);
+    await waitFor(() => {
+      expect(alert).toHaveFocus();
+    });
+    expect(await readCode()).toBe("return [1];");
+  });
+
+  it("because the access just ended offers the repairs", async () => {
+    const { api, user } = await openSavedForm();
+    await tabField();
+    await writeCode("return [1];");
+    api.google.accounts = [makeGoogleAccount({ endedAt: "2026-05-01T00:00:00Z" })];
+    api.respondOnce("PATCH /notifiers/s1", {
+      status: 400,
+      body: { error: "Invalid request", fields: { "settings.connectionId": ACCESS_ENDED } },
+    });
+    await user.click(button("Save changes"));
+    await waitFor(() => {
+      expect(button("Reconnect Google")).toBeInTheDocument();
+    });
+  });
+});
+
+describe("the test row", () => {
+  it("shows that it can take a while, then why it failed", async () => {
+    const { api, user } = await openSavedForm();
+    await tabField();
+    api.testResult = { ok: false, detail: `Google refused ${HTML}`, durationMs: 5 };
+    const release = api.holdOnce("POST /notifiers/s1/test");
+    await user.click(button("Add a test row"));
+    expect(
+      await screen.findByText("Adding the row. This can take up to 15 seconds."),
+    ).toBeInTheDocument();
+    release();
+    expect(await screen.findByText("The test row was not added")).toBeInTheDocument();
+    expect(screen.getByText(new RegExp("Google refused <img"))).toBeInTheDocument();
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("goes to the debug inbox while that is on, and the form says so", async () => {
+    await openSavedForm(undefined, {
+      prepare: (api) => {
+        api.debugOverrideActive = true;
+      },
+    });
+    expect(
+      screen.getByText(/The debug inbox is on: the row goes there, and Google is not contacted\./),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("editing a Google Sheet notifier", () => {
+  it("sends the whole choice when a part of it changed, and nothing else", async () => {
+    const saved = makeGoogleSheetNotifier();
+    const { api, user } = await openSavedForm(saved);
+    expect(await tabField()).toHaveValue("Journal tab");
+    await writeCode("return ['new'];");
+    await user.click(button("Save changes"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+    const { connectionId, fileId, tabId, keepUnsentDays } = saved.settings;
+    expect(api.callsTo("PATCH /notifiers/s1")[0]?.body).toEqual({
+      type: "google_sheet",
+      settings: { connectionId, fileId, tabId, keepUnsentDays, sandboxCode: "return ['new'];" },
+    });
+  });
+
+  it("shows the last problem as text", async () => {
+    await openSavedForm(
+      makeGoogleSheetNotifier({
+        lastProblem: { at: new Date().toISOString(), message: `The tab ${HTML} is gone` },
+      }),
+    );
+    expect(screen.getByRole("note", { name: /^Last problem/ })).toHaveTextContent(
+      `The tab ${HTML} is gone`,
+    );
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("says what fewer days do to the trades that wait, and what is kept elsewhere", async () => {
+    const saved = makeGoogleSheetNotifier({ waitingTradeCount: 4 });
+    const { user } = await openSavedForm(saved);
+    const days = screen.getByLabelText(/^Keep unsent trades for/);
+    expect(screen.getByText(/tries again for this long/)).toBeInTheDocument();
+    expect(screen.getByText(/a log of all fills, kept for 30 days/)).toBeInTheDocument();
+
+    await user.clear(days);
+    await user.type(days, "0");
+    expect(
+      screen.getByText("When you save, all 4 trades that wait are given up."),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^Each trade is sent once and not kept for later/)).toBeInTheDocument();
+
+    await user.clear(days);
+    await user.type(days, "31");
+    await user.click(button("Save changes"));
+    expect(await screen.findByText("Enter a number of days from 0 to 30")).toBeInTheDocument();
+  });
+});
+
+describe("the controls of the form", () => {
+  it("all have a name", async () => {
+    const { user } = await openSavedForm(makeGoogleSheetNotifier({ relays: ["ibkr"] }));
+    await tabField();
+    await user.click(button("Run preview"));
+    await screen.findByRole("table", { name: "Rows of the preview" });
+    const drawer = within(screen.getByRole("dialog", { name: "Journal" }));
+    const controls = (
+      ["button", "textbox", "combobox", "switch", "radio", "checkbox", "link"] as const
+    ).flatMap((role) => drawer.queryAllByRole(role));
+
+    expect(controls.length).toBeGreaterThan(20);
+    // The arrows of the number of days are for the mouse: the field has the arrow keys.
+    const reached = controls.filter((control) => control.tabIndex !== -1);
+    for (const control of reached) expect(control).toHaveAccessibleName();
+  });
+
+  it("can all be reached with the Tab key, the code box included", async () => {
+    const { user } = await openNewForm();
+    const drawer = screen.getByRole("dialog", { name: "Add Google Sheet notifier" });
+    screen.getByLabelText(/^Name/).focus();
+    const seen = new Set<Element>();
+    for (let step = 0; step < 80 && !seen.has(button("Add notifier")); step += 1) {
+      await user.tab();
+      if (document.activeElement !== null) seen.add(document.activeElement);
+    }
+    for (const name of ["Choose a Google Sheet", "Run preview", "Add a test row", "Cancel"]) {
+      expect(seen).toContain(button(name));
+    }
+    expect(seen).toContain(await screen.findByRole("textbox", { name: "Code" }));
+    expect(drawer).toContainElement(document.activeElement as HTMLElement);
+  });
+});

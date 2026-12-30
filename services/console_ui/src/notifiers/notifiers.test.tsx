@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { renderBetweenKeyListeners } from "../test/browserKeys";
 import { envRelay, installFakeApi, makeGoogleSheetNotifier, makeNotifier } from "../test/fakeApi";
 import { renderConsole } from "../test/render";
 
@@ -118,6 +119,7 @@ describe("notifier list", () => {
 
     await user.click(await screen.findByRole("link", { name: "Add notifier" }));
     const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.click(within(drawer).getByRole("link", { name: "Webhook" }));
     await user.type(within(drawer).getByLabelText(/^Name/), "Second account hook");
     await user.type(within(drawer).getByLabelText(/^URL/), "https://new.example.com/hook");
     await user.type(within(drawer).getByLabelText(/^Signing secret/), "a-signing-secret-1234");
@@ -356,18 +358,6 @@ describe("a Google Sheet notifier", () => {
     },
   );
 
-  it("opens a drawer that says it cannot be edited, never the webhook form", async () => {
-    installFakeApi({ notifiers: [prod, sheet] });
-    renderConsole("/notifiers/s1");
-
-    const drawer = await screen.findByRole("dialog", { name: "Journal" });
-
-    expect(within(drawer).getByText(/cannot be edited here yet/)).toBeInTheDocument();
-    expect(within(drawer).getByText("Trades 2026 › Journal tab")).toBeInTheDocument();
-    expect(within(drawer).queryByLabelText(/^URL/)).not.toBeInTheDocument();
-    expect(within(drawer).queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
-  });
-
   it("is deleted from its drawer", async () => {
     const api = installFakeApi({ notifiers: [prod, sheet] });
     const { user } = renderConsole("/notifiers/s1");
@@ -442,6 +432,55 @@ describe("deleting a notifier", () => {
   });
 });
 
+describe("choosing the type of a new notifier", () => {
+  it("offers a webhook and a Google Sheet, each with what it does", async () => {
+    installFakeApi();
+    const { user } = renderConsole("/notifiers/new");
+
+    const drawer = within(await screen.findByRole("dialog", { name: "Add notifier" }));
+    expect(drawer.getByRole("link", { name: "Webhook" })).toHaveAccessibleDescription(
+      "Sends each trade to a URL, as signed JSON.",
+    );
+    const sheetCard = drawer.getByRole("link", { name: "Google Sheet" });
+    expect(sheetCard).toHaveAccessibleDescription("Adds one row per trade to a Google Sheet.");
+    await user.click(sheetCard);
+
+    expect(
+      await screen.findByRole("dialog", { name: "Add Google Sheet notifier" }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("location")).toHaveTextContent("/notifiers/new/google-sheet");
+  });
+
+  it("is skipped while Google is not set up", async () => {
+    const api = installFakeApi();
+    api.google.isSetUp = false;
+    renderConsole("/notifiers/new");
+
+    expect(await screen.findByLabelText(/^URL/)).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Google Sheet" })).not.toBeInTheDocument();
+  });
+
+  it("says who can set up Google at the address of the sheet form", async () => {
+    const api = installFakeApi();
+    api.google.isSetUp = false;
+    const { user } = renderConsole("/notifiers/new/google-sheet");
+
+    expect(
+      await screen.findByText(
+        "Google Sheets are not available on this RelayPort. Its administrator has to set up Google first.",
+      ),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Back to the dashboard" }));
+    expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+  });
+
+  it("is asked for again at an address that names no type", async () => {
+    installFakeApi();
+    renderConsole("/notifiers/new/fax");
+    expect(await screen.findByRole("link", { name: "Webhook" })).toBeInTheDocument();
+  });
+});
+
 describe("adding a notifier", () => {
   it("creates the notifier and returns to the dashboard", async () => {
     const api = installFakeApi({ notifiers: [] });
@@ -449,6 +488,7 @@ describe("adding a notifier", () => {
 
     await user.click(await screen.findByRole("link", { name: "Add notifier" }));
     const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.click(within(drawer).getByRole("link", { name: "Webhook" }));
     expect(screen.getByTestId("location")).toHaveTextContent("/notifiers/new");
 
     await user.type(within(drawer).getByLabelText(/^Name/), "New hook");
@@ -473,7 +513,7 @@ describe("adding a notifier", () => {
 
   it("does not send an incomplete form", async () => {
     const api = installFakeApi({ notifiers: [] });
-    const { user } = renderConsole("/notifiers/new");
+    const { user } = renderConsole("/notifiers/new/webhook");
 
     const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
     await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
@@ -492,7 +532,7 @@ describe("adding a notifier", () => {
         fields: { "settings.url": "URL has no host" },
       },
     });
-    const { user } = renderConsole("/notifiers/new");
+    const { user } = renderConsole("/notifiers/new/webhook");
 
     const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
     await user.type(within(drawer).getByLabelText(/^Name/), "New hook");
@@ -511,7 +551,7 @@ describe("adding a notifier", () => {
       status: 500,
       body: { error: "Internal server error" },
     });
-    const { user } = renderConsole("/notifiers/new");
+    const { user } = renderConsole("/notifiers/new/webhook");
 
     const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
     await user.type(within(drawer).getByLabelText(/^Name/), "New hook");
@@ -524,7 +564,7 @@ describe("adding a notifier", () => {
 
   it("asks before discarding a form that was filled in", async () => {
     installFakeApi({ notifiers: [] });
-    const { user } = renderConsole("/notifiers/new");
+    const { user } = renderConsole("/notifiers/new/webhook");
 
     const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
     await user.type(within(drawer).getByLabelText(/^Name/), "Half-typed");
@@ -540,6 +580,46 @@ describe("adding a notifier", () => {
     await waitFor(() => {
       expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
     });
+  });
+});
+
+describe("Escape in the drawer", () => {
+  beforeEach(renderBetweenKeyListeners);
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const QUESTION = { name: "Discard your changes?" };
+
+  it("asks before it drops changes, and closes only the question the next time", async () => {
+    installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/notifiers/n1");
+    const name = await screen.findByLabelText(/^Name/);
+    await user.type(name, " changed");
+
+    await user.keyboard("{Escape}");
+    expect(await screen.findByRole("dialog", QUESTION)).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", QUESTION)).not.toBeInTheDocument();
+    });
+    expect(name).toHaveValue(`${prod.name} changed`);
+    expect(screen.getByTestId("location")).toHaveTextContent("/notifiers/n1");
+  });
+
+  it("closes the question about a deletion, and not the form behind it", async () => {
+    installFakeApi({ notifiers: [prod] });
+    const { user } = renderConsole("/notifiers/n1");
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    const question = { name: `Delete "${prod.name}"?` };
+    await screen.findByRole("dialog", question);
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", question)).not.toBeInTheDocument();
+    });
+    expect(screen.getByTestId("location")).toHaveTextContent("/notifiers/n1");
   });
 });
 
@@ -706,7 +786,7 @@ describe("test delivery", () => {
 
   it("tests a notifier that is not saved yet with the submitted values", async () => {
     const api = installFakeApi({ notifiers: [] });
-    const { user } = renderConsole("/notifiers/new");
+    const { user } = renderConsole("/notifiers/new/webhook");
 
     const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
     await user.type(within(drawer).getByLabelText(/^Name/), "New hook");

@@ -936,7 +936,7 @@ Every notifier, every connected Google account and every delivery record belongs
 
 ### Using it
 
-Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASSWORD`. The page lists the notifiers; a row opens a side panel to edit one, and **Add notifier** opens the same panel empty.
+Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASSWORD`. The page lists the notifiers; a row opens a side panel to edit one, and **Add notifier** opens the same panel empty. When [Google accounts](#google-accounts) are set up, it first asks what to add: a webhook, or a [Google Sheet notifier](#google-sheet-notifiers).
 
 - **The list shows only the host of each destination.** A webhook URL often carries a token in its path, so the full URL appears only in the edit panel.
 - **Stored secrets are never shown.** The signing secret reads "Set · ends in a3f9"; **Replace** is the only way to change it. Leaving it alone keeps it.
@@ -1071,14 +1071,12 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 
 ### Latest trades and the preview of sandbox code
 
-> **Not visible in the console yet.** The API below is there, the screens are not ([plan](docs/console-plan.md)).
-
-For a [Google Sheet notifier](#google-sheet-notifiers), a user writes a little JavaScript that turns a trade into the row of a sheet. To write it, they need to see what their trades really hold: `raw` differs per broker and per source.
+For a [Google Sheet notifier](#google-sheet-notifiers), a user writes a little JavaScript that turns a trade into the row of a sheet. To write it, they need to see what their trades really hold: `raw` differs per broker and per source. The form of the notifier shows both below.
 
 **The latest trade.** With the console enabled, the relay keeps the latest trade it sent from each source (such as `flex` and `commissionReportEvent` for IBKR), for each relay. It is stored encrypted in the deliveries db, and only the relay's owner can read it.
 
 - The next trade from the same source replaces it. A trade over 32 KB is not kept: the earlier one stays.
-- **It can be turned off per relay** (`PATCH /relays/{id}`), which deletes what is stored for that relay. It is on by default.
+- **It can be turned off per relay**, in the form of a Google Sheet notifier or with `PATCH /relays/{id}`, which deletes what is stored for that relay. It is on by default.
 - Replays, test deliveries and preliminary fills are never kept.
 - When it cannot be stored, the trade is delivered all the same.
 - When a relay is removed from `RELAYS`, its latest trades are deleted at the next start. Whether it keeps them is remembered.
@@ -1091,10 +1089,10 @@ curl -s "$BASE/sandbox-code/preview-trades" -b "$AUTH"
 
 curl -s -X POST "$BASE/sandbox-code/preview" -b "$AUTH" \
   -H 'X-RelayPort-Console: 1' -H 'Content-Type: application/json' \
-  -d '{"sandboxCode": "return [symbol, volume, raw.accountId ?? null]", "relays": null}'
+  -d '{"sandboxCode": "const { trade } = $context; return [trade.symbol, trade.volume, trade.raw.accountId]", "relays": null}'
 ```
 
-- The code is the body of a function, at most 10 KB. The fields of the trade are its variables, with `broker` and `relayId`. It returns the cells of one row.
+- The code is the body of a function, at most 10 KB. It reads the trade and its relay from [`$context`](#google-sheet-notifiers), and returns the cells of one row.
 - `relays` is `null` for the latest trades of all your relays, a list of relay ids, or `[]` for the invented trades only.
 - `results` has one entry per trade, with its `cells` or an `error` (`message`, `line`). When the code fails as a whole, for instance because it does not parse, `results` is empty and the `error` is at the top.
 - At most 25 trades fit in one run. `leftOutTradeCount` says how many of the oldest did not.
@@ -1113,9 +1111,7 @@ curl -s -X POST "$BASE/sandbox-code/preview" -b "$AUTH" \
 
 ### Google accounts
 
-> **An account cannot be connected from the console yet** ([plan](docs/console-plan.md)): that is done through the API below. The console lists the connected accounts, repairs their access and disconnects them.
-
-A user connects a Google account by signing in at Google and choosing one Google Sheet there. RelayPort then has write access to that file and to no other file of the account. It cannot see the rest of the user's Drive.
+A user connects a Google account by signing in at Google and choosing one Google Sheet there, in the form of a [Google Sheet notifier](#google-sheet-notifiers). RelayPort then has write access to that file and to no other file of the account. It cannot see the rest of the user's Drive.
 
 **What the host sets up once.** In [Google Cloud](https://console.cloud.google.com/), in a project of its own:
 
@@ -1146,17 +1142,44 @@ What to know:
 
 ### Google Sheet notifiers
 
-> **No form in the console yet** ([plan](docs/console-plan.md)). One is created and changed through the API; the console lists it with its file and tab, and can pause and delete it.
+A Google Sheet notifier adds one row per trade to a tab of a Google Sheet, through a [connected account](#google-accounts). You choose the columns by writing a few lines of JavaScript, which return the cells of the row.
 
-A Google Sheet notifier adds one row per trade to a tab of a Google Sheet, through a [connected account](#google-accounts). The user's code returns the cells of the row.
+**To add one**, once the host has set up [Google accounts](#google-accounts):
 
-```bash
-curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
-  -H 'X-RelayPort-Console: 1' -H 'Content-Type: application/json' \
-  -d '{"type": "google_sheet", "name": "Journal", "enabled": true, "relays": null,
-       "settings": {"connectionId": "...", "fileId": "...", "tabId": 0, "keepUnsentDays": 7,
-                    "sandboxCode": "return [timestamp, symbol, side, volume, price]"}}'
+1. In the console, click **Add notifier**, then **Google Sheet**.
+2. Give it a name, and choose the relays it applies to.
+3. Click **Choose a Google Sheet**. Google opens in a window of its own (allow pop-ups for the console): sign in, and pick one file. RelayPort gets access to that file only.
+4. Choose the **tab** that gets the rows. After a change in Google Sheets, click **Reload tabs**.
+5. Write the **code**. The form starts with an example that works. Next to it are the fields of your latest trades, `raw` included, with their values: **Insert** puts one into the code. The editor suggests the same fields while you type.
+6. Click **Run preview** to see the rows that the code gives for your latest trades and for four invented ones. Nothing is written to the sheet.
+7. Say for how many days a trade is kept when its row cannot be written (0 to 30, 7 by default).
+8. Click **Add a test row** to write one real row, then **Add notifier**.
+
+**The code** is the body of a function that runs once for each trade. What it can read is in `$context`:
+
+| Name             | What it holds                                                                                                                                                                                                                        |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `$context.trade` | The trade, with the fields of the [CommonFill contract](#commonfill-contract): `symbol`, `side`, `volume`, `price`, … `option` is empty for anything but an option. `raw` is what the broker sent, and differs per broker and source |
+| `$context.relay` | The relay the trade came from: `id` and `broker`                                                                                                                                                                                     |
+
+```js
+const { trade, relay } = $context;
+
+return [
+  trade.timestamp,
+  trade.symbol,
+  trade.volume,
+  trade.price,
+  trade.raw.accountId,
+  relay.broker,
+];
 ```
+
+- **A field that does not exist gives an empty cell**, not an error. The form underlines a name that `$context` does not have. It cannot do that inside `raw`.
+- **Use `?.` for what a trade may not have**: `trade.option?.strike`. Without it the code fails on every trade that is not an option. **Insert** and the suggestions add it.
+- **When your session ends while you write**, sign in on the same page: the code is still there. It is kept in the page only, so closing or reloading the tab loses it, and the browser asks first.
+
+What to know:
 
 - **What a save checks:** the code parses, the account is yours, and the file and the tab can be written to. Only what changed is checked. When Google or the sandbox does not answer, nothing is saved (`502`, `503` or `504`). A `409` means that the notifier was changed meanwhile, that Google is not set up, or that the access to the account ended: the message says which. An error that a setting can fix names it: `settings.sandboxCode`, `settings.connectionId`, `settings.fileId` or `settings.tabId`.
 - **Text stays text.** A cell that starts with `=` is written as it is, never as a formula. A cell is a text, a number, a boolean or empty.
@@ -1164,10 +1187,21 @@ curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
 - **It writes trades only**, through the [trade queue](#the-trade-queue). Preliminary fills and errors are not written. `make poll REPLAY=N` adds the rows again.
 - **A file in the bin, or that you can only view, gets no rows.** The trades wait, and are written once it is restored, for as long as the notifier keeps them.
 - **`lastProblem`** in its API view says what keeps the trades from being written, or is `null`. **`waitingTradeCount`** says how many trades wait, or is `null` when that could not be read.
-- **After a disconnect** the notifier has no account: choose the sheet again with a `PATCH` of its `settings`. Its trades wait meanwhile.
+- **After a disconnect** the notifier has no account: choose the sheet again in its form. Its trades wait meanwhile.
 - **A test** adds one real row, with a text in the first cell. It does not run the code.
 - **While `DEBUG_WEBHOOK_PATH` is set**, the code runs, the rows go to the debug inbox and Google is not contacted.
 - **Limits:** 10 KB of code, 20 saves and tests per user and minute, and 5 per minute that choose another account, file or tab, counted with the lists of tabs.
+
+**Through the API**, where `connectionId`, `fileId` and `tabId` come from the sign-in and from the list of tabs:
+
+```bash
+# BASE and AUTH as in the example at the end of this section
+curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
+  -H 'X-RelayPort-Console: 1' -H 'Content-Type: application/json' \
+  -d '{"type": "google_sheet", "name": "Journal", "enabled": true, "relays": null,
+       "settings": {"connectionId": "...", "fileId": "...", "tabId": 0, "keepUnsentDays": 7,
+                    "sandboxCode": "const { trade } = $context; return [trade.timestamp, trade.symbol, trade.volume]"}}'
+```
 
 ### API
 
@@ -1588,7 +1622,8 @@ make sanity-check-deployment
 - [x] Env file split (`.env` + `.env.droplet` + `.env.relays`)
 - [ ] Health monitoring / alerting
 - [x] Web console — manage notifiers from a web UI, behind `WEB_CONSOLE_ENABLED` ([plan](docs/console-plan.md))
-- [ ] Web console — delivery history, Google Sheet notifier, trades, alerts and relays
+- [x] Google Sheet notifier — one row per trade, with columns the user writes in JavaScript
+- [ ] Web console — delivery history, trades, alerts and relays
 - [x] Kraken crypto exchange adapter (REST poller + WS v2 listener)
 - [ ] Additional broker adapters
 

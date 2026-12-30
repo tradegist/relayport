@@ -32,7 +32,7 @@ _IBKR = RelayId("ibkr")
 
 # What must never reach a log.
 _ACCOUNT = "UXXXXXXX"
-_CODE = "return [raw.accountId, 'secret-in-the-code']"
+_CODE = "return [$context.trade.raw.accountId, 'secret-in-the-code']"
 _CELL = "cell-of-the-user"
 _ERROR_TEXT = "error-of-the-users-code"
 
@@ -123,10 +123,15 @@ class TestPreviewTrades(SandboxCodeTestCase):
         self._store(_trade("gone"), 400, relay_id=RelayId("not-running"))
         ibkr, kraken = (await self._get())["relays"]
         self.assertEqual(
-            [(t["trade"]["orderId"], t["trade"]["fillCount"]) for t in ibkr["latestTrades"]],
+            [
+                (latest["context"]["trade"]["orderId"], latest["context"]["trade"]["fillCount"])
+                for latest in ibkr["latestTrades"]
+            ],
             [("newer", 2), ("older", 1)],
         )
-        self.assertEqual(ibkr["latestTrades"][0]["trade"]["raw"], {"accountId": _ACCOUNT})
+        self.assertEqual(
+            ibkr["latestTrades"][0]["context"]["trade"]["raw"], {"accountId": _ACCOUNT},
+        )
         [fake] = kraken["latestTrades"]
         self.assertTrue(fake["isMadeUp"])
 
@@ -146,16 +151,12 @@ class TestPreviewTrades(SandboxCodeTestCase):
         await self._preview()
         body = await self._get()
         shown = [
+            *(sample["context"] for sample in body["samples"]),
             *(
-                {**sample["trade"], "broker": sample["broker"], "relayId": sample["relayId"]}
-                for sample in body["samples"]
-            ),
-            *(
-                {**latest["trade"], "broker": relay["broker"], "relayId": relay["relayId"]}
-                for relay in body["relays"] for latest in relay["latestTrades"]
+                latest["context"] for relay in body["relays"] for latest in relay["latestTrades"]
             ),
         ]
-        sent = json.loads(sandbox.requests[0].partition(b" ")[2])["trades"]
+        sent = json.loads(sandbox.requests[0].partition(b" ")[2])["contexts"]
         self.assertEqual(shown, sent)
 
     async def test_deliveries_db_that_cannot_be_read(self) -> None:

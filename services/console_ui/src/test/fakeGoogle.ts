@@ -6,6 +6,7 @@ import type {
   GoogleSignInComplete,
   GoogleSignInRequest,
   GoogleSignInResult,
+  GoogleTab,
   Notifier,
 } from "../api/types";
 import { GOOGLE_RETURN_PATH, takeGoogleReturn } from "../googleAccounts/signIn/googleReturn";
@@ -15,6 +16,7 @@ import { startReturnVisit } from "../googleAccounts/signIn/returnVisit";
 /** In every `code` and `state` of the fake: none may be shown, sent on or kept. */
 export const SECRET_MARK = "SECRET";
 
+export const ACCESS_ENDED = "RelayPort no longer has access to this Google account. Reconnect it";
 const SIGN_IN_NOT_VALID = "This Google sign-in is no longer valid. Start it again";
 
 export function makeGoogleAccount(overrides: Partial<GoogleAccount> = {}): GoogleAccount {
@@ -42,6 +44,11 @@ export class FakeGoogle {
   /** What the next reconnection finds about the files of the account. */
   fileProblems: GoogleFileProblem[] = [];
   isSetUp = true;
+  /** The tabs of every file. */
+  tabs: GoogleTab[] = [
+    { id: 0, title: "Journal tab", isHidden: false, isProtected: false },
+    { id: 7, title: "Fills", isHidden: false, isProtected: false },
+  ];
   private readonly pending = new Map<string, GoogleSignInRequest>();
   private attemptCount = 0;
 
@@ -63,6 +70,18 @@ export class FakeGoogle {
     }
     if (method === "POST" && path === "/google/sign-in/complete") {
       return this.complete(body as GoogleSignInComplete, notifiers);
+    }
+    const tabsOf = /^\/google\/connections\/([^/]+)\/sheets\/get-tabs$/.exec(path)?.[1];
+    if (method === "POST" && tabsOf !== undefined) {
+      const account = this.accounts.find((item) => item.id === tabsOf);
+      if (account === undefined)
+        return { status: 404, body: { error: "Google account not found" } };
+      if (account.endedAt !== null) return { status: 409, body: { error: ACCESS_ENDED } };
+      const { fileId } = body as { fileId: string };
+      return {
+        status: 200,
+        body: { spreadsheet: { id: fileId, name: "Trades 2026" }, tabs: this.tabs },
+      };
     }
     const connectionId = /^\/google\/connections\/([^/]+)$/.exec(path)?.[1];
     if (method === "DELETE" && connectionId !== undefined) {

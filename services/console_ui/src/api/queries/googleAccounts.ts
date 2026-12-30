@@ -7,6 +7,7 @@ import type {
   GoogleSignInRequest,
   GoogleSignInResult,
   GoogleSignInStarted,
+  GoogleTabsResponse,
 } from "../types";
 import { REFRESH_INTERVAL_MS } from "./queryClient";
 
@@ -20,6 +21,41 @@ export function useGoogleAccounts(options: { paused: boolean }) {
     // Paused while a form is open, as the notifiers are.
     refetchInterval: options.paused ? false : REFRESH_INTERVAL_MS,
     refetchOnWindowFocus: !options.paused,
+  });
+}
+
+export const GOOGLE_SHEET_TABS_KEY = ["googleSheetTabs"] as const;
+
+/**
+ * The tabs of a Google Sheet, read from Google. Few of these are allowed a
+ * minute, and saving counts too: it is only asked again when the user asks.
+ */
+export function useGoogleSheetTabs(
+  file: { connectionId: string; fileId: string },
+  options: { isEnabled: boolean },
+) {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: [...GOOGLE_SHEET_TABS_KEY, file.connectionId, file.fileId],
+    queryFn: async () => {
+      try {
+        return await apiRequest<GoogleTabsResponse>(
+          "POST",
+          `/google/connections/${encodeURIComponent(file.connectionId)}/sheets/get-tabs`,
+          { fileId: file.fileId },
+        );
+      } catch (error) {
+        // The access can have ended just now: the list of accounts then says so.
+        if (isApiError(error) && (error.status === 409 || error.status === 404)) {
+          void queryClient.invalidateQueries({ queryKey: GOOGLE_ACCOUNTS_KEY });
+        }
+        throw error;
+      }
+    },
+    enabled: options.isEnabled,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }
 

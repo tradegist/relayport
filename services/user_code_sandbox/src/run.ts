@@ -12,12 +12,13 @@ import {
   type RunRequest,
 } from "./protocol.ts";
 
-export async function runUserCode({ kind, code, trades }: RunRequest): Promise<RunReply> {
+export async function runUserCode({ kind, code, contexts }: RunRequest): Promise<RunReply> {
   const collectGarbage = globalThis.gc;
   if (!collectGarbage) throw new Error("A run needs Node's --expose-gc");
   const results = [];
   // Without a trade, the code is parsed once and not called.
-  const inputs = trades.length === 0 ? [null] : trades.map((trade) => JSON.stringify(trade));
+  const inputs =
+    contexts.length === 0 ? [null] : contexts.map((context) => JSON.stringify(context));
   for (const input of inputs) {
     const result = await runInFreshEngine(code, input);
     // An engine's memory is only given back by a collection. Without this,

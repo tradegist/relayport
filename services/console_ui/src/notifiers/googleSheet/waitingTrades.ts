@@ -33,6 +33,37 @@ export function describeSheetDeletion(count: number | null): string {
   );
 }
 
+/** What the form says of the days that a trade is kept. */
+export function describeKeepUnsentDays(days: number): string {
+  return days === 0
+    ? "Each trade is sent once and not kept for later. If that fails, its row can be missing " +
+        "from the sheet for good."
+    : "If a row cannot be written, RelayPort keeps the trade and tries again for this long. " +
+        "After that, the trade is not added to the sheet.";
+}
+
+/**
+ * What saving fewer days does to the trades that wait. Null when it does
+ * nothing: more days, the same number, or no trade that waits.
+ */
+export function describeFewerDays(
+  days: number,
+  savedDays: number,
+  waitingCount: number | null,
+): string | null {
+  if (days >= savedDays || waitingCount === 0) return null;
+  if (days === 0) {
+    if (waitingCount === null) return "When you save, all trades that wait are given up.";
+    return waitingCount === 1
+      ? "When you save, the trade that waits is given up."
+      : `When you save, all ${waitingCount} trades that wait are given up.`;
+  }
+  return (
+    "This also applies to trades that already wait. When you save, those older than " +
+    `${days} day${days === 1 ? "" : "s"} are given up.`
+  );
+}
+
 /** Shown where a pause is offered instead of a deletion. */
 export function describeSheetPauseInstead(count: number | null): string {
   return count === 0

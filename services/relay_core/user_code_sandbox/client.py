@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from relay_core.relay_id import RelayId
+from relay_core.user_code_sandbox.context import UserCodeContext, UserCodeRelay
 from relay_core.user_code_sandbox.limits import (
     DELIVERY_DEADLINE_S,
     MAX_CODE_BYTES,
@@ -62,11 +63,11 @@ class UserCodeInput:
     broker: RelayName
     relay_id: RelayId
 
-    def to_fields(self) -> dict[str, object]:
-        """The fields the code can read, under the names a webhook gives them."""
-        # Through JSON, so that a value reads exactly as in a webhook.
-        fields: dict[str, object] = json.loads(self.trade.model_dump_json())
-        return {**fields, "broker": self.broker, "relayId": self.relay_id}
+    def to_context(self) -> UserCodeContext:
+        """What the code reads as ``$context``."""
+        return UserCodeContext(
+            trade=self.trade, relay=UserCodeRelay(id=self.relay_id, broker=self.broker),
+        )
 
 
 @dataclass(slots=True)
@@ -154,9 +155,12 @@ def _build_request(code: str, inputs: Sequence[UserCodeInput], kind: RunKind) ->
     if len(inputs) > MAX_TRADES:
         raise UserCodeRequestError(f"{len(inputs)} trades: at most {MAX_TRADES} fit in one run")
     check_code_can_be_sent(code)
-    trades = [user_code_input.to_fields() for user_code_input in inputs]
+    # Through JSON, so that a value reads exactly as in a webhook.
+    contexts = [
+        json.loads(user_code_input.to_context().model_dump_json()) for user_code_input in inputs
+    ]
     # ASCII only, with escapes: the text has no line break and is always valid UTF-8.
-    request = f"{kind} {json.dumps({'code': code, 'trades': trades})}".encode("ascii")
+    request = f"{kind} {json.dumps({'code': code, 'contexts': contexts})}".encode("ascii")
     if len(request) > MAX_REQUEST_BYTES:
         raise UserCodeRequestError(
             f"The trades need {len(request)} bytes: at most {MAX_REQUEST_BYTES} fit in one run"

@@ -847,39 +847,31 @@
         "isMadeUp": {
           "type": "boolean"
         },
-        "trade": {
-          "$ref": "#/$defs/Trade"
+        "context": {
+          "$ref": "#/$defs/UserCodeContext"
         }
       },
       "required": [
         "isMadeUp",
-        "trade"
+        "context"
       ],
       "title": "PreviewLatestTrade",
       "type": "object"
     },
     "PreviewSampleTrade": {
       "additionalProperties": false,
-      "description": "An invented trade. The code reads the fields of ``trade``, ``broker`` and ``relayId``.",
+      "description": "An invented trade, as the code reads it.",
       "properties": {
         "name": {
           "$ref": "#/$defs/SampleTradeName"
         },
-        "broker": {
-          "$ref": "#/$defs/RelayName"
-        },
-        "relayId": {
-          "type": "string"
-        },
-        "trade": {
-          "$ref": "#/$defs/Trade"
+        "context": {
+          "$ref": "#/$defs/UserCodeContext"
         }
       },
       "required": [
         "name",
-        "broker",
-        "relayId",
-        "trade"
+        "context"
       ],
       "title": "PreviewSampleTrade",
       "type": "object"
@@ -1067,6 +1059,42 @@
         "raw"
       ],
       "title": "Trade",
+      "type": "object"
+    },
+    "UserCodeContext": {
+      "additionalProperties": false,
+      "description": "``$context``, for one run of the code. The code runs once for each trade.",
+      "properties": {
+        "trade": {
+          "$ref": "#/$defs/Trade"
+        },
+        "relay": {
+          "$ref": "#/$defs/UserCodeRelay"
+        }
+      },
+      "required": [
+        "trade",
+        "relay"
+      ],
+      "title": "UserCodeContext",
+      "type": "object"
+    },
+    "UserCodeRelay": {
+      "additionalProperties": false,
+      "description": "The relay a trade came from.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "broker": {
+          "$ref": "#/$defs/RelayName"
+        }
+      },
+      "required": [
+        "id",
+        "broker"
+      ],
+      "title": "UserCodeRelay",
       "type": "object"
     },
     "PreviewTradesResponse": {
