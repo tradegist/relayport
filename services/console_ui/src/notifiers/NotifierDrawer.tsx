@@ -22,6 +22,19 @@ const DRAWER_WIDTHS: Record<Notifier["type"], string | number> = {
   google_sheet: 1100,
 };
 
+/** Whether the form holds code: it is then neither left by accident nor lost with the session. */
+const HOLDS_CODE: Record<Notifier["type"], boolean> = {
+  webhook: false,
+  google_sheet: true,
+};
+
+/** Shown for the address of a form whose type this RelayPort does not offer. */
+const UNAVAILABLE_TEXTS: Record<Notifier["type"], string> = {
+  webhook: "Webhooks are not available on this RelayPort.",
+  google_sheet:
+    "Google Sheets are not available on this RelayPort. Its administrator has to set up Google first.",
+};
+
 /**
  * Add or edit a notifier. Rendered by the `/notifiers/new`,
  * `/notifiers/new/:newType` and `/notifiers/:notifierId` routes over the
@@ -47,8 +60,7 @@ export function NotifierDrawer() {
       (availableTypes.length === 1 ? (availableTypes[0] ?? null) : null))
     : (notifier?.type ?? null);
 
-  // This form holds code: it is neither left by accident nor lost with the session.
-  const holdsUnsavedCode = dirty && type === "google_sheet";
+  const holdsUnsavedCode = dirty && type !== null && HOLDS_CODE[type];
   const leaveBlocker = useLeaveBlocker(holdsUnsavedCode);
   useKeepFormBehindSignIn(holdsUnsavedCode);
 
@@ -101,10 +113,7 @@ export function NotifierDrawer() {
   } else if (isNew && !availableTypes.includes(type)) {
     body = (
       <Stack align="flex-start">
-        <Text size="sm">
-          Google Sheets are not available on this RelayPort. Its administrator has to set up Google
-          first.
-        </Text>
+        <Text size="sm">{UNAVAILABLE_TEXTS[type]}</Text>
         <Button variant="default" onClick={close}>
           Back to the dashboard
         </Button>

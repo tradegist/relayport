@@ -80,7 +80,6 @@ export function toTestedSheetValues(
   return { ...others, connectionId, fileId, sheetId };
 }
 
-/** As the server counts: a character outside ASCII takes more than one. */
 /** The days as a number. Null while they are not one from 0 to 30. */
 export function readKeepUnsentDays(value: number | string): number | null {
   const days = typeof value === "string" && value.trim() === "" ? NaN : Number(value);
