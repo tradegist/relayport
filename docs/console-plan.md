@@ -1551,7 +1551,7 @@ What was built:
 
 - **`$context`** in the sandbox, the preview and the queue, defined by one model (`relay_core/user_code_sandbox/context.py`). It is part of the generated API types, so the console's completion follows it. There is no upgrade step: code saved during development that reads the former names must be changed by hand.
 - **The choice of a type**, with an address for each form, and the sheet form in `console_ui/src/notifiers/googleSheet/`: the account and the file through Google's window, the sheet, the code, the preview, the test row, the days, and the relay's setting for the latest trade.
-- **The code section** (`googleSheet/code/`): the editor, the completion, the underlined unknown names, and the fields with their values and "Insert".
+- **The code section** (`console_ui/src/components/codeEditor/`, used through `CodeField`; it was in the sheet's folder at first, and was moved so that other types of notifier can use it): the editor, the completion, the underlined unknown names, and the fields with their values and "Insert".
 - **A form with code is not lost by accident**: a session that ends hides it behind the sign-in, and Back, a link, Escape and a reload ask first. For this the console moved to React Router's data mode.
 - **The README's how-to** for adding a Google Sheet notifier.
 - **A list of the files of the connected accounts** (`GET /google/files`, `googleSheet/FileSelect.tsx`), added after a first try of the form.
@@ -1562,7 +1562,7 @@ Two faults of Escape were found in the real browser and corrected, for webhooks 
 
 What was checked:
 
-- `make lint`, `make typecheck` and `make test` pass: 2,883 Python tests, 385 UI tests, 111 sandbox tests. The E2E suite passes (82 passed, 2 listener tests skipped as usual), with the attacks on the sandbox.
+- `make lint`, `make typecheck` and `make test` pass: 2,883 Python tests, 386 UI tests, 111 sandbox tests. The E2E suite passes (82 passed, 2 listener tests skipped as usual), with the attacks on the sandbox.
 - **55 protections were removed one at a time.** One was missed at first, the rule that nothing is suggested inside a text or a comment, and got its test. For the change of where rows go, 17 more were removed, and a test failed for each. For the dates, 9 more: one made no difference, because Python refuses the same text.
 - Type safety was checked by breaking it six times, among them a field of `$context` without a description, one with the wrong kind, and a type of notifier without a form.
 - **In a real browser** (Chromium), at 1,280 and 375 pixels, in light and dark, against the relay's own code and the sandbox's own code, with the fake Google of the tests: from the choice of a type to a saved and edited notifier, a preview with errors, code that does not parse, endless code, a refused save, the test row, a session that ends, and Back. Once with the built files, and once with the image behind both real Caddyfiles, whose policy did not change. No code was in a proxy log.

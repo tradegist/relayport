@@ -6,8 +6,8 @@ import type {
   SampleTradeName,
   SandboxCodePreviewResult,
 } from "../../api/types";
+import type { SeenContext } from "../../components/codeEditor/contextPaths";
 import { brokerLabel, relayLabelOfId } from "../format";
-import type { SeenContext } from "./code/contextPaths";
 
 const SAMPLE_LABELS: Record<SampleTradeName, string> = {
   stock_buy: "Stock, bought",

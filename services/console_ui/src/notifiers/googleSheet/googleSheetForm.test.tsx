@@ -2,6 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { openSignInChannel } from "../../googleAccounts/signIn/signInChannel";
+import { MAX_CODE_BYTES } from "../../components/codeEditor/codeSize";
 import { findCodeEditor, readCode, writeCode } from "../../test/codeBox";
 import type { FakeApi } from "../../test/fakeApi";
 import { envRelay, installFakeApi, makeContext, makeGoogleSheetNotifier } from "../../test/fakeApi";
@@ -13,7 +14,7 @@ import {
   SECRET_MARK,
 } from "../../test/fakeGoogle";
 import { renderConsole } from "../../test/render";
-import { MAX_CODE_BYTES, STARTING_CODE } from "./googleSheetValues";
+import { STARTING_CODE } from "./googleSheetValues";
 
 const NEW_FORM = "/notifiers/new/google-sheet";
 const SHEETS = "POST /google/connections/connection-1/files/get-sheets";
@@ -24,7 +25,7 @@ type User = ReturnType<typeof renderConsole>["user"];
 
 beforeAll(async () => {
   // Loaded with the first form otherwise, which can take longer than a test waits.
-  await import("./code/CodeEditor");
+  await import("../../components/codeEditor/CodeEditor");
 });
 
 /** A button of the form: the dashboard behind it can have one of the same name. */

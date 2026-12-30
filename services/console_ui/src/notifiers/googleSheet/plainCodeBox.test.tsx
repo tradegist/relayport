@@ -5,7 +5,7 @@ import { installFakeApi } from "../../test/fakeApi";
 import { renderConsole } from "../../test/render";
 
 // As after a deployment that removed the file, or on a connection that broke.
-vi.mock("./code/CodeEditor", () => {
+vi.mock("../../components/codeEditor/CodeEditor", () => {
   throw new Error("The file could not be loaded");
 });
 

@@ -1,7 +1,7 @@
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import type { SyntaxNode, Tree } from "@lezer/common";
 
-import { shortenText, showControlCharacters } from "../untrustedText";
+import { shortenText, showControlCharacters } from "./untrustedText";
 import type { ContextPath, FieldDescription } from "./contextFields";
 import { canBeMissing, findKnownFields, isInRaw } from "./contextFields";
 import type { SeenContext } from "./contextPaths";

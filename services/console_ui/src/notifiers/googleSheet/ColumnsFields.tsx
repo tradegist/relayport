@@ -1,19 +1,7 @@
-import {
-  Alert,
-  Button,
-  Center,
-  Code,
-  Collapse,
-  Group,
-  Input,
-  List,
-  Loader,
-  Stack,
-  Text,
-} from "@mantine/core";
+import { Alert, Button, Center, Code, Collapse, Group, Loader, Stack, Text } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
 import { IconAlertTriangle, IconPlayerPlay } from "@tabler/icons-react";
-import { lazy, Suspense, useCallback, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 
 import { errorMessage, errorMessageWithWait, isApiError } from "../../api/client";
 import { usePreview, usePreviewTrades } from "../../api/queries/sandboxCode";
@@ -23,46 +11,19 @@ import type {
   RelaySummary,
   SandboxCodePreviewRequest,
 } from "../../api/types";
+import type { CodeBoxHandle } from "../../components/codeEditor/codeBox";
+import { CodeField } from "../../components/codeEditor/CodeField";
 import { FormSectionTitle } from "../../components/form/FormSectionTitle";
 import { useIsPhone } from "../../components/useIsPhone";
 import { relaysOf } from "../form";
-import type { CodeBoxHandle } from "./code/codeBox";
-import { CODE_BOX_MIN_HEIGHT } from "./code/codeBox";
-import type { UnknownField } from "./code/contextReferences";
-import { PlainCodeBox } from "./code/PlainCodeBox";
 import classes from "./ColumnsFields.module.css";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
-import { countBytes, findCodeProblem, MAX_CODE_BYTES } from "./googleSheetValues";
+import { findCodeProblem } from "./googleSheetValues";
 import { KeptTradesSwitches } from "./KeptTradesSwitches";
 import { PreviewResults } from "./PreviewResults";
 import type { SeenTrade } from "./seenTrades";
 import { findRelaysInScope, listSeenTrades } from "./seenTrades";
 import { TradeFields } from "./TradeFields";
-
-// A file of its own, loaded with this form only. Without it the code can still be written.
-const CodeEditor = lazy(() =>
-  import("./code/CodeEditor").then(
-    (module) => ({ default: module.CodeEditor }),
-    () => ({ default: PlainCodeBox }),
-  ),
-);
-
-/** The names that `$context` does not have, in words: the underline alone is not enough. */
-function UnknownFields({ fields }: { fields: readonly UnknownField[] }) {
-  if (fields.length === 0) return null;
-  return (
-    <Alert color="yellow" icon={<IconAlertTriangle />} role="status" p="xs">
-      <List size="sm" listStyleType="none">
-        {fields.map((field) => (
-          <List.Item key={field.from} style={{ overflowWrap: "anywhere" }}>
-            Line {field.line}: {field.owner} has no field <Code>{field.name}</Code>, so it is always
-            empty.
-          </List.Item>
-        ))}
-      </List>
-    </Alert>
-  );
-}
 
 /** Empty while they are not loaded. The same list until something in it changes. */
 function useSeenTrades(
@@ -87,10 +48,8 @@ interface ColumnsFieldsProps {
 /** The code that makes the cells of a row, what it can read, and a try without the sheet. */
 export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
   const isPhone = useIsPhone();
-  const id = useId();
   const codeBoxRef = useRef<CodeBoxHandle>(null);
   const [showsFields, setShowsFields] = useState(false);
-  const [unknownFields, setUnknownFields] = useState<readonly UnknownField[]>([]);
   const trades = usePreviewTrades();
   const preview = usePreview();
   /** What the shown preview ran. */
@@ -139,20 +98,6 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
     changedSincePreview = "The relays changed since this preview. Run it again.";
   }
 
-  const codeError = form.errors.sandboxCode;
-  const codeBoxProps = {
-    ref: codeBoxRef,
-    value: sandboxCode,
-    onChange: (code: string) => {
-      form.setFieldValue("sandboxCode", code);
-    },
-    onUnknownFieldsChange: setUnknownFields,
-    labelledBy: `${id}-label`,
-    describedBy: `${id}-about ${id}-size ${id}-error`,
-    isInvalid: codeError !== undefined && codeError !== null,
-    seenContexts: seenTrades,
-  };
-
   let fields;
   if (trades.data === undefined) {
     fields = trades.isError ? (
@@ -198,36 +143,23 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
       <FormSectionTitle>Columns</FormSectionTitle>
 
       <div className={classes.codeAndFields}>
-        <Stack gap="xs" miw={0}>
-          <div>
-            <Input.Label id={`${id}-label`} required labelElement="div">
-              Code
-            </Input.Label>
-            <Input.Description id={`${id}-about`}>
+        <CodeField
+          ref={codeBoxRef}
+          value={sandboxCode}
+          onChange={(code) => {
+            form.setFieldValue("sandboxCode", code);
+          }}
+          description={
+            <>
               Write JavaScript that returns the cells of one row. Type <Code>$context.</Code> to see
               what your code can read. A date like <Code>$context.trade.timestamp</Code> becomes a
               date in the sheet, in UTC. Give its column a date format there, or it shows as a
               number.
-            </Input.Description>
-          </div>
-          <Suspense
-            fallback={
-              <Center h={CODE_BOX_MIN_HEIGHT}>
-                <Loader size="sm" aria-label="Loading the code editor" />
-              </Center>
-            }
-          >
-            <CodeEditor {...codeBoxProps} />
-          </Suspense>
-          <Input.Error id={`${id}-error`} style={{ overflowWrap: "anywhere" }}>
-            {codeError}
-          </Input.Error>
-          <Text size="xs" c="dimmed" id={`${id}-size`}>
-            {countBytes(sandboxCode).toLocaleString("en")} of {MAX_CODE_BYTES.toLocaleString("en")}{" "}
-            bytes
-          </Text>
-          <UnknownFields fields={unknownFields} />
-        </Stack>
+            </>
+          }
+          error={form.errors.sandboxCode}
+          seenContexts={seenTrades}
+        />
 
         {isPhone ? (
           <Stack gap="xs" miw={0}>

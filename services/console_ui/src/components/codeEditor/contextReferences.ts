@@ -122,7 +122,7 @@ const OWNERS: Readonly<Record<string, string>> = {
 
 /**
  * The names the code reads that `$context` does not have. JavaScript gives
- * `undefined` for them, so their cell stays empty without an error. What is in
+ * `undefined` for them, without an error. What is in
  * `raw` is up to the broker, and never reported.
  */
 export function findUnknownFields(tree: Tree, code: string): UnknownField[] {

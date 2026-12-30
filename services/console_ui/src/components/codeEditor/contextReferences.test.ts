@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 
-import { STARTING_CODE } from "../googleSheetValues";
 import { findUnknownFields, parseCode } from "./contextReferences";
 
 function findNames(code: string) {
@@ -26,7 +25,6 @@ describe("a name that $context does not have", () => {
   });
 
   it.each([
-    ["the starting example", STARTING_CODE],
     ["raw, whatever its fields are", "return [$context.trade.raw.anything.at.all]"],
     ["what every object has", "return [$context.trade.toString()]"],
     ["methods of a value", "return [$context.trade.symbol.toUpperCase()]"],

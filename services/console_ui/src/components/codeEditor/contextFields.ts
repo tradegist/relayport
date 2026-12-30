@@ -1,4 +1,4 @@
-import type { UserCodeContext } from "../../../api/types";
+import type { UserCodeContext } from "../../api/types";
 
 /**
  * What the code box says about the fields of `$context`. The names, the kinds
@@ -29,7 +29,7 @@ export interface FieldDescription {
 }
 
 const CONTEXT: Descriptions<UserCodeContext> = {
-  trade: { kind: "object", canBeEmpty: false, about: "The trade the row is for." },
+  trade: { kind: "object", canBeEmpty: false, about: "The trade the code runs for." },
   relay: { kind: "object", canBeEmpty: false, about: "The relay the trade came from." },
 };
 

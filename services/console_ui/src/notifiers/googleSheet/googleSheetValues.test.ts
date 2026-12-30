@@ -1,13 +1,14 @@
 import { describe, expect, it } from "vitest";
 
+import { countBytes, MAX_CODE_BYTES } from "../../components/codeEditor/codeSize";
+import { findUnknownFields, parseCode } from "../../components/codeEditor/contextReferences";
 import { makeGoogleSheetNotifier } from "../../test/fakeApi";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
 import {
-  countBytes,
   emptyGoogleSheetValues,
   googleSheetValuesFromNotifier,
-  MAX_CODE_BYTES,
   readKeepUnsentDays,
+  STARTING_CODE,
   toGoogleSheetCreatePayload,
   toGoogleSheetPatchPayload,
   validateGoogleSheetValues,
@@ -92,4 +93,8 @@ describe("what the sheet form sends", () => {
       settings: { connectionId, fileId, sheetId, sandboxCode, keepUnsentDays: 0 },
     });
   });
+});
+
+it("start with code that reads only what $context has", () => {
+  expect(findUnknownFields(parseCode(STARTING_CODE), STARTING_CODE)).toEqual([]);
 });

@@ -1,5 +1,5 @@
-import type { UserCodeContext } from "../../../api/types";
-import { showControlCharacters } from "../untrustedText";
+import type { UserCodeContext } from "../../api/types";
+import { showControlCharacters } from "./untrustedText";
 import type { ContextPath } from "./contextFields";
 import { canBeMissing, findKnownFields } from "./contextFields";
 
@@ -57,7 +57,7 @@ export function listContextValues(context: UserCodeContext): ContextValue[] {
   const visit = (value: unknown, path: ContextPath): void => {
     const known = findKnownFields(path);
     if (known !== null) {
-      // An empty `option` too: its fields are what a user can put in a cell.
+      // An empty `option` too: its fields are what a user can read.
       const entries = new Map(isObject(value) ? Object.entries(value) : []);
       for (const name of known.keys()) visit(entries.get(name) ?? null, [...path, name]);
       return;

@@ -21,7 +21,7 @@ const QUESTION = "Discard your changes?";
 type User = ReturnType<typeof renderConsole>["user"];
 
 beforeAll(async () => {
-  await import("./code/CodeEditor");
+  await import("../../components/codeEditor/CodeEditor");
 });
 
 afterEach(() => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { makeContext } from "../../../test/fakeApi";
+import { makeContext } from "../../test/fakeApi";
 import { findSeenNames, fitIntoCode, listContextValues, toPathCode } from "./contextPaths";
 
 describe("the code of a path", () => {

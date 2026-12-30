@@ -4,7 +4,7 @@ import { EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
 
-import { makeContext } from "../../../test/fakeApi";
+import { makeContext } from "../../test/fakeApi";
 import { completeContext } from "./contextCompletion";
 import type { SeenContext } from "./contextPaths";
 

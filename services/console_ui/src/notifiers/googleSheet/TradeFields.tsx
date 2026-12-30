@@ -12,11 +12,15 @@ import {
 import { IconPlus } from "@tabler/icons-react";
 import { memo, useId, useState } from "react";
 
-import type { ContextValue } from "./code/contextPaths";
-import { listContextValues, toPathCode, toStepCode } from "./code/contextPaths";
+import type { ContextValue } from "../../components/codeEditor/contextPaths";
+import {
+  listContextValues,
+  toPathCode,
+  toStepCode,
+} from "../../components/codeEditor/contextPaths";
+import { describeValue, shortenText } from "../../components/codeEditor/untrustedText";
 import type { SeenTrade } from "./seenTrades";
 import classes from "./TradeFields.module.css";
-import { describeValue, shortenText } from "./untrustedText";
 
 interface FieldGroup {
   title: string;

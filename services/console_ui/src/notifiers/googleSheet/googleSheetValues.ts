@@ -4,6 +4,7 @@ import type {
   GoogleSheetNotifierCreate,
   GoogleSheetNotifierPatch,
 } from "../../api/types";
+import { countBytes, MAX_CODE_BYTES } from "../../components/codeEditor/codeSize";
 import type { FormErrors, ServerFields, SharedFormValues } from "../form";
 import {
   emptySharedValues,
@@ -14,8 +15,6 @@ import {
   validateSharedValues,
 } from "../form";
 
-/** As `MAX_CODE_BYTES` in services/relay_core/user_code_sandbox/limits.py. */
-export const MAX_CODE_BYTES = 10 * 1024;
 /** As `MAX_KEEP_UNSENT_DAYS` and its default in services/relay_core/notifier/queued_notifier.py. */
 export const MAX_KEEP_UNSENT_DAYS = 30;
 const DEFAULT_KEEP_UNSENT_DAYS = 7;
@@ -82,10 +81,6 @@ export function toTestedSheetValues(
 }
 
 /** As the server counts: a character outside ASCII takes more than one. */
-export function countBytes(code: string): number {
-  return new TextEncoder().encode(code).length;
-}
-
 /** The days as a number. Null while they are not one from 0 to 30. */
 export function readKeepUnsentDays(value: number | string): number | null {
   const days = typeof value === "string" && value.trim() === "" ? NaN : Number(value);

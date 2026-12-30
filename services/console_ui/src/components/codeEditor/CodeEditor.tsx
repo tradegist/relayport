@@ -127,8 +127,8 @@ const unknownFieldUnderlines = ViewPlugin.fromClass(
 );
 
 /**
- * The code box with suggestions and colours. Loaded only when a sheet form is
- * open (`CodeField`): it is most of the size of the form.
+ * The code box with suggestions and colours. A form uses `CodeField`, which
+ * loads this file only when it is shown: it is large.
  */
 export function CodeEditor({
   ref,
