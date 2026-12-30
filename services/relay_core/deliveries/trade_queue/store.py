@@ -22,6 +22,7 @@ The steps that decide whether a trade is lost or written twice:
 import contextlib
 import json
 import sqlite3
+import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Literal, get_args
@@ -46,6 +47,7 @@ from .limits import (
     DEPLOYMENT_RETRY_DELAY_S,
     MAX_PART_BYTES,
     MAX_PART_TRADES,
+    MAX_UNANSWERED_SENDS,
     retry_delay_s,
 )
 from .trade_ids import hash_trade
@@ -64,6 +66,7 @@ SendEnd = Literal["refused", "not_sent", "no_answer"]
 EmailKind = Literal["first_failure", "trades_not_delivered", "nearly_full"]
 
 DELETED_NOTIFIER_ERROR = "Notifier was deleted"
+NO_ANSWER_ERROR = f"{MAX_UNANSWERED_SENDS} sends in a row got no answer"
 
 _KEY_COLUMNS = "relay_id = ? AND delivery_id = ? AND notifier_id = ? AND replay_id = ?"
 
@@ -178,6 +181,17 @@ class LossSummary:
     row_ids: tuple[int, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class LastProblem:
+    """Why the notifier's trades are not all written, for its owner."""
+
+    # True when only the host can fix it: ``message`` is then empty.
+    is_of_deployment: bool
+    # Can quote the user's code or a trade.
+    message: str = field(repr=False)
+    at: int
+
+
 class UnreadablePartError(Exception):
     """The stored trades of a part cannot be read, now or ever."""
 
@@ -197,6 +211,17 @@ def _to_relay_name(raw: object) -> RelayName:
             relay_name: RelayName = name
             return relay_name
     raise ValueError("Not the name of a broker")
+
+
+def split_trades(trades: Sequence[Trade]) -> list[list[Trade]]:
+    """Return the trades of each part of *trades*, in order (see ``split_into_parts``)."""
+    # The name of the broker is not counted in the size of a part.
+    split: list[list[Trade]] = []
+    start = 0
+    for trade_count, _ in split_into_parts("", trades):
+        split.append(list(trades[start:start + trade_count]))
+        start += trade_count
+    return split
 
 
 def split_into_parts(broker: str, trades: Sequence[Trade]) -> list[tuple[int, str]]:
@@ -287,10 +312,10 @@ class OwnedTradeQueue:
         """Return the trades of a delivery that the notifier was not given yet.
 
         None when the delivery itself is already handled: its trades wait in
-        the queue or were written, or the relay gave up on it. Its row then
-        says what became of it, and a dispatch must leave that row alone. An
-        empty list when the delivery is not, and the notifier was given
-        every trade before.
+        the queue or were written, or the relay gave up on it or on the last
+        of its trades. A row then says what became of them, and a dispatch
+        must leave it alone. An empty list when the delivery is not, and the
+        notifier was given every trade before.
 
         For a direct send, which stores nothing before it sends. Call it
         while holding the owner's direct-send turn: a second dispatch of the
@@ -298,7 +323,35 @@ class OwnedTradeQueue:
         """
         if self._is_already_handled(key):
             return None
-        return self._drop_seen(key, broker, trades)
+        not_handled = self._drop_seen(key, broker, trades)
+        if not not_handled and self._find_given_up_hashes(key, broker, trades):
+            return None
+        return not_handled
+
+    def _find_unanswered_send_counts(
+        self, key: DeliveryKey, trade_hashes: Sequence[str],
+    ) -> dict[str, int]:
+        """The direct sends without an answer of each trade that has any."""
+        counts: dict[str, int] = {}
+        for start in range(0, len(trade_hashes), _HASHES_PER_STATEMENT):
+            chunk = trade_hashes[start:start + _HASHES_PER_STATEMENT]
+            counts.update(self._conn.execute(
+                "SELECT trade_hash, unanswered_send_count FROM trade_queue_direct_sends"
+                " WHERE owner_id = ? AND relay_id = ? AND notifier_id = ?"
+                f"  AND trade_hash IN ({', '.join('?' * len(chunk))})",
+                (self._owner_id, key.relay_id, key.notifier_id, *chunk),
+            ).fetchall())
+        return counts
+
+    def _find_given_up_hashes(
+        self, key: DeliveryKey, broker: str, trades: Sequence[Trade],
+    ) -> set[str]:
+        counts = self._find_unanswered_send_counts(
+            key, [hash_trade(broker, trade) for trade in trades],
+        )
+        return {
+            trade_hash for trade_hash, count in counts.items() if count >= MAX_UNANSWERED_SENDS
+        }
 
     def _drop_seen(self, key: DeliveryKey, broker: str, trades: Sequence[Trade]) -> list[Trade]:
         by_hash = {hash_trade(broker, trade): trade for trade in trades}
@@ -317,12 +370,140 @@ class OwnedTradeQueue:
             ],
         )
 
-    def remember_trades_sent_directly(
+    def give_up_unanswered_trades(
+        self,
+        key: DeliveryKey,
+        broker: str,
+        trades: Sequence[Trade],
+        *,
+        notifier_name: str,
+        now: int,
+    ) -> list[Trade]:
+        """Give up those of *trades* that were sent too often. Returns the others, in order.
+
+        That is, those with ``MAX_UNANSWERED_SENDS`` direct sends in a row
+        without an answer. ``end_direct_send`` gives them up, unless the relay
+        stopped after the last of the sends began: that is when some are
+        found here.
+        """
+        with write_transaction(self._conn):
+            given_up_hashes = self._find_given_up_hashes(key, broker, trades)
+            if given_up_hashes:
+                self._give_up_trades(
+                    key, broker,
+                    [trade for trade in trades if hash_trade(broker, trade) in given_up_hashes],
+                    notifier_name=notifier_name, now=now,
+                )
+        return [trade for trade in trades if hash_trade(broker, trade) not in given_up_hashes]
+
+    def begin_direct_send(
+        self, key: DeliveryKey, broker: str, trades: Sequence[Trade], *, now: int,
+    ) -> None:
+        """Commit that *trades* are about to be sent directly.
+
+        Each counts one more send without an answer until the send ends.
+        """
+        with write_transaction(self._conn):
+            self._conn.executemany(
+                "INSERT INTO trade_queue_direct_sends (owner_id, relay_id, notifier_id,"
+                " trade_hash, unanswered_send_count, last_sent_at) VALUES (?, ?, ?, ?, 1, ?)"
+                " ON CONFLICT (owner_id, relay_id, notifier_id, trade_hash) DO UPDATE SET"
+                "  unanswered_send_count = unanswered_send_count + 1,"
+                "  last_sent_at = excluded.last_sent_at",
+                [
+                    (*direct_send_key, now)
+                    for direct_send_key in self._direct_send_keys(key, broker, trades)
+                ],
+            )
+
+    def record_trades_sent_directly(
         self, key: DeliveryKey, broker: str, trades: Sequence[Trade], *, now: int,
     ) -> None:
         """Record that a direct send wrote *trades*, so that a re-send leaves them out."""
         with write_transaction(self._conn):
             self._remember_trades(key, broker, trades, now)
+            self._forget_unanswered_sends(key, broker, trades)
+
+    def end_direct_send(
+        self,
+        key: DeliveryKey,
+        broker: str,
+        trades: Sequence[Trade],
+        end: SendEnd,
+        *,
+        notifier_name: str,
+        now: int,
+    ) -> int:
+        """Record how a direct send that did not write *trades* ended (see ``end_send``).
+
+        Returns how many of them are given up: ``MAX_UNANSWERED_SENDS`` in a
+        row got no answer, so the destination may hold them several times.
+        """
+        with write_transaction(self._conn):
+            if end == "refused":
+                self._forget_unanswered_sends(key, broker, trades)
+                return 0
+            if end == "not_sent":
+                self._conn.executemany(
+                    "UPDATE trade_queue_direct_sends SET"
+                    "  unanswered_send_count = MAX(unanswered_send_count - 1, 0)"
+                    " WHERE owner_id = ? AND relay_id = ? AND notifier_id = ? AND trade_hash = ?",
+                    self._direct_send_keys(key, broker, trades),
+                )
+                return 0
+            given_up_hashes = self._find_given_up_hashes(key, broker, trades)
+            given_up = [
+                trade for trade in trades if hash_trade(broker, trade) in given_up_hashes
+            ]
+            if given_up:
+                self._give_up_trades(key, broker, given_up, notifier_name=notifier_name, now=now)
+            return len(given_up)
+
+    def _direct_send_keys(
+        self, key: DeliveryKey, broker: str, trades: Sequence[Trade],
+    ) -> list[tuple[str, str, str, str]]:
+        return [
+            (self._owner_id, key.relay_id, key.notifier_id, hash_trade(broker, trade))
+            for trade in trades
+        ]
+
+    def _forget_unanswered_sends(
+        self, key: DeliveryKey, broker: str, trades: Sequence[Trade],
+    ) -> None:
+        self._conn.executemany(
+            "DELETE FROM trade_queue_direct_sends"
+            " WHERE owner_id = ? AND relay_id = ? AND notifier_id = ? AND trade_hash = ?",
+            self._direct_send_keys(key, broker, trades),
+        )
+
+    def _give_up_trades(
+        self,
+        key: DeliveryKey,
+        broker: str,
+        trades: Sequence[Trade],
+        *,
+        notifier_name: str,
+        now: int,
+    ) -> None:
+        """Record *trades* as lost. Inside a transaction.
+
+        They get a row of their own, which their owner is told about like any
+        other loss: the delivery can have other trades that are still sent,
+        and those that are lost may have come under several delivery ids.
+        """
+        self._remember_trades(key, broker, trades, now)
+        self._conn.execute(
+            "INSERT INTO deliveries (owner_id, relay_id, delivery_id, notifier_id, replay_id,"
+            " notifier_name, state, attempts, retry_count, is_resent_by_engine,"
+            " has_debug_override, last_error, created_at, updated_at, trade_count,"
+            " lost_trade_count, queued_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, 'failed', ?, 0, 0, 0, ?, ?, ?, ?, ?, ?)",
+            (
+                self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
+                f"given-up-{uuid.uuid4().hex}", notifier_name, MAX_UNANSWERED_SENDS,
+                NO_ANSWER_ERROR, now, now, len(trades), len(trades), now,
+            ),
+        )
 
     def queue_trades(self, entries: Sequence[TradesToQueue], *, now: int) -> dict[str, int]:
         """Store the trades of one payload for each of its queued notifiers.
@@ -381,7 +562,7 @@ class OwnedTradeQueue:
             "  written_trade_count = 0, lost_trade_count = 0,"
             "  stored_bytes = excluded.stored_bytes, queued_at = excluded.queued_at,"
             "  keep_until = excluded.keep_until, failure_count = 0,"
-            "  unanswered_send_count = 0, is_loss_reported = 0, error_detail = NULL",
+            "  is_loss_reported = 0, error_detail = NULL",
             (
                 self._owner_id, *_key_values(key), entry.notifier_name,
                 int(entry.has_debug_override), now, now, now, len(trades), stored_bytes,
@@ -670,6 +851,47 @@ class OwnedTradeQueue:
             row[0], error_detail_place(self._owner_id, key), EncryptionKeys(self._key),
         )
 
+    def find_last_problem(self, notifier_id: str) -> LastProblem | None:
+        """Return what last went wrong for the notifier. None when nothing did since.
+
+        In this order: what holds back every trade for a reason of the
+        deployment, the last failure of a trade that still waits, and the last
+        delivery that ended, when it failed.
+
+        Raises:
+            StoredValueError: When what is stored cannot be read.
+        """
+        state = self.get_notifier_state(notifier_id)
+        if state.hold_cause == "deployment" and state.held_until is not None:
+            return LastProblem(
+                is_of_deployment=True, message="",
+                at=state.held_until - DEPLOYMENT_RETRY_DELAY_S,
+            )
+        waiting = self._conn.execute(
+            "SELECT relay_id, delivery_id, replay_id, last_error, updated_at FROM deliveries"
+            " WHERE owner_id = ? AND notifier_id = ? AND state = 'waiting' AND failure_count > 0"
+            " ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+            (self._owner_id, notifier_id),
+        ).fetchone()
+        if waiting is not None:
+            relay_id, delivery_id, replay_id, last_error, failed_at = waiting
+            detail = self.get_error_detail(DeliveryKey(
+                relay_id=RelayId(relay_id), delivery_id=delivery_id,
+                notifier_id=notifier_id, replay_id=replay_id,
+            ))
+            return LastProblem(
+                is_of_deployment=False, message=detail or last_error or "", at=failed_at,
+            )
+        ended = self._conn.execute(
+            "SELECT state, last_error, updated_at FROM deliveries"
+            " WHERE owner_id = ? AND notifier_id = ? AND state IN ('delivered', 'failed')"
+            " ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+            (self._owner_id, notifier_id),
+        ).fetchone()
+        if ended is None or ended[0] != "failed":
+            return None
+        return LastProblem(is_of_deployment=False, message=ended[1] or "", at=ended[2])
+
     def postpone_deliveries(
         self,
         notifier_id: str,
@@ -878,7 +1100,10 @@ class OwnedTradeQueue:
         Not its delivery rows, which stay as the record of what happened.
         """
         with write_transaction(self._conn):
-            for table in ("trade_queue_notifiers", "trade_queue_emails", "trade_queue_seen_trades"):
+            for table in (
+                "trade_queue_notifiers", "trade_queue_emails", "trade_queue_seen_trades",
+                "trade_queue_direct_sends",
+            ):
                 self._conn.execute(
                     f"DELETE FROM {table} WHERE owner_id = ? AND notifier_id = ?",
                     (self._owner_id, notifier_id),

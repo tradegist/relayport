@@ -51,7 +51,7 @@ _READABLE = {
         "attempts", "retry_count", "is_resent_by_engine", "has_debug_override", "last_error",
         "created_at", "updated_at", "next_attempt_at", "replay_id", "trade_count",
         "written_trade_count", "lost_trade_count", "stored_bytes", "queued_at", "keep_until",
-        "failure_count", "unanswered_send_count", "is_loss_reported",
+        "failure_count", "is_loss_reported",
     },
     "trade_queue_parts": {
         "owner_id", "relay_id", "delivery_id", "notifier_id", "replay_id", "part_number",
@@ -59,6 +59,10 @@ _READABLE = {
     },
     # A hash of the identifiers a broker gave a trade, as the delivery id is.
     "trade_queue_seen_trades": {"owner_id", "relay_id", "notifier_id", "trade_hash", "seen_at"},
+    "trade_queue_direct_sends": {
+        "owner_id", "relay_id", "notifier_id", "trade_hash", "unanswered_send_count",
+        "last_sent_at",
+    },
     "trade_queue_notifiers": {
         "owner_id", "notifier_id", "try_round", "held_until", "hold_cause",
         "hold_failure_count", "first_failure_at", "last_failure_at", "last_success_at",

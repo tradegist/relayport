@@ -1,4 +1,4 @@
-"""The trade queue has no notifier in the product yet, and its packages keep their place."""
+"""Which notifiers of the product use the trade queue, and what its package may import."""
 
 import ast
 import inspect
@@ -37,9 +37,12 @@ def _find_queued_notifier_classes() -> list[str]:
     return found
 
 
-class TestNoQueuedNotifierCanBeReachedInTheProduct(unittest.TestCase):
-    def test_no_product_module_defines_one(self) -> None:
-        self.assertEqual(_find_queued_notifier_classes(), [])
+class TestQueuedNotifiersOfTheProduct(unittest.TestCase):
+    def test_only_the_google_sheet_notifier_is_one(self) -> None:
+        self.assertEqual(
+            _find_queued_notifier_classes(),
+            ["relay_core/notifier/google_sheet/notifier.py:GoogleSheetNotifier"],
+        )
 
     def test_the_one_of_the_tests_is_in_a_file_the_image_leaves_out(self) -> None:
         """`.dockerignore` keeps every ``test_*.py`` of the service out of the image."""
@@ -53,7 +56,7 @@ class TestNoQueuedNotifierCanBeReachedInTheProduct(unittest.TestCase):
         for notifier_class in REGISTRY.values():
             self.assertFalse(issubclass(notifier_class, QueuedNotifier))
 
-    def test_stored_notifier_of_its_type_is_refused(self) -> None:
+    def test_stored_notifier_of_an_unknown_type_is_refused(self) -> None:
         row = NotifierRow(
             id="q1", owner_id=OWNER, type=RecordingQueuedNotifier.name, name="Sheet",
             enabled=True, relays=None, settings_json="{}", secrets_json="{}",
@@ -62,8 +65,8 @@ class TestNoQueuedNotifierCanBeReachedInTheProduct(unittest.TestCase):
         with self.assertRaisesRegex(StoreCorruptError, "unknown type"):
             record_from_row(row)
 
-    def test_api_refuses_to_create_or_change_one(self) -> None:
-        for notifier_type in (RecordingQueuedNotifier.name, "google_sheet", "queued"):
+    def test_api_refuses_an_unknown_type(self) -> None:
+        for notifier_type in (RecordingQueuedNotifier.name, "queued"):
             with self.subTest(type=notifier_type):
                 body = {"type": notifier_type, "name": "Sheet", "settings": {}, "secrets": {}}
                 with self.assertRaises(ApiError) as created:

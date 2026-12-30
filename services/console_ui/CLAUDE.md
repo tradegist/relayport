@@ -29,6 +29,7 @@ src/
   notifiers/  NotifiersSection · NotifierList · NotifierDrawer · NotifierForm · ConfirmModals · DeliveryStatusCell
               form.ts · relaysWithoutNotifier.ts · deliveryStatus.ts · format.ts   ← pure logic, no React
               webhook/  what only a webhook has: WebhookForm · WebhookFields · webhookValues.ts (pure logic)
+              googleSheet/  GoogleSheetNotice: where it writes, and that it cannot be edited here yet
   test/       setup.ts · fakeApi.ts · render.tsx
 ```
 
@@ -44,6 +45,7 @@ src/
 - **One form for every type of notifier, one folder per type.** `NotifierForm` holds what all types share: name, on or off, relays, test, save, delete, server errors. `form.ts` has the logic of those fields. A type's folder (`webhook/`) brings its texts, its fields, its validation, its payloads and its map of server field errors, and renders `NotifierForm` with them. Nothing in the shared files names a field of one type. Every patch sends the stored `type`, also the on/off switch in the list; `isEmptyPatch` ignores it.
 - **Secrets are write-only — in the UI too.** The API never returns one, so there is nothing to pre-fill. A stored secret is shown through `SecretField` as "Set · ends in …" with explicit Replace / Remove. Never render a masked, pre-filled input: a blank could then mean "keep" or "erase". On save, an untouched secret must be **absent** from the patch (`toWebhookPatchPayload`), a replaced one a string, a removed one `null`.
 - **Secret inputs opt out of autofill** (`autoComplete="off"`, `data-1p-ignore`, `data-lpignore`), so a password manager does not drop the console password into a webhook secret.
+- **A Google Sheet notifier has no form yet.** Made through the API, it is listed with its file and its tab, can be paused and deleted, and its drawer says that it cannot be edited here. "Add notifier" opens the webhook form. A type without a branch in `NotifierDrawer` or `destinationLabel` fails the typecheck.
 - **The list never shows a full destination URL** — host only (`destinationHost`). Webhook paths and queries carry tokens. The full URL belongs in the edit drawer.
 - **Never claim a state the console cannot back up.** No green "healthy" mark without delivery data; a test result is hidden once the form values it was obtained with change; while the data is stale (two failed fetches) the dashboard says so and dims the list.
 - **The "Last delivery" column comes from `deliveryStatus.ts`** (`findDeliveryStatus`), which reads the list response's `deliverySummaries`. `null` there means the delivery records could not be read and is shown as "Unknown", never as "No deliveries yet". A paused notifier reads "Paused" whatever its records say. The icon and colour come from a `Record` over the status kinds in `DeliveryStatusCell`; the word next to the icon carries the state.

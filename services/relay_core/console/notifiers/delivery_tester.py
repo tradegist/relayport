@@ -5,6 +5,7 @@ import time
 
 from relay_core.notifier.base import NotifierSendError
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.queued_notifier import QueuedNotifier
 from relay_core.notifier.records import NotifierRecord, build_notifier, now_iso
 from relay_core.relay_id import RelayId
 from shared import RelayName
@@ -17,9 +18,11 @@ log = logging.getLogger("console.notifiers.delivery_tester")
 def send_test(
     record: NotifierRecord, broker: RelayName, relay_id: RelayId,
 ) -> NotifierTestResult:
-    """Deliver one clearly-marked test payload and report what happened.
+    """Deliver one clearly-marked test and report what happened.
 
-    *broker* and *relay_id* are the relay the payload is sent as.
+    A payload sent as the relay *broker* and *relay_id*. A notifier that
+    writes trades in parts is given a text instead: a Google Sheet gets one
+    row with it.
 
     The payload carries no trades, so a receiver that books trades cannot
     record a fake one. It bypasses ``notify()`` on purpose: no retries, no
@@ -29,19 +32,24 @@ def send_test(
     Never raises.
     """
     sent_at = now_iso()
-    payload = WebhookPayloadTrades(
-        broker=broker,
-        relayId=relay_id,
-        data=[],
-        errors=[
-            f"RelayPort test delivery sent {sent_at} from the web console — "
-            "not a real error, and this payload carries no trades."
-        ],
-    )
     started = time.monotonic()
     ok = False
     try:
-        build_notifier(record).send(payload)
+        notifier = build_notifier(record)
+        if isinstance(notifier, QueuedNotifier):
+            notifier.write_test(
+                f"RelayPort test sent {sent_at} from the web console — not a trade",
+            )
+        else:
+            notifier.send(WebhookPayloadTrades(
+                broker=broker,
+                relayId=relay_id,
+                data=[],
+                errors=[
+                    f"RelayPort test delivery sent {sent_at} from the web console — "
+                    "not a real error, and this payload carries no trades."
+                ],
+            ))
     except NotifierSendError as exc:
         # Never the message: it can hold the destination.
         detail = exc.test_detail

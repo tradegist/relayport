@@ -11,10 +11,12 @@ about to send right before the only step with an effect outside the relay:
     prepare_part — builds what will be sent. No effect outside: it can be
                    done again any number of times.
     write_part   — one request to the destination.
+    release_part — gives back what the first step took, such as the turn of
+                   a destination that takes one request at a time.
 
 A notifier that keeps trades for 0 days never uses the queue, and neither
-does one whose owner's queue is full: ``notify()`` then calls
-``send_directly`` in its own thread.
+does one whose owner's queue is full: ``notify()`` then takes the same steps
+in its own thread, within a time limit (``direct_send.py``).
 
 This module names no destination. ``notify()`` and the worker test for the
 class.
@@ -32,13 +34,15 @@ from relay_core.relay_id import RelayId
 from shared import RelayName, Trade
 
 from .base import BaseNotifier, NotifierSendError
-from .models import WebhookPayloadTrades
 
 MAX_KEEP_UNSENT_DAYS = 30
 DEFAULT_KEEP_UNSENT_DAYS = 7
 
 # The whole of a direct send, the user's code included.
 DIRECT_SEND_LIMIT_S = 15.0
+# A direct send begins no write with less time left than this: one that is cut
+# off may have been written.
+MIN_DIRECT_WRITE_S = 5.0
 
 # What a dispatch is. ``replay``: sent again on purpose, so a queued notifier
 # takes its trades once more. ``preliminary``: fills without their commission,
@@ -77,6 +81,10 @@ class QueuedSendError(NotifierSendError):
     ``reason`` is a few words that are safe anywhere. ``owner_detail`` is for
     the owner only: it can quote the user's code or a trade, so it is stored
     encrypted and never logged or emailed.
+
+    ``can_retry_now``: the same part can succeed if it is prepared and
+    written again at once. ``is_reported``: whoever can fix it was already
+    emailed by the notifier, so nobody else has to.
     """
 
     def __init__(
@@ -87,28 +95,30 @@ class QueuedSendError(NotifierSendError):
         outcome: PartOutcome,
         cause: FailureCause,
         owner_detail: str = "",
+        can_retry_now: bool = False,
+        is_reported: bool = False,
     ) -> None:
         super().__init__(
             message,
             reason=reason,
             test_detail=owner_detail or reason,
             was_rejected=outcome == "refused",
-            # A part is tried again on the queue's schedule, and a direct
-            # send by the engine.
-            can_retry_now=False,
+            can_retry_now=can_retry_now,
+            # On the queue's schedule, and a direct send by the engine.
             can_retry_later=True,
         )
         self.outcome: PartOutcome = outcome
         self.cause: FailureCause = cause
         self.owner_detail = owner_detail
+        self.is_reported = is_reported
 
 
 class PartMustWaitError(Exception):
     """A part cannot be written before a time, and that is not a failure.
 
-    For a limit on writes: the part stays in the queue, nothing is counted
-    against the notifier and nobody is told. Raised by ``prepare_part``
-    only, so before anything is sent.
+    For a turn that did not come, or a limit on writes: the part stays in
+    the queue, nothing is counted against the notifier and nobody is told.
+    Raised by ``prepare_part`` only, so before anything is sent.
     """
 
     def __init__(self, wait_s: float) -> None:
@@ -150,8 +160,13 @@ class QueuedNotifier(BaseNotifier, Generic[PreparedPartT]):
         self.keep_unsent_days = keep_unsent_days
 
     @abstractmethod
-    def prepare_part(self, trades: Sequence[QueuedTrade]) -> PreparedPartT:
+    def prepare_part(
+        self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+    ) -> PreparedPartT:
         """Build what ``write_part`` sends for *trades*. No effect outside the relay.
+
+        *limit_s* is all the time it may take, in a direct send. None for a
+        part of the queue: the notifier's own limits apply.
 
         Raises:
             PartMustWaitError: The part may not be written yet.
@@ -160,41 +175,43 @@ class QueuedNotifier(BaseNotifier, Generic[PreparedPartT]):
         ...
 
     @abstractmethod
-    def write_part(self, prepared: PreparedPartT) -> None:
+    def write_part(self, prepared: PreparedPartT, *, limit_s: float | None = None) -> None:
         """Write one part to the destination, with one request.
 
         Any other exception than the one below is taken as "sent, no
-        answer": the worker cannot know that nothing was written.
+        answer": the caller cannot know that nothing was written.
 
         Raises:
             QueuedSendError: The part was not written, or may not have been.
         """
         ...
 
+    def release_part(self, prepared: PreparedPartT) -> None:
+        """Give back what ``prepare_part`` took.
+
+        Called once for every part that was prepared, whether it was written
+        or not. Must not raise.
+        """
+
     @abstractmethod
-    def send_directly(self, trades: Sequence[QueuedTrade], *, limit_s: float) -> None:
-        """Write *trades* now, in the calling thread, within *limit_s* in total.
+    def write_test(self, text: str) -> None:
+        """Write *text* to the destination, on request of the user.
+
+        It holds no trade and does not run the user's code.
 
         Raises:
-            QueuedSendError: When they were not all written.
+            QueuedSendError: When it was not written, or may not have been.
         """
         ...
 
     def send(self, payload: BaseModel) -> None:
-        """Write the trades of *payload* directly (see ``send_directly``)."""
-        if not isinstance(payload, WebhookPayloadTrades):
-            raise QueuedSendError(
-                f"A queued notifier cannot send a {type(payload).__name__}",
-                reason="Not a trades payload", outcome="not_sent", cause="trade",
-            )
-        self.send_directly(
-            to_queued_trades(payload), limit_s=DIRECT_SEND_LIMIT_S,
+        """Not for this kind of notifier: its trades are written in parts.
+
+        Raises:
+            RuntimeError: Always. ``notify()`` hands its trades to the queue
+                or to ``direct_send``.
+        """
+        raise RuntimeError(
+            f"A queued notifier is not sent a {type(payload).__name__}: its trades are "
+            "written in parts"
         )
-
-
-def to_queued_trades(payload: WebhookPayloadTrades) -> list[QueuedTrade]:
-    """The trades of *payload*, each with the relay that sent it."""
-    return [
-        QueuedTrade(trade=trade, broker=payload.broker, relay_id=RelayId(payload.relayId))
-        for trade in payload.data
-    ]

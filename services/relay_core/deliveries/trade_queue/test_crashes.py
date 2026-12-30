@@ -20,7 +20,7 @@ from relay_core.deliveries.store import DeliveryKey, connect
 from relay_core.deliveries.trade_queue.all_owners import expire_deliveries_of_all_owners
 from relay_core.deliveries.trade_queue.limits import SENDING_GRACE_S
 from relay_core.deliveries.trade_queue.notifier_lookup import StoredNotifier
-from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
+from relay_core.deliveries.trade_queue.store import NO_ANSWER_ERROR, OwnedTradeQueue, TradesToQueue
 from relay_core.deliveries.trade_queue.test_support import (
     DAY_S,
     IBKR,
@@ -29,7 +29,7 @@ from relay_core.deliveries.trade_queue.test_support import (
     QueueTestCase,
     make_trades,
 )
-from relay_core.deliveries.trade_queue.worker import NO_ANSWER_ERROR, TradeQueueWorker
+from relay_core.deliveries.trade_queue.worker import TradeQueueWorker
 from relay_core.encryption import loaded_key
 from relay_core.encryption.test_support import TEST_KEY
 from relay_core.notifier.queued_notifier import QueuedNotifier, QueuedTrade
@@ -60,7 +60,9 @@ class _FileNotifier(QueuedNotifier[list[QueuedTrade]]):
     def destination(self) -> str:
         return "a file of the tests"
 
-    def prepare_part(self, trades: Sequence[QueuedTrade]) -> list[QueuedTrade]:
+    def prepare_part(
+        self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+    ) -> list[QueuedTrade]:
         self._prepared_count += 1
         if self._kill_at == "while_preparing":
             _kill_this_process()
@@ -68,7 +70,7 @@ class _FileNotifier(QueuedNotifier[list[QueuedTrade]]):
             _kill_this_process()
         return list(trades)
 
-    def write_part(self, prepared: list[QueuedTrade]) -> None:
+    def write_part(self, prepared: list[QueuedTrade], *, limit_s: float | None = None) -> None:
         if self._kill_at == "before_the_request_leaves":
             _kill_this_process()
         with self._destination.open("a") as file:
@@ -78,7 +80,7 @@ class _FileNotifier(QueuedNotifier[list[QueuedTrade]]):
         if self._kill_at == "after_the_destination_wrote":
             _kill_this_process()
 
-    def send_directly(self, trades: Sequence[QueuedTrade], *, limit_s: float) -> None:
+    def write_test(self, text: str) -> None:
         raise NotImplementedError
 
 

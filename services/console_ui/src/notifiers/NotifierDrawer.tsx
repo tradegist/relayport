@@ -6,6 +6,7 @@ import { useNavigate, useParams } from "react-router";
 import { errorMessage } from "../api/client";
 import { useNotifiers } from "../api/queries/notifiers";
 import { useRelays } from "../api/queries/relays";
+import { GoogleSheetNotice } from "./googleSheet/GoogleSheetNotice";
 import { useNotifierActions } from "./useNotifierActions";
 import { WebhookForm } from "./webhook/WebhookForm";
 
@@ -67,11 +68,22 @@ export function NotifierDrawer() {
         </Button>
       </Stack>
     );
+  } else if (notifier?.type === "google_sheet") {
+    title = notifier.name;
+    body = (
+      <GoogleSheetNotice
+        notifier={notifier}
+        onClose={close}
+        onDelete={() => {
+          actions.requestDelete(notifier);
+        }}
+      />
+    );
   } else {
     if (notifier !== null) title = notifier.name;
     body = (
-      // The only type there is. With a second one, this line fails the typecheck
-      // until the form is picked by `notifier.type`.
+      // A webhook, or a new notifier: only a webhook can be added here. Another
+      // type fails the typecheck on this line until it has a branch above.
       <WebhookForm
         // A different notifier is a different form: never carry values over.
         key={notifier?.id ?? "new"}

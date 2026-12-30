@@ -1,8 +1,8 @@
 """The console API's notifier endpoints with trades waiting in the trade queue.
 
-No notifier of the product uses the queue yet, so the waiting rows are put
-there directly, under the id of a webhook notifier, and a save is made with
-that notifier built as a queued one.
+These hold for any queued notifier, so the waiting rows are put there directly,
+under the id of a webhook notifier, and a save is made with that notifier built
+as a queued one.
 """
 
 import contextlib

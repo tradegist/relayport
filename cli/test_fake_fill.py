@@ -11,7 +11,7 @@ from cli.fake_fill import build_request_body, run
 def _args(**overrides: object) -> argparse.Namespace:
     values: dict[str, object] = {
         "relay": "ibkr", "side": "buy", "symbol": None, "volume": None,
-        "price": None, "exec_id": None, "order_id": None, "env": "local",
+        "price": None, "exec_id": None, "order_id": None, "count": None, "env": "local",
     }
     values.update(overrides)
     return argparse.Namespace(**values)
@@ -25,11 +25,11 @@ class TestBuildRequestBody(unittest.TestCase):
     def test_options_map_to_the_route_fields(self) -> None:
         body = build_request_body(_args(
             side="sell", symbol="ACME", volume=3.0, price=50.5,
-            exec_id="FAKE-1", order_id="ORD-1",
+            exec_id="FAKE-1", order_id="ORD-1", count=30,
         ))
         self.assertEqual(body, {
             "side": "sell", "symbol": "ACME", "volume": 3.0, "price": 50.5,
-            "execId": "FAKE-1", "orderId": "ORD-1",
+            "execId": "FAKE-1", "orderId": "ORD-1", "count": 30,
         })
 
 

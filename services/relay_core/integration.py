@@ -7,9 +7,12 @@ passes them on as ``Integration`` objects.
 
 from collections.abc import Callable, Coroutine, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
+
+if TYPE_CHECKING:
+    from relay_core.notifier.google_sheet.sheet_access import SheetAccess
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,3 +29,6 @@ class Integration:
     register_routes: Callable[[web.Application], None]
     # Each is started once and runs as long as the process.
     background_jobs: Sequence[Callable[[], Coroutine[Any, Any, None]]] = ()
+    # What the Google Sheet notifiers write through. ``main`` registers it
+    # before the relays load.
+    sheet_access: "SheetAccess | None" = None

@@ -1,12 +1,25 @@
 """What every stored notifier has, whatever its type."""
 
 from dataclasses import dataclass
-from typing import ClassVar
+from typing import ClassVar, Literal, get_args
 
 from pydantic import BaseModel
 
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
+
+# Every type of notifier the console can store. A new one is added here first:
+# mypy then fails wherever it has no branch.
+NotifierType = Literal["webhook", "google_sheet"]
+
+
+def find_notifier_type(stored: str) -> NotifierType | None:
+    """Return *stored* as a known type, or None."""
+    for notifier_type in get_args(NotifierType):
+        if stored == notifier_type:
+            known: NotifierType = notifier_type
+            return known
+    return None
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +31,7 @@ class BaseNotifierRecord:
     """
 
     # As stored in the ``type`` column of the console db.
-    type: ClassVar[str]
+    type: ClassVar[NotifierType]
 
     id: str
     # Whose notifier it is. It applies only to relays of the same owner.

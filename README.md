@@ -316,7 +316,7 @@ Up to six containers (debug, console and user code sandbox are optional), all bu
 - **`market_data`** — Market data lookup service. Exposes a REST API for dividend information via Yahoo Finance. Protected by its own Bearer token (`MD_API_TOKEN`), separate from the relay API token.
 - **`debug`** — Optional debug webhook inbox. Captures webhook payloads for inspection during development. Enabled when `DEBUG_WEBHOOK_PATH` is set.
 - **`console`** — Optional [Web Console](#web-console) UI: a static bundle behind a file server, at `/console/`. Its API is served by `relays`. Runs only when `WEB_CONSOLE_ENABLED=true`.
-- **`user_code_sandbox`** — Optional. Runs the JavaScript that users write for the columns of a Google Sheet notifier, which is still being built: the console's preview of that code uses this container, a delivery does not yet. That code is not trusted, so the container has no network, no secrets, a read-only file system and small limits on memory, CPU and processes; `relays` reaches it through a Unix socket. Runs only when the web console is on and `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are both set. After removing them, the container stays until `docker compose rm -sf user_code_sandbox` on the droplet.
+- **`user_code_sandbox`** — Optional. Runs the JavaScript that users write for the columns of a [Google Sheet notifier](#google-sheet-notifiers). That code is not trusted, so the container has no network, no secrets, a read-only file system and small limits on memory, CPU and processes; `relays` reaches it through a Unix socket. Runs only when the web console is on and `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are both set. After removing them, the container stays until `docker compose rm -sf user_code_sandbox` on the droplet.
 
 > **Delivery semantics.** <a name="delivery-semantics"></a> Delivery is **at-least-once**, never at-most-once. A fill is marked processed only _after_ the webhook succeeds (mark-after-notify) — the deliberate trade-off is that a genuinely failed delivery is retried rather than silently lost, so any failure the relay cannot distinguish from non-delivery produces a duplicate instead. The common trigger is a slow receiver: if your endpoint accepts the request but responds after the read timeout, the relay counts the attempt as failed and re-sends — each retry and each next-cycle re-send is a duplicate on your side. **Design your webhook consumer to be idempotent**: deduplicate on the `deliveryId` field / `X-Delivery-Id` header — identical across retries and re-sends of the same trades. Full checklist with code examples: [Handling Webhooks in Your Consumer](#handling-webhooks-in-your-consumer).
 
@@ -829,6 +829,7 @@ make fake-fill                                 # a buy of 1 FAKE at 100, relay i
 make fake-fill SIDE=sell SYMBOL=ACME VOLUME=3 PRICE=50
 make fake-fill RELAY=kraken
 make fake-fill EXEC_ID=FAKE-1 ORDER_ID=ORD-1   # the same fill again
+make fake-fill COUNT=30                        # 30 trades in one payload, a second apart
 ```
 
 The command sends to the local stack. Unlike `make poll`, it ignores `DEFAULT_CLI_ENV`, so a made-up fill goes to the droplet only when asked for with `ENV=prod`.
@@ -850,7 +851,7 @@ To see how the [delivery records and retries](#delivery-records-and-retries) beh
 | Pause a notifier, then `make fake-fill`                                                      | Paused; nothing is sent to it, then or later                             |
 | One enabled notifier only, with the `503` header; `make fake-fill`                           | Failing; the command reports the fill as not marked                      |
 
-The same route over HTTP: `POST /relays/{relay}/fake-fill` with `Authorization: Bearer <API_TOKEN>` and a JSON body `{"side": "buy"|"sell", "symbol": "...", "volume": 1, "price": 100, "execId": "...", "orderId": "..."}` (only `side` is required).
+The same route over HTTP: `POST /relays/{relay}/fake-fill` with `Authorization: Bearer <API_TOKEN>` and a JSON body `{"side": "buy"|"sell", "symbol": "...", "volume": 1, "price": 100, "execId": "...", "orderId": "...", "count": 1}` (only `side` is required; `count` is 1 to 100, and above 1 each trade gets its number at the end of both ids).
 
 ### Operational Alerts
 
@@ -1047,7 +1048,7 @@ If the deliveries db itself cannot be written, deliveries still go out. The one 
 
 ### The trade queue
 
-> **No notifier uses it yet.** It is built for the Google Sheet notifier ([plan](docs/console-plan.md)), which comes next. Webhooks do not use it and behave exactly as before.
+> Used by the [Google Sheet notifiers](#google-sheet-notifiers). Webhooks do not use it.
 
 A webhook receives a payload while the relay polls or listens. A destination that is slow, or that adds a row each time it is sent a trade, cannot be handled that way: a write that takes a minute would hold up the relay, and a write that is repeated adds the row twice. For such a notifier the relay stores the trades first and writes them afterwards.
 
@@ -1056,10 +1057,10 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 - **A trade is deleted as soon as it is written.**
 - **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once. When the time is up the trade is deleted and recorded as not delivered.
 - **A paused notifier keeps the trades that already wait** until their time is up, and writes them if it is turned on again. Trades that arrive while it is paused are skipped. Deleting a notifier deletes its waiting trades.
-- **With 0 days nothing is stored.** The trades are sent once, directly, within 15 seconds. If that fails and another notifier received them, this one never gets them; if it is the only notifier, the relay sends the fills again as it does for a webhook.
+- **With 0 days nothing is stored.** The trades are sent directly, within 15 seconds, in the same parts of 25. If that fails and another notifier received them, this one never gets the rest; if it is the only notifier, the relay sends the fills again as it does for a webhook, without the trades that were written.
 - **At most 5,000 trades and 64 MB wait per user.** A payload is accepted whole while the user is below both; above, new trades are handled as with 0 days. The user gets an email from 4,000.
 - **A trade is stored once per notifier**, also when the relay sends it again with other fills after a crash. One case remains: an order that gained a fill between the commit and a crash is written as two rows, one for the first fills and one for all of them.
-- **A write that got no answer may have arrived.** It is sent again, and after three in a row that part is given up and recorded as not delivered, because each could have written it. A relay that is killed between a write and the record of it sends that part again at its next start, for the same reason.
+- **A write that got no answer may have arrived.** It is sent again, and after three in a row that part is given up and recorded as not delivered, because each could have written it. A direct send counts the same way, for each trade. A relay that is killed between a write and the record of it sends that part again at its next start, for the same reason.
 - **On a stop, the relay lets the writes that are going on finish**, for up to 8 seconds, and begins no new one. This applies with the console enabled; without it the relay stops as before.
 
 **Emails.** The owner of a notifier is told when it fails for the first time, when trades were not delivered (one email per notifier and day, covering everything since the previous one) and when 4,000 trades wait. Such a notifier writes trades only, so it cannot carry the errors found while reading the broker's data: when every enabled notifier of a relay is one, the relay's owner gets one email per relay and day with the number of errors, never their text. Until users have an email address of their own, these go to `ALERT_REPORT_EMAIL_TO` when the owner is the admin, and are only logged otherwise. The host is told when the queue cannot be written, when writes fail for a reason of the deployment (such as a user code sandbox that does not answer), and when a trade that is due has waited 15 minutes for its turn. No email holds a trade, the user's code or the text of an error.
@@ -1068,9 +1069,9 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 
 ### Latest trades and the preview of sandbox code
 
-> **Not visible in the console yet.** The Google Sheet notifier, for which users write this code, is being built ([plan](docs/console-plan.md)). The API below is there; the screens and the notifier are not.
+> **Not visible in the console yet.** The API below is there, the screens are not ([plan](docs/console-plan.md)).
 
-A user will write a little JavaScript that turns a trade into the row of a sheet. To write it, they need to see what their trades really hold: `raw` differs per broker and per source.
+For a [Google Sheet notifier](#google-sheet-notifiers), a user writes a little JavaScript that turns a trade into the row of a sheet. To write it, they need to see what their trades really hold: `raw` differs per broker and per source.
 
 **The latest trade.** With the console enabled, the relay keeps the latest trade it sent from each source (such as `flex` and `commissionReportEvent` for IBKR), for each relay. It is stored encrypted in the deliveries db, and only the relay's owner can read it.
 
@@ -1110,7 +1111,7 @@ curl -s -X POST "$BASE/sandbox-code/preview" -b "$AUTH" \
 
 ### Google accounts
 
-> **Not usable from the console yet.** The Google Sheet notifier is being built ([plan](docs/console-plan.md)). The API below is there; the screens and the notifier are not.
+> **Not usable from the console yet.** The API below is there, the screens are not ([plan](docs/console-plan.md)).
 
 A user connects a Google account by signing in at Google and choosing one Google Sheet there. RelayPort then has write access to that file and to no other file of the account. It cannot see the rest of the user's Drive.
 
@@ -1140,6 +1141,31 @@ What to know:
 - **When Google refuses the client itself** (deleted, a wrong secret, an API that is not enabled), users get a `502` and one [alert email](#operational-alerts) goes to the host.
 - **Google's code never reaches the logs.** Google returns people to an address that holds a short-lived code. Caddy and the relay leave the query of every address, and the referrer, out of their logs. **On a shared droplet the Caddy of the host project handles these requests: copy the `log` block at the top of [`infra/caddy/Caddyfile`](infra/caddy/Caddyfile) into its Caddyfile.** A code that is read in a log cannot be used without the sign-in it belongs to, but it does not belong there.
 
+### Google Sheet notifiers
+
+> **No form in the console yet** ([plan](docs/console-plan.md)). One is created and changed through the API; the console lists it with its file and tab, and can pause and delete it.
+
+A Google Sheet notifier adds one row per trade to a tab of a Google Sheet, through a [connected account](#google-accounts). The user's code returns the cells of the row.
+
+```bash
+curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
+  -H 'X-RelayPort-Console: 1' -H 'Content-Type: application/json' \
+  -d '{"type": "google_sheet", "name": "Journal", "enabled": true, "relays": null,
+       "settings": {"connectionId": "...", "fileId": "...", "tabId": 0, "keepUnsentDays": 7,
+                    "sandboxCode": "return [timestamp, symbol, side, volume, price]"}}'
+```
+
+- **What a save checks:** the code parses, the account is yours, and the file and the tab can be written to. Only what changed is checked. When Google or the sandbox does not answer, nothing is saved (`502`, `503` or `504`). A `409` means that the notifier was changed meanwhile, that Google is not set up, or that the access to the account ended: the message says which.
+- **Text stays text.** A cell that starts with `=` is written as it is, never as a formula. A cell is a text, a number, a boolean or empty.
+- **Rows go below the last row that holds anything**, in the order of the trades, at most 25 per request. The formatting of the sheet is not touched.
+- **It writes trades only**, through the [trade queue](#the-trade-queue). Preliminary fills and errors are not written. `make poll REPLAY=N` adds the rows again.
+- **A file in the bin, or that you can only view, gets no rows.** The trades wait, and are written once it is restored, for as long as the notifier keeps them.
+- **`lastProblem`** in its API view says what keeps the trades from being written, or is `null`.
+- **After a disconnect** the notifier has no account: choose the sheet again with a `PATCH` of its `settings`. Its trades wait meanwhile.
+- **A test** adds one real row, with a text in the first cell. It does not run the code.
+- **While `DEBUG_WEBHOOK_PATH` is set**, the code runs, the rows go to the debug inbox and Google is not contacted.
+- **Limits:** 10 KB of code, 20 saves and tests per user and minute, and 5 per minute that choose another account, file or tab, counted with the lists of tabs.
+
 ### API
 
 The UI is a client of this API; you can call it directly. All routes are under `/console/api`. Errors are `{"error": "..."}`; validation errors add `"fields": {"settings.url": "..."}` keyed by field path.
@@ -1166,7 +1192,7 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | `DELETE` | `/google/connections/{id}`                 | Disconnect one                                                                                |
 | `POST`   | `/google/connections/{id}/sheets/get-tabs` | Check a Google Sheet (`{"fileId": "..."}`) and list its tabs                                  |
 
-**A patch names the notifier's type.** The body of `PATCH /notifiers/{id}`, and the optional body of `POST /notifiers/{id}/test`, must hold `"type": "webhook"`: it says which fields the patch can have. It must be the stored type, which cannot change; a missing or different one is a `400` with a `type` field error.
+**A patch names the notifier's type.** The body of `PATCH /notifiers/{id}`, and the optional body of `POST /notifiers/{id}/test`, must hold its type (`"webhook"` or `"google_sheet"`): it says which fields the patch can have. It must be the stored type, which cannot change; a missing or different one is a `400` with a `type` field error.
 
 **Secrets are write-only.** Responses never contain a secret — only `{"isSet": true, "hint": "ab12"}` (the last four characters, and only for secrets of 16+ characters). On `PATCH`, an omitted secret is kept, a string replaces it, and an explicit `null` clears it (the signing secret is required and cannot be cleared).
 
@@ -1174,7 +1200,7 @@ The UI is a client of this API; you can call it directly. All routes are under `
 
 **A Google sign-in** starts with `{"purpose": "choose_spreadsheet"}`, optionally with the `connectionId` of the account to propose first, or with `{"purpose": "reconnect", "connectionId": "..."}`. Reconnecting takes no file. An answer about Google is never cached, and never holds a token.
 
-**A test delivery** is a real, signed request to the destination, sent once with no retries and no alert email. Its payload has the normal shape with `"data": []` and one entry in `errors` saying it is a test, so a receiver that books trades has nothing to book. The response is always `200` with `{"ok": true|false, "detail": "...", "durationMs": 21}`.
+**A test delivery** is a real, signed request to the destination, sent once with no retries and no alert email. Its payload has the normal shape with `"data": []` and one entry in `errors` saying it is a test, so a receiver that books trades has nothing to book. A Google Sheet gets one row with a text that says so. The response is always `200` with `{"ok": true|false, "detail": "...", "durationMs": 21}`.
 
 ### Example
 

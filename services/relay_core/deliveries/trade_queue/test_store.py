@@ -20,6 +20,7 @@ from relay_core.deliveries.trade_queue.limits import (
 )
 from relay_core.deliveries.trade_queue.store import (
     HoldCause,
+    LastProblem,
     OwnedTradeQueue,
     RecordedFailure,
     TradesToQueue,
@@ -835,6 +836,59 @@ class TestFindTradesNotHandled(_StoreTestCase):
             is_resent_by_engine=True,
         )
         self.assertEqual(self._find(key, make_trades(1)), ["ORD1"])
+
+
+class TestFindLastProblem(_StoreTestCase):
+    def _fail(self, key: DeliveryKey, *, detail: str, now: int) -> None:
+        self.queue_store.record_failure(
+            key, error="HTTP 503", owner_detail=detail, next_attempt_at=now + 60, try_round=0,
+            now=now,
+        )
+
+    def _message(self) -> str | None:
+        problem = self.queue_store.find_last_problem("q1")
+        return None if problem is None else problem.message
+
+    def test_none_while_nothing_failed(self) -> None:
+        self.assertIsNone(self._message())
+        key = self.queue(self.notifier, make_trades(1))
+        self.assertIsNone(self._message())
+        self.queue_store.record_part_written(key, 0, now=NOW)
+        self.assertIsNone(self._message())
+
+    def test_latest_failure_of_what_waits_with_its_detail(self) -> None:
+        first = self.queue(self.notifier, [make_trade(1)], delivery_id="first")
+        second = self.queue(self.notifier, [make_trade(2)], delivery_id="second")
+        self._fail(second, detail="newer", now=NOW + 20)
+        self._fail(first, detail="older", now=NOW + 10)
+        problem = self.queue_store.find_last_problem("q1")
+        self.assertEqual(problem, LastProblem(
+            is_of_deployment=False, message="newer", at=NOW + 20,
+        ))
+        self.assertNotIn("newer", repr(problem))
+
+    def test_over_once_the_trades_are_written(self) -> None:
+        key = self.queue(self.notifier, [make_trade(1)])
+        self._fail(key, detail="x", now=NOW)
+        self.queue_store.record_part_written(key, 0, now=NOW + 5)
+        self.assertIsNone(self._message())
+
+    def test_last_delivery_that_was_lost(self) -> None:
+        key = self.queue(self.notifier, [make_trade(1)])
+        self.queue_store.end_delivery(key, error="Its time is up", reports_loss=True, now=NOW)
+        self.assertEqual(self._message(), "Its time is up")
+
+    def test_failure_of_the_deployment_holds_no_text(self) -> None:
+        self.queue_store.record_notifier_failure(
+            "q1", hold_cause="deployment", try_round=0, now=NOW,
+        )
+        self.assertEqual(self.queue_store.find_last_problem("q1"), LastProblem(
+            is_of_deployment=True, message="", at=NOW,
+        ))
+
+    def test_another_owner_finds_nothing(self) -> None:
+        self._fail(self.queue(self.notifier, [make_trade(1)]), detail="x", now=NOW)
+        self.assertIsNone(self.others_queue.find_last_problem("q1"))
 
 
 class TestWhatARetryCanBecome(_StoreTestCase):

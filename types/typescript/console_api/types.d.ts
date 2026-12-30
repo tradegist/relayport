@@ -12,6 +12,9 @@ export type TypesSchema =
   | WebhookNotifierCreate
   | WebhookNotifierPatch
   | WebhookNotifierView
+  | GoogleSheetNotifierCreate
+  | GoogleSheetNotifierPatch
+  | GoogleSheetNotifierView
   | NotifierListResponse
   | NotifierDeliverySummary
   | NotifierTestResult
@@ -36,18 +39,18 @@ export type TypesSchema =
   | RelayName
   | SampleTradeName
   | Source;
-export type NotifierCreate = WebhookNotifierCreate;
-export type NotifierType = "webhook";
-export type NotifierPatch = WebhookNotifierPatch;
-export type NotifierView = WebhookNotifierView;
+export type NotifierCreate = WebhookNotifierCreate | GoogleSheetNotifierCreate;
+export type NotifierPatch = WebhookNotifierPatch | GoogleSheetNotifierPatch;
+export type NotifierView = WebhookNotifierView | GoogleSheetNotifierView;
 export type RelayName = "ibkr" | "kraken";
 export type BuySell = "buy" | "sell";
 export type Source = "commissionReportEvent" | "execDetailsEvent" | "flex" | "rest_poll" | "ws_execution";
 export type SampleTradeName = "crypto" | "option" | "stock_buy" | "stock_sell";
 export type GoogleSignInPurpose = "choose_spreadsheet" | "reconnect";
+export type NotifierType = "google_sheet" | "webhook";
 
 export interface WebhookNotifierCreate {
-  type: NotifierType;
+  type: "webhook";
   name: string;
   enabled: boolean;
   relays: string[] | null;
@@ -68,6 +71,23 @@ export interface WebhookSecrets {
   secret: string;
   headerValue?: string | null;
 }
+export interface GoogleSheetNotifierCreate {
+  type: "google_sheet";
+  name: string;
+  enabled: boolean;
+  relays: string[] | null;
+  settings: GoogleSheetChoice;
+}
+/**
+ * What the user chooses. The browser sends it, so nothing in it is trusted.
+ */
+export interface GoogleSheetChoice {
+  connectionId: string;
+  fileId: string;
+  tabId: number;
+  sandboxCode: string;
+  keepUnsentDays: number;
+}
 /**
  * Partial update. Omitted fields keep their stored value.
  *
@@ -76,7 +96,7 @@ export interface WebhookSecrets {
  * ``settings`` replaces the whole settings object when present.
  */
 export interface WebhookNotifierPatch {
-  type: NotifierType;
+  type: "webhook";
   name?: string;
   enabled?: boolean;
   relays?: string[] | null;
@@ -94,9 +114,22 @@ export interface WebhookSecretsPatch {
   secret?: string;
   headerValue?: string | null;
 }
+/**
+ * Partial update. Omitted fields keep their stored value.
+ *
+ * ``settings`` replaces the whole choice when present. Only what changed in
+ * it is checked again.
+ */
+export interface GoogleSheetNotifierPatch {
+  type: "google_sheet";
+  name?: string;
+  enabled?: boolean;
+  relays?: string[] | null;
+  settings?: GoogleSheetChoice;
+}
 export interface WebhookNotifierView {
   id: string;
-  type: NotifierType;
+  type: "webhook";
   name: string;
   enabled: boolean;
   relays: string[] | null;
@@ -116,8 +149,38 @@ export interface SecretStatus {
   isSet: boolean;
   hint: string | null;
 }
+export interface GoogleSheetNotifierView {
+  id: string;
+  type: "google_sheet";
+  name: string;
+  enabled: boolean;
+  relays: string[] | null;
+  settings: GoogleSheetSettings;
+  lastProblem: NotifierProblem | null;
+  createdAt: string;
+  updatedAt: string;
+}
+/**
+ * The user's choice, with the names Google gave when it was checked.
+ */
+export interface GoogleSheetSettings {
+  connectionId: string;
+  fileId: string;
+  tabId: number;
+  sandboxCode: string;
+  keepUnsentDays: number;
+  fileName: string;
+  tabName: string;
+}
+/**
+ * Why a notifier's trades are not all written, in words for its owner.
+ */
+export interface NotifierProblem {
+  message: string;
+  at: string;
+}
 export interface NotifierListResponse {
-  notifiers: WebhookNotifierView[];
+  notifiers: (WebhookNotifierView | GoogleSheetNotifierView)[];
   deliverySummaries: {
     [k: string]: NotifierDeliverySummary;
   } | null;

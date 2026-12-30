@@ -1,0 +1,657 @@
+"""The notifier endpoints for a Google Sheet, with real connections and a fake Google.
+
+The user code sandbox and the relay's clock are the only other stand-ins:
+the checks of a save, the store and the queue are the product's own.
+"""
+
+import asyncio
+import json
+import sqlite3
+import threading
+import time
+import unittest.mock
+from typing import Any
+
+import httpx
+from aiohttp import ClientResponse
+
+from integrations.google.console.test_routes import (
+    CONNECTIONS_PATH,
+    EMAIL,
+    FILE_ID,
+    GoogleRoutesTestCase,
+)
+from integrations.google.test_support import drive_error, sheets_error
+from relay_core.console.google_calls import MAX_CALLS_PER_OWNER, MAX_FILE_CHECKS_PER_MINUTE
+from relay_core.console.notifiers.google_sheet_checks import MAX_SHEET_CHANGES_PER_MINUTE
+from relay_core.console.state import CONSOLE_STATE_KEY
+from relay_core.console.test_support import (
+    NOTIFIERS_PATH,
+    USER_NAME,
+    USER_PASSWORD,
+)
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import OwnedNotifiers
+from relay_core.deliveries.store import DeliveryKey
+from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
+from relay_core.deliveries.trade_queue.test_support import make_trades
+from relay_core.integration import Integration
+from relay_core.main import register_integrations_with_notifiers
+from relay_core.notifier.google_sheet.sheet_access import register_sheet_access
+from relay_core.notifier.google_sheet.test_support import CODE, FakeCodeRuns
+from relay_core.relay_id import RelayId
+from relay_core.user_code_sandbox.client import (
+    SandboxBusyError,
+    SandboxError,
+    SandboxTooSlowError,
+    SandboxUnreachableError,
+)
+from relay_core.user_code_sandbox.reply import UserCodeError
+
+_OTHER_CODE = "return ['other'];"
+_OTHER_FILE = "file-id-9876543210"
+
+
+class _SheetRoutesTestCase(GoogleRoutesTestCase):
+    async def asyncSetUp(self) -> None:
+        self.code_runs = FakeCodeRuns()
+        patcher = unittest.mock.patch(
+            "relay_core.console.sandbox_code.code_runs.run_user_code", self.code_runs,
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(register_sheet_access, None)
+        await super().asyncSetUp()
+        self.auth = await self._login()
+        self.connection_id = await self.connect_account(self.auth)
+        self.google.calls.clear()
+
+    def make_integrations(self) -> list[Integration]:
+        integrations = super().make_integrations()
+        register_integrations_with_notifiers(integrations)
+        return integrations
+
+    def settings(self, **changes: Any) -> dict[str, Any]:
+        return {
+            "connectionId": self.connection_id, "fileId": FILE_ID, "tabId": 0,
+            "sandboxCode": CODE, "keepUnsentDays": 7, **changes,
+        }
+
+    def body(self, **changes: Any) -> dict[str, Any]:
+        return {
+            "type": "google_sheet", "name": "Journal", "enabled": True, "relays": None,
+            "settings": self.settings(), **changes,
+        }
+
+    async def post(
+        self, body: dict[str, Any], *, path: str = NOTIFIERS_PATH,
+        auth: dict[str, str] | None = None,
+    ) -> ClientResponse:
+        return await self.client.post(path, json=body, headers=auth or self.auth)
+
+    async def patch(self, notifier_id: str, **changes: Any) -> ClientResponse:
+        return await self.client.patch(
+            f"{NOTIFIERS_PATH}/{notifier_id}", json={"type": "google_sheet", **changes},
+            headers=self.auth,
+        )
+
+    async def create_sheet(self, **changes: Any) -> dict[str, Any]:
+        resp = await self.post(self.body(**changes))
+        self.assertEqual(resp.status, 201, await resp.text())
+        created: dict[str, Any] = await resp.json()
+        self.google.calls.clear()
+        self.code_runs.runs.clear()
+        return created
+
+    async def assert_field_error(self, resp: ClientResponse, field: str, message: str) -> None:
+        self.assertEqual(resp.status, 400, await resp.text())
+        fields = (await resp.json())["fields"]
+        self.assertEqual(list(fields), [field])
+        self.assertIn(message, fields[field])
+
+    def stored_settings(self, notifier_id: str) -> dict[str, Any]:
+        with connect(self.db_path) as conn:
+            row = OwnedNotifiers(conn, self.admin_owner_id).get_notifier(notifier_id)
+        if row is None:
+            raise AssertionError("no such notifier")
+        settings: dict[str, Any] = json.loads(row.settings_json)
+        return settings
+
+    def queue_trades(self, notifier_id: str) -> DeliveryKey:
+        key = DeliveryKey(relay_id=RelayId("ibkr"), delivery_id="d1", notifier_id=notifier_id)
+        now = int(time.time())
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).queue_trades([TradesToQueue(
+                key=key, notifier_name="Journal", broker="ibkr", trades=make_trades(1),
+                keep_until=now + 86400, has_debug_override=False,
+            )], now=now)
+        return key
+
+
+class TestSave(_SheetRoutesTestCase):
+    async def test_create(self) -> None:
+        self.file.name = "Trades of the year"
+        resp = await self.post(self.body())
+        self.assertEqual(resp.status, 201, await resp.text())
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        view = await resp.json()
+        # The names are Google's.
+        self.assertEqual(view["settings"], self.settings(
+            fileName="Trades of the year", tabName="Sheet1",
+        ))
+        self.assertEqual((view["type"], view["lastProblem"]), ("google_sheet", None))
+        self.assertNotIn("secrets", view)
+        # The code is parsed and not run: no trade is sent with it.
+        self.assertEqual(self.code_runs.runs, [(CODE, [])])
+        self.assertEqual(
+            {name: self.google.calls[name] for name in ("file", "tabs", "append")},
+            {"file": 1, "tabs": 1, "append": 0},
+        )
+        [live] = self.relays["ibkr"].notifiers
+        self.assertEqual(live.instance_label, view["id"])
+        listed = await (await self.client.get(NOTIFIERS_PATH, headers=self.auth)).json()
+        self.assertEqual(listed["notifiers"], [view])
+
+    async def test_only_what_changed_is_checked(self) -> None:
+        created = await self.create_sheet()
+        for changes, runs, requests in (
+            ({"name": "Renamed", "enabled": False, "relays": ["ibkr"]}, 0, 0),
+            ({"settings": self.settings(keepUnsentDays=1)}, 0, 0),
+            ({"settings": self.settings(sandboxCode=_OTHER_CODE, keepUnsentDays=1)}, 1, 0),
+        ):
+            with self.subTest(str(changes)):
+                self.code_runs.runs.clear()
+                resp = await self.patch(created["id"], **changes)
+                self.assertEqual(resp.status, 200, await resp.text())
+                self.assertEqual(
+                    (len(self.code_runs.runs), self.google.calls.total()), (runs, requests),
+                )
+        # The names are still there after a save that did not ask Google.
+        self.assertEqual(self.stored_settings(created["id"])["fileName"], "Trades 2026")
+        self.assertEqual(self.stored_settings(created["id"])["sandboxCode"], _OTHER_CODE)
+
+    async def test_another_tab_and_another_file_are_checked(self) -> None:
+        created = await self.create_sheet()
+        self.file.sheets.append(
+            {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
+        )
+        resp = await self.patch(created["id"], settings=self.settings(tabId=7))
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertEqual((await resp.json())["settings"]["tabName"], "Second")
+        self.assertEqual(self.code_runs.runs, [])
+        self.account.add_file(_OTHER_FILE)
+        resp = await self.patch(created["id"], settings=self.settings(fileId=_OTHER_FILE))
+        # Never chosen in Google's window.
+        self.assertEqual(resp.status, 400)
+        self.assertEqual(self.stored_settings(created["id"])["fileId"], FILE_ID)
+
+    async def test_code_that_does_not_parse(self) -> None:
+        self.code_runs.errors = [UserCodeError("unexpected token", 3, "syntax_error")]
+        resp = await self.post(self.body())
+        await self.assert_field_error(resp, "settings.sandboxCode", "Line 3: unexpected token")
+        self.assertEqual((self._stored_count(), self.google.calls.total()), (0, 0))
+
+    async def test_invalid_settings_name_their_field(self) -> None:
+        for changes, field in (
+            ({"sandboxCode": " "}, "settings.sandboxCode"),
+            ({"sandboxCode": "x" * 10_241}, "settings.sandboxCode"),
+            ({"keepUnsentDays": 31}, "settings.keepUnsentDays"),
+            ({"tabId": -1}, "settings.tabId"),
+            ({"fileName": "mine"}, "settings.fileName"),
+        ):
+            with self.subTest(field):
+                resp = await self.post(self.body(settings=self.settings(**changes)))
+                await self.assert_field_error(resp, field, "")
+        self.assertEqual((self.code_runs.runs, self.google.calls.total()), ([], 0))
+
+    async def test_what_google_refuses(self) -> None:
+        for change, message in (
+            ({"trashed": True}, "in the bin"),
+            ({"trashed": False, "can_edit": False}, "only view"),
+            ({"can_edit": True, "sheets": []}, "This tab is gone"),
+        ):
+            for name, value in change.items():
+                setattr(self.file, name, value)
+            with self.subTest(message):
+                await self.assert_refused(await self.post(self.body()), 400, message)
+        self.assertEqual(self._stored_count(), 0)
+
+    async def test_when_google_gives_no_answer_nothing_is_stored(self) -> None:
+        created = await self.create_sheet()
+        for answer, status in (
+            (httpx.ReadTimeout("x"), 502), (drive_error(500, "internalError"), 502),
+            (drive_error(403, "accessNotConfigured"), 502),
+        ):
+            self.google.answer("file", answer)
+            resp = await self.patch(created["id"], settings=self.settings(tabId=3))
+            await self.assert_refused(resp, status, "Google")
+        self.assertEqual(self.stored_settings(created["id"])["tabId"], 0)
+        # What needs neither of the two still saves.
+        self.assertEqual((await self.patch(created["id"], enabled=False)).status, 200)
+
+    async def test_when_the_sandbox_gives_no_answer_nothing_is_stored(self) -> None:
+        for error, status in (
+            (SandboxUnreachableError("x"), 503), (SandboxBusyError("x"), 503),
+            (SandboxTooSlowError("x"), 504), (SandboxError("x"), 502),
+        ):
+            self.code_runs.errors = [error]
+            await self.assert_refused(await self.post(self.body()), status, "sandbox")
+        self.assertEqual((self._stored_count(), self.google.calls.total()), (0, 0))
+
+    async def test_account_whose_access_ended(self) -> None:
+        self.google.end_access(self.account)
+        await self.assert_refused(await self.post(self.body()), 409, "Reconnect it")
+
+    async def test_type_never_changes(self) -> None:
+        sheet = await self.create_sheet()
+        webhook = await self._create(self.auth)
+        resp = await self.patch(webhook["id"], settings=self.settings())
+        await self.assert_field_error(resp, "type", "cannot change")
+        resp = await self.client.patch(
+            f"{NOTIFIERS_PATH}/{sheet['id']}", json={"type": "webhook", "name": "x"},
+            headers=self.auth,
+        )
+        await self.assert_field_error(resp, "type", "cannot change")
+        self.assertEqual((self.code_runs.runs, self.google.calls.total()), ([], 0))
+
+    async def test_deleted_notifier_loses_what_waits(self) -> None:
+        created = await self.create_sheet()
+        self.queue_trades(created["id"])
+        resp = await self.client.delete(f"{NOTIFIERS_PATH}/{created['id']}", headers=self.auth)
+        self.assertEqual(resp.status, 204)
+        with connect_deliveries_db() as conn:
+            (count,) = conn.execute("SELECT COUNT(*) FROM trade_queue_parts").fetchone()
+        self.assertEqual(count, 0)
+
+
+class TestSaveThatIsHeldUp(_SheetRoutesTestCase):
+    """The checks run outside the lock: nobody else waits for them."""
+
+    async def _hold_up(
+        self, held_up: asyncio.Task[ClientResponse], reached: threading.Event,
+        release: threading.Event,
+    ) -> ClientResponse:
+        self.assertTrue(await asyncio.to_thread(reached.wait, 5))
+        # Another change goes through meanwhile.
+        created = await asyncio.wait_for(self._create(self.auth), 5)
+        self.assertFalse(held_up.done())
+        self.assertFalse(self.app[CONSOLE_STATE_KEY].mutation_lock.locked())
+        self.assertTrue(created["id"])
+        release.set()
+        return await asyncio.wait_for(held_up, 5)
+
+    async def test_by_google(self) -> None:
+        reached, release = threading.Event(), threading.Event()
+
+        def wait() -> None:
+            reached.set()
+            release.wait(5)
+
+        self.google.before["file"] = wait
+        task = asyncio.get_running_loop().create_task(self.post(self.body()))
+        resp = await self._hold_up(task, reached, release)
+        self.assertEqual(resp.status, 201, await resp.text())
+
+    async def test_by_the_sandbox(self) -> None:
+        reached, release = threading.Event(), threading.Event()
+
+        def wait() -> None:
+            reached.set()
+            release.wait(5)
+
+        self.code_runs.before_run = wait
+        task = asyncio.get_running_loop().create_task(self.post(self.body()))
+        resp = await self._hold_up(task, reached, release)
+        self.assertEqual(resp.status, 201, await resp.text())
+
+    async def _change_during_the_check(
+        self, notifier_id: str | None, meanwhile: Any, settings: dict[str, Any],
+    ) -> ClientResponse:
+        """Save *settings*, with *meanwhile* done while Google is asked about them.
+
+        For a new notifier when *notifier_id* is None.
+        """
+        reached, release = threading.Event(), threading.Event()
+
+        def wait() -> None:
+            self.google.before.clear()
+            reached.set()
+            release.wait(5)
+
+        self.google.before["tabs"] = wait
+        task = asyncio.get_running_loop().create_task(
+            self.post(self.body(settings=settings)) if notifier_id is None
+            else self.patch(notifier_id, settings=settings),
+        )
+        self.assertTrue(await asyncio.to_thread(reached.wait, 5))
+        await meanwhile()
+        release.set()
+        return await asyncio.wait_for(task, 5)
+
+    async def test_settings_that_changed_meanwhile_are_not_written_over(self) -> None:
+        created = await self.create_sheet()
+        self.file.sheets.append(
+            {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
+        )
+
+        async def save_other_code() -> None:
+            resp = await self.patch(created["id"], settings=self.settings(sandboxCode=_OTHER_CODE))
+            self.assertEqual(resp.status, 200, await resp.text())
+
+        resp = await self._change_during_the_check(
+            created["id"], save_other_code, self.settings(tabId=7),
+        )
+        await self.assert_refused(resp, 409, "changed meanwhile")
+        stored = self.stored_settings(created["id"])
+        self.assertEqual((stored["sandboxCode"], stored["tabId"]), (_OTHER_CODE, 0))
+
+    async def test_account_disconnected_meanwhile_is_not_stored(self) -> None:
+        created = await self.create_sheet()
+        self.file.sheets.append(
+            {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
+        )
+
+        async def disconnect() -> None:
+            # Only the row: Google answers the check that goes on.
+            with connect(self.db_path) as conn:
+                conn.execute("DELETE FROM google_connections")
+                conn.commit()
+
+        resp = await self._change_during_the_check(
+            created["id"], disconnect, self.settings(tabId=7),
+        )
+        await self.assert_field_error(resp, "settings.connectionId", "not connected")
+        self.assertEqual(self.stored_settings(created["id"])["tabId"], 0)
+
+    async def test_account_disconnected_while_a_new_notifier_is_checked(self) -> None:
+        async def disconnect() -> None:
+            with connect(self.db_path) as conn:
+                conn.execute("DELETE FROM google_connections")
+                conn.commit()
+
+        resp = await self._change_during_the_check(None, disconnect, self.settings())
+        await self.assert_field_error(resp, "settings.connectionId", "not connected")
+        self.assertEqual(self._stored_count(), 0)
+
+    async def test_notifier_deleted_meanwhile(self) -> None:
+        created = await self.create_sheet()
+        self.file.sheets.append(
+            {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
+        )
+
+        async def delete() -> None:
+            await self.client.delete(f"{NOTIFIERS_PATH}/{created['id']}", headers=self.auth)
+
+        resp = await self._change_during_the_check(created["id"], delete, self.settings(tabId=7))
+        self.assertEqual((resp.status, self._stored_count()), (404, 0))
+
+
+class TestDisconnectedAccount(_SheetRoutesTestCase):
+    async def test_notifier_can_still_be_renamed_paused_and_given_new_code(self) -> None:
+        created = await self.create_sheet()
+        resp = await self.client.delete(
+            f"{CONNECTIONS_PATH}/{self.connection_id}", headers=self.auth,
+        )
+        self.assertEqual(resp.status, 204)
+        for changes in (
+            {"name": "x"}, {"enabled": False},
+            {"settings": self.settings(sandboxCode=_OTHER_CODE)},
+        ):
+            resp = await self.patch(created["id"], **changes)
+            self.assertEqual(resp.status, 200, await resp.text())
+        resp = await self.patch(created["id"], settings=self.settings(tabId=1))
+        await self.assert_field_error(resp, "settings.connectionId", "not connected")
+        resp = await self.post(self.body())
+        await self.assert_field_error(resp, "settings.connectionId", "not connected")
+
+
+class TestLimits(_SheetRoutesTestCase):
+    async def test_file_checks_share_their_limit_with_the_lists_of_tabs(self) -> None:
+        path = f"{CONNECTIONS_PATH}/{self.connection_id}/sheets/get-tabs"
+        for _ in range(MAX_FILE_CHECKS_PER_MINUTE - 1):
+            self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 200)
+        self.assertEqual((await self.post(self.body())).status, 201)
+        resp = await self.post(self.body())
+        await self.assert_refused(resp, 429, "Too many")
+        self.assertIn("Retry-After", resp.headers)
+        self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 429)
+
+    async def test_saves_and_test_rows_of_a_user(self) -> None:
+        created = await self.create_sheet()
+        test_path = f"{NOTIFIERS_PATH}/{created['id']}/test"
+        with unittest.mock.patch("integrations.google.file_turns.MIN_GAP_S", 0.0):
+            for number in range(MAX_SHEET_CHANGES_PER_MINUTE - 1):
+                resp = (
+                    await self.client.post(test_path, headers=self.auth) if number % 2
+                    else await self.patch(created["id"], name=f"n{number}")
+                )
+                self.assertEqual(resp.status, 200, await resp.text())
+        requests = self.google.calls.total()
+        await self.assert_refused(await self.patch(created["id"], name="x"), 429, "Too many")
+        await self.assert_refused(
+            await self.client.post(test_path, headers=self.auth), 429, "Too many",
+        )
+        self.assertEqual(self.google.calls.total(), requests)
+        # A webhook is not limited by them.
+        await self._create(self.auth)
+
+    async def test_calls_to_google_of_one_user_at_once(self) -> None:
+        release = threading.Event()
+
+        def hold_up() -> None:
+            release.wait(5)
+
+        self.google.before["file"] = hold_up
+        tasks = [
+            asyncio.get_running_loop().create_task(self.post(
+                self.body(), path=f"{NOTIFIERS_PATH}/test",
+            ))
+            for _ in range(MAX_CALLS_PER_OWNER + 1)
+        ]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED, timeout=5)
+            [refused] = done
+            await self.assert_refused(await refused, 429, "Try again in a few seconds")
+        finally:
+            release.set()
+            await asyncio.gather(*tasks)
+
+
+class TestTestRow(_SheetRoutesTestCase):
+    async def _send(self, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        resp = await self.client.post(path, json=body, headers=self.auth) if body else (
+            await self.client.post(path, headers=self.auth)
+        )
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        result: dict[str, Any] = await resp.json()
+        return result
+
+    async def test_one_row_that_is_no_trade(self) -> None:
+        created = await self.create_sheet()
+        result = await self._send(f"{NOTIFIERS_PATH}/{created['id']}/test")
+        self.assertTrue(result["ok"], result)
+        [[cell]] = self.file.rows[0]
+        self.assertIn("test", str(cell["stringValue"]).lower())
+        # The user's code is not run.
+        self.assertEqual(self.code_runs.runs, [])
+
+    async def test_unsaved_values_and_an_unsaved_patch(self) -> None:
+        await self._send(f"{NOTIFIERS_PATH}/test", self.body())
+        self.assertEqual((len(self.file.rows[0]), self._stored_count()), (1, 0))
+        created = await self.create_sheet()
+        self.file.sheets.append(
+            {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
+        )
+        await self._send(f"{NOTIFIERS_PATH}/{created['id']}/test", {
+            "type": "google_sheet", "settings": self.settings(tabId=7),
+        })
+        self.assertEqual(len(self.file.rows[7]), 1)
+        self.assertEqual(self.stored_settings(created["id"])["tabId"], 0)
+
+    async def test_failures_say_what_to_do(self) -> None:
+        created = await self.create_sheet()
+        path = f"{NOTIFIERS_PATH}/{created['id']}/test"
+        self.file.trashed = True
+        result = await self._send(path)
+        self.assertEqual((result["ok"], "in the bin" in result["detail"]), (False, True))
+        self.file.trashed = False
+        self.google.answer("append", sheets_error(400, "INVALID_ARGUMENT"))
+        self.file.sheets = []
+        with unittest.mock.patch("integrations.google.file_turns.MIN_GAP_S", 0.0):
+            result = await self._send(path)
+        self.assertIn("This tab is gone", result["detail"])
+
+
+class TestLastProblem(_SheetRoutesTestCase):
+    async def _problem(self, notifier_id: str) -> Any:
+        resp = await self.client.get(f"{NOTIFIERS_PATH}/{notifier_id}", headers=self.auth)
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        one = (await resp.json())["lastProblem"]
+        listed = await (await self.client.get(NOTIFIERS_PATH, headers=self.auth)).json()
+        self.assertEqual([n["lastProblem"] for n in listed["notifiers"]], [one])
+        return one
+
+    async def test_owner_reads_the_whole_message(self) -> None:
+        created = await self.create_sheet()
+        key = self.queue_trades(created["id"])
+        self.assertIsNone(await self._problem(created["id"]))
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
+                key, error="HTTP 500", owner_detail="The code crashed, line 3: x",
+                next_attempt_at=0, try_round=0, now=1_800_000_000,
+            )
+        self.assertEqual(await self._problem(created["id"]), {
+            "message": "The code crashed, line 3: x", "at": "2027-01-15T08:00:00Z",
+        })
+
+    async def test_problem_of_the_deployment_names_no_detail(self) -> None:
+        created = await self.create_sheet()
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_notifier_failure(
+                created["id"], hold_cause="deployment", try_round=0, now=1_800_000_000,
+            )
+        self.assertIn("administrator", (await self._problem(created["id"]))["message"])
+
+    async def test_notifiers_still_load_when_the_deliveries_db_cannot_be_read(self) -> None:
+        created = await self.create_sheet()
+        with unittest.mock.patch(
+            "relay_core.console.notifiers.routes.connect_deliveries_db",
+            side_effect=sqlite3.OperationalError("locked"),
+        ):
+            self.assertIsNone(await self._problem(created["id"]))
+
+
+class TestSheetsOfAnotherUser(_SheetRoutesTestCase):
+    """The user names the admin's account, file or notifier on every route."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.user_owner_id = self.add_user(USER_NAME, USER_PASSWORD)
+        self.user = await self._login(USER_PASSWORD, USER_NAME)
+
+    async def test_account_of_another_user_is_as_unknown_as_none(self) -> None:
+        for connection_id in (self.connection_id, "0" * 32):
+            body = self.body(settings=self.settings(connectionId=connection_id))
+            resp = await self.post(body, auth=self.user)
+            await self.assert_field_error(resp, "settings.connectionId", "not connected")
+            resp = await self.post(body, path=f"{NOTIFIERS_PATH}/test", auth=self.user)
+            result = await resp.json()
+            self.assertEqual((resp.status, result["ok"]), (200, False))
+            self.assertIn("not connected", result["detail"])
+        self.assertEqual(
+            (self._stored_count(), self.google.calls.total(), self.file.rows), (0, 0, {}),
+        )
+
+    async def test_own_notifier_cannot_take_another_users_account(self) -> None:
+        own_id = await self.connect_account(self.user)
+        resp = await self.post(
+            self.body(settings=self.settings(connectionId=own_id)), auth=self.user,
+        )
+        self.assertEqual(resp.status, 201, await resp.text())
+        path = f"{NOTIFIERS_PATH}/{(await resp.json())['id']}"
+        self.google.calls.clear()
+        body = {"type": "google_sheet", "settings": self.settings()}
+        resp = await self.client.patch(path, json=body, headers=self.user)
+        await self.assert_field_error(resp, "settings.connectionId", "not connected")
+        resp = await self.client.post(f"{path}/test", json=body, headers=self.user)
+        self.assertFalse((await resp.json())["ok"])
+        self.assertEqual((self.google.calls.total(), self.file.rows), (0, {}))
+
+    async def test_file_only_another_account_was_given(self) -> None:
+        other = self.google.add_account("other@google.example.com")
+        other.add_file(_OTHER_FILE)
+        own_id = await self.connect_account_with(other)
+        resp = await self.post(
+            self.body(settings=self.settings(connectionId=own_id)), auth=self.user,
+        )
+        await self.assert_refused(resp, 400, "cannot open this file")
+
+    async def connect_account_with(self, account: Any) -> str:
+        back = await self.go_to_google(self.user, account, file_id=_OTHER_FILE)
+        resp = await self.complete(self.user, back)
+        self.assertEqual(resp.status, 200, await resp.text())
+        connection_id: str = (await resp.json())["connection"]["id"]
+        return connection_id
+
+    async def test_notifier_of_another_user_is_not_found_before_anything_is_checked(self) -> None:
+        created = await self.create_sheet()
+        path = f"{NOTIFIERS_PATH}/{created['id']}"
+        body = {"type": "google_sheet", "settings": self.settings(sandboxCode=_OTHER_CODE)}
+        for method, route, sent in (
+            ("GET", path, None), ("PATCH", path, body), ("DELETE", path, None),
+            ("POST", f"{path}/test", None), ("POST", f"{path}/test", body),
+        ):
+            with self.subTest(f"{method} {route}"):
+                resp = await self.client.request(method, route, json=sent, headers=self.user)
+                self.assertEqual(
+                    (resp.status, await resp.json()), (404, {"error": "Notifier not found"}),
+                )
+        self.assertEqual((self.code_runs.runs, self.google.calls.total()), ([], 0))
+        listed = await (await self.client.get(NOTIFIERS_PATH, headers=self.user)).text()
+        for private in (CODE, FILE_ID, "Trades 2026", self.connection_id):
+            self.assertNotIn(json.dumps(private)[1:-1], listed)
+        self.assertEqual(self._stored_count(), 1)
+
+    async def test_limits_of_one_user_leave_the_other_alone(self) -> None:
+        for _ in range(MAX_FILE_CHECKS_PER_MINUTE):
+            self.assertEqual((await self.post(self.body())).status, 201)
+        self.assertEqual((await self.post(self.body())).status, 429)
+        own_id = await self.connect_account(self.user)
+        resp = await self.post(
+            self.body(settings=self.settings(connectionId=own_id)), auth=self.user,
+        )
+        self.assertEqual(resp.status, 201, await resp.text())
+
+
+class TestNothingPrivateIsLogged(_SheetRoutesTestCase):
+    async def test_of_a_save_that_fails_and_one_that_succeeds(self) -> None:
+        with self.assertLogs(level="DEBUG") as logs:
+            self.code_runs.errors = [UserCodeError("ZZ-TEXT", 1, "syntax_error")]
+            await self.post(self.body())
+            self.google.answer("tabs", httpx.ReadTimeout("ZZ-TEXT"))
+            await self.post(self.body())
+            self.google.before.clear()
+            created = await self.create_sheet()
+            await self.client.post(f"{NOTIFIERS_PATH}/{created['id']}/test", headers=self.auth)
+        ours = [line for line in logs.output if ":httpx:" not in line and ":httpcore" not in line]
+        self.assertTrue(ours)
+        for line in ours:
+            for private in (
+                "ZZ-", CODE, FILE_ID, "Trades 2026", "Sheet1", EMAIL, *self.google.issued_secrets,
+            ):
+                self.assertNotIn(private, line)
+
+    async def test_deployment_without_google_can_still_list_and_delete(self) -> None:
+        created = await self.create_sheet()
+        register_sheet_access(None)
+        await self.assert_refused(await self.post(self.body()), 409, "not set up")
+        self.assertEqual((await self.client.get(NOTIFIERS_PATH, headers=self.auth)).status, 200)
+        self.assertEqual((await self.patch(created["id"], enabled=False)).status, 200)
+        resp = await self.client.delete(f"{NOTIFIERS_PATH}/{created['id']}", headers=self.auth)
+        self.assertEqual(resp.status, 204)
+
+
+# The tests of the imported base class run in its own module.
+del GoogleRoutesTestCase

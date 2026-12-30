@@ -22,6 +22,7 @@ from relay_core.deliveries.trade_queue.worker import OwnerTurnLog, TradeQueueWor
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.queued_notifier import (
     DEFAULT_KEEP_UNSENT_DAYS,
+    MIN_DIRECT_WRITE_S,
     FailureCause,
     PartOutcome,
     QueuedNotifier,
@@ -104,7 +105,8 @@ class RecordingQueuedNotifier(QueuedNotifier[list[QueuedTrade]]):
 
     Each list of errors is used up one per call; a call without an error
     left succeeds. ``before_write`` runs inside ``write_part``, before the
-    part counts as written.
+    part counts as written. Direct sends, which have a time limit, are
+    recorded apart from the parts of the queue.
     """
 
     name = "recording"
@@ -134,6 +136,9 @@ class RecordingQueuedNotifier(QueuedNotifier[list[QueuedTrade]]):
         self.write_attempts: list[list[str]] = []
         self.sent_directly: list[list[str]] = []
         self.direct_limits_s: list[float] = []
+        # Parts that were prepared and not released yet.
+        self.held_part_count = 0
+        self.tests: list[str] = []
 
     @property
     def destination(self) -> str:
@@ -143,25 +148,38 @@ class RecordingQueuedNotifier(QueuedNotifier[list[QueuedTrade]]):
     def written_order_ids(self) -> list[str]:
         return [order_id for part in self.written for order_id in part]
 
-    def prepare_part(self, trades: Sequence[QueuedTrade]) -> list[QueuedTrade]:
-        self.prepared.append(order_ids(trades))
+    def prepare_part(
+        self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+    ) -> list[QueuedTrade]:
+        if limit_s is None:
+            self.prepared.append(order_ids(trades))
+        else:
+            # What the direct send has left in all.
+            self.direct_limits_s.append(limit_s + MIN_DIRECT_WRITE_S)
         if self.prepare_errors:
             raise self.prepare_errors.pop(0)
+        self.held_part_count += 1
         return list(trades)
 
-    def write_part(self, prepared: list[QueuedTrade]) -> None:
-        self.write_attempts.append(order_ids(prepared))
+    def write_part(self, prepared: list[QueuedTrade], *, limit_s: float | None = None) -> None:
+        if limit_s is None:
+            self.write_attempts.append(order_ids(prepared))
+            errors, written = self.write_errors, self.written
+        else:
+            errors, written = self.direct_errors, self.sent_directly
         if self.before_write is not None:
             self.before_write(prepared)
+        if errors:
+            raise errors.pop(0)
+        written.append(order_ids(prepared))
+
+    def release_part(self, prepared: list[QueuedTrade]) -> None:
+        self.held_part_count -= 1
+
+    def write_test(self, text: str) -> None:
         if self.write_errors:
             raise self.write_errors.pop(0)
-        self.written.append(order_ids(prepared))
-
-    def send_directly(self, trades: Sequence[QueuedTrade], *, limit_s: float) -> None:
-        self.direct_limits_s.append(limit_s)
-        if self.direct_errors:
-            raise self.direct_errors.pop(0)
-        self.sent_directly.append(order_ids(trades))
+        self.tests.append(text)
 
 
 class StoredNotifiers:

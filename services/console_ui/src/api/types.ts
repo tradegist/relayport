@@ -10,6 +10,7 @@ export type NotifierPatch = ConsoleApi.NotifierPatch;
 export type WebhookNotifier = ConsoleApi.WebhookNotifierView;
 export type WebhookNotifierCreate = ConsoleApi.WebhookNotifierCreate;
 export type WebhookNotifierPatch = ConsoleApi.WebhookNotifierPatch;
+export type GoogleSheetNotifier = ConsoleApi.GoogleSheetNotifierView;
 export type NotifierListResponse = ConsoleApi.NotifierListResponse;
 export type NotifierDeliverySummary = ConsoleApi.NotifierDeliverySummary;
 export type NotifierTestResult = ConsoleApi.NotifierTestResult;

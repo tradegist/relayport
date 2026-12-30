@@ -19,6 +19,10 @@ Writing a part:
     5. The outcome is committed: the part deleted and its trades counted, or
        the failure recorded.
 
+Whatever comes after step 2, ``release_part`` gives back what it took. A
+failure that says "at once" (a token that ended a moment ago) has the steps
+from 2 on done once more, with a commit of its own before the second write.
+
 A crash between 3 and 5 leaves a part that says "a send got no answer".
 Nobody can know whether it was written, so it is sent again, and after
 ``MAX_UNANSWERED_SENDS`` in a row it is given up. A commit of step 5 that
@@ -62,6 +66,7 @@ from .limits import (
 from .notifier_lookup import LoadNotifier, StoredNotifier, load_stored_notifier
 from .store import (
     DELETED_NOTIFIER_ERROR,
+    NO_ANSWER_ERROR,
     HoldCause,
     OwnedTradeQueue,
     SendEnd,
@@ -72,7 +77,6 @@ from .store import (
 
 log = logging.getLogger("deliveries.trade_queue")
 
-NO_ANSWER_ERROR = f"{MAX_UNANSWERED_SENDS} sends in a row got no answer"
 NOT_QUEUED_NOTIFIER_ERROR = "Notifier does not use the trade queue"
 DEBUG_INBOX_OFF_ERROR = "Queued for the debug inbox; DEBUG_WEBHOOK_PATH is now unset"
 
@@ -343,6 +347,8 @@ class TradeQueueWorker:
         notifier: QueuedNotifier[PreparedPartT],
         delivery: WaitingDelivery,
         try_round: int,
+        *,
+        is_second_try: bool = False,
     ) -> None:
         key = delivery.key
         owner_id = notifier.owner_id
@@ -376,26 +382,57 @@ class TradeQueueWorker:
             ), try_round)
             return
 
+        try:
+            may_try_again = self._write_prepared_part(
+                queue, notifier, delivery, part, prepared, owner_id, try_round,
+                is_second_try=is_second_try,
+            )
+        finally:
+            notifier.release_part(prepared)
+        if may_try_again:
+            self._write_one_part(queue, notifier, delivery, try_round, is_second_try=True)
+
+    def _write_prepared_part(
+        self,
+        queue: OwnedTradeQueue,
+        notifier: QueuedNotifier[PreparedPartT],
+        delivery: WaitingDelivery,
+        part: StoredPart,
+        prepared: PreparedPartT,
+        owner_id: OwnerId,
+        try_round: int,
+        *,
+        is_second_try: bool,
+    ) -> bool:
+        """Send a part and commit what became of it. True when it is to be tried again now."""
+        key = delivery.key
         if self._is_stopping.is_set():
-            return
+            return False
         if not queue.begin_send(
             key, part.part_number,
             seen_unanswered_send_count=part.unanswered_send_count, now=int(self._clock()),
         ):
             # Ended, expired or begun by another process since it was read.
-            return
+            return False
         try:
             notifier.write_part(prepared)
         except QueuedSendError as error:
+            if error.can_retry_now and error.outcome != "no_answer" and not is_second_try:
+                self._record_send_end(owner_id, key, part, error.outcome)
+                log.info(
+                    "Delivery %s: notifier %s tries a part once more (%s)",
+                    key.delivery_id, key.notifier_id, error.reason,
+                )
+                return True
             self._end_failed_send(queue, owner_id, delivery, part, error, try_round)
-            return
+            return False
         except Exception as exc:
             # Nothing says that the request did not leave.
             self._end_failed_send(queue, owner_id, delivery, part, QueuedSendError(
                 "write_part raised unexpectedly", reason=type(exc).__name__,
                 outcome="no_answer", cause="destination",
             ), try_round)
-            return
+            return False
 
         now = int(self._clock())
         self._commit_until_done(
@@ -407,6 +444,7 @@ class TradeQueueWorker:
             "Delivery %s: part %d written by notifier %s (%d trade(s))",
             key.delivery_id, part.part_number, key.notifier_id, len(part.trades),
         )
+        return False
 
     def _read_first_part(self, queue: OwnedTradeQueue, key: DeliveryKey) -> StoredPart | None:
         part_number = queue.find_first_part_number(key)
@@ -437,6 +475,17 @@ class TradeQueueWorker:
             key.delivery_id, part_number, MAX_UNANSWERED_SENDS, key.notifier_id,
         )
 
+    def _record_send_end(
+        self, owner_id: OwnerId, key: DeliveryKey, part: StoredPart, end: SendEnd,
+    ) -> int | None:
+        """Commit how a send that did not write its part ended (see ``end_send``)."""
+        unanswered_send_count = self._commit_until_done(
+            owner_id, lambda own: own.end_send(key, part.part_number, end),
+        )
+        if end == "refused":
+            self.turn_log.record_answer(owner_id, int(self._clock()))
+        return unanswered_send_count
+
     def _end_failed_send(
         self,
         queue: OwnedTradeQueue,
@@ -447,14 +496,9 @@ class TradeQueueWorker:
         try_round: int,
     ) -> None:
         key = delivery.key
-        end: SendEnd = error.outcome
-        unanswered_send_count = self._commit_until_done(
-            owner_id, lambda own: own.end_send(key, part.part_number, end),
-        )
-        if end == "refused":
-            self.turn_log.record_answer(owner_id, int(self._clock()))
+        unanswered_send_count = self._record_send_end(owner_id, key, part, error.outcome)
         if (
-            end == "no_answer"
+            error.outcome == "no_answer"
             and unanswered_send_count is not None
             and unanswered_send_count >= MAX_UNANSWERED_SENDS
         ):
@@ -500,6 +544,9 @@ class TradeQueueWorker:
             "Delivery %s: notifier %s did not write a part (%s, %s, %s)",
             key.delivery_id, key.notifier_id, error.reason, error.outcome, error.cause,
         )
+        if error.is_reported:
+            # Whoever can fix it was told by the notifier itself.
+            return
         if error.cause == "deployment":
             tell_host_of_deployment_failure(key.notifier_id, error.reason)
         elif recorded is not None and recorded.is_first_failure:

@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, get_args
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
@@ -17,13 +18,27 @@ from relay_core.dedup import get_processed_ids, init_db
 from relay_core.deliveries import latest_trade_recorder
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.notifier.google_sheet.record import build_google_sheet_notifier
+from relay_core.notifier.google_sheet.sheet_access import register_sheet_access
+from relay_core.notifier.google_sheet.test_support import (
+    CELL,
+    FakeCodeRuns,
+    FakeSheetAccess,
+    make_record,
+)
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.test_support import rejected_with
 from relay_core.notifier.webhook.notifier import WebhookConfig, WebhookNotifier
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.routes import create_app, start_api_server
-from relay_core.routes.fake_fill import FAKE_FILL_PATH, FakeFillRequest, build_fake_fill
+from relay_core.routes.fake_fill import (
+    FAKE_FILL_PATH,
+    MAX_FAKE_FILLS,
+    FakeFillRequest,
+    build_fake_fills,
+    with_ids,
+)
 from shared import BuySell, RelayName
 
 _TOKEN = "test-secret-token"
@@ -211,6 +226,30 @@ class TestFakeFill(_FakeFillTestCase):
         self.assertTrue(latest.is_made_up)
         self.assertEqual(latest.trade.orderId, data["orderId"])
 
+    async def test_count_sends_that_many_trades_in_one_payload(self) -> None:
+        notifier = _notifier("a")
+        self.relay.notifiers = [notifier]
+        status, data = await self._post({"side": "buy", "count": 30, "orderId": "ORD"})
+        self.assertEqual((status, data["count"], data["orderId"]), (200, 30, "ORD"))
+        notifier.send.assert_called_once()
+        trades = notifier.send.call_args.args[0].data
+        # In the order of their numbers, a second apart.
+        self.assertEqual([trade.orderId for trade in trades], [f"ORD-{n}" for n in range(1, 31)])
+        self.assertEqual(len({trade.timestamp for trade in trades}), 30)
+        self.assertTrue(self._is_marked(f"{data['execId']}-30"))
+
+        status, _ = await self._post({
+            "side": "buy", "count": 30, "orderId": "ORD", "execId": data["execId"],
+        })
+        self.assertEqual(status, 200)
+        notifier.send.assert_called_once()
+
+    async def test_count_is_limited(self) -> None:
+        for count in (0, -1, MAX_FAKE_FILLS + 1):
+            status, data = await self._post({"side": "buy", "count": count})
+            self.assertEqual(status, 400)
+            self.assertIn("count", data["error"])
+
     async def test_unknown_relay_is_404(self) -> None:
         status, data = await self._post({"side": "buy"}, url="/relays/kraken/fake-fill")
         self.assertEqual(status, 404)
@@ -315,10 +354,70 @@ class TestFakeFillRouteOfTheServer(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(_has_fake_fill_route(create_app([])))
 
 
+class _SheetFakeFillTestCase(_FakeFillTestCase):
+    """A relay whose only notifier writes to a Google Sheet, at once (it keeps 0 days)."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.access = FakeSheetAccess()
+        register_sheet_access(self.access)
+        self.addCleanup(register_sheet_access, None)
+        code_runs = patch(
+            "relay_core.deliveries.trade_queue.code_runs.run_user_code", FakeCodeRuns(),
+        )
+        code_runs.start()
+        self.addCleanup(code_runs.stop)
+        inbox = patch(
+            "relay_core.notifier.google_sheet.debug_rows.httpx.post",
+            return_value=httpx.Response(200),
+        )
+        self.inbox_post = inbox.start()
+        self.addCleanup(inbox.stop)
+        self.relay.owner_id = _OWNER
+        self.relay.records_deliveries = True
+        self.relay.notifiers = [
+            build_google_sheet_notifier(make_record(owner_id=_OWNER, keep_unsent_days=0)),
+        ]
+
+    async def _post_buy(self) -> int:
+        resp = await self.client.post(
+            _URL, json={"side": "buy", "orderId": "ORD-1"}, headers=_AUTH,
+        )
+        return resp.status
+
+
+class TestFakeFillToASheetOnTheLocalStack(_SheetFakeFillTestCase):
+    env: dict[str, str] = {}  # noqa: RUF012 — DEBUG_WEBHOOK_PATH unset
+    is_local_stack = True
+
+    async def test_it_is_written_to_the_sheet(self) -> None:
+        self.assertEqual(await self._post_buy(), 200)
+        self.assertEqual(self.access.rows, [["ORD-1", CELL]])
+        self.inbox_post.assert_not_called()
+
+
+class TestFakeFillToASheetOnTheDroplet(_SheetFakeFillTestCase):
+    env: dict[str, str] = {}  # noqa: RUF012 — DEBUG_WEBHOOK_PATH unset
+
+    async def test_nothing_is_written(self) -> None:
+        self.assertEqual(await self._post_buy(), 404)
+        self.assertEqual(self.access.prepared_for, [])
+
+
+class TestFakeFillToASheetOnTheDropletInDebugMode(_SheetFakeFillTestCase):
+    async def test_it_goes_to_the_debug_inbox(self) -> None:
+        self.assertEqual(await self._post_buy(), 200)
+        self.assertEqual(self.access.prepared_for, [])
+        self.inbox_post.assert_called_once()
+        self.assertEqual(
+            self.inbox_post.call_args.args, ("http://debug:9000/debug/webhook/local-dev",),
+        )
+
+
 class TestBuildFakeFill(unittest.TestCase):
     def test_every_relay_has_a_source(self) -> None:
         for name in get_args(RelayName):
-            fill = build_fake_fill(name, FakeFillRequest(side=BuySell.BUY))
+            [fill] = build_fake_fills(name, with_ids(FakeFillRequest(side=BuySell.BUY)))
             self.assertTrue(fill.source)
             self.assertEqual(fill.raw, {"fakeFill": True})
             self.assertTrue(fill.execId.startswith("FAKE-EXEC-"))

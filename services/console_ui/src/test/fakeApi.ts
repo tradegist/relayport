@@ -2,6 +2,7 @@ import { vi } from "vitest";
 
 import { API_BASE, CSRF_HEADER } from "../api/client";
 import type {
+  GoogleSheetNotifier,
   Notifier,
   NotifierCreate,
   NotifierListResponse,
@@ -11,6 +12,7 @@ import type {
   RelayName,
   RelaySummary,
   SecretStatus,
+  WebhookNotifier,
 } from "../api/types";
 
 export const TEST_SIGN_IN_NAME = "admin";
@@ -34,7 +36,8 @@ function secretStatus(value: string | null | undefined): SecretStatus {
   return { isSet: true, hint: value.length >= 16 ? value.slice(-4) : null };
 }
 
-export function makeNotifier(overrides: Partial<Notifier> = {}): Notifier {
+/** A stored webhook. */
+export function makeNotifier(overrides: Partial<WebhookNotifier> = {}): WebhookNotifier {
   return {
     id: "n1",
     type: "webhook",
@@ -49,6 +52,32 @@ export function makeNotifier(overrides: Partial<Notifier> = {}): Notifier {
       secret: { isSet: true, hint: "a3f9" },
       headerValue: { isSet: false, hint: null },
     },
+    createdAt: "2026-01-01T00:00:00Z",
+    updatedAt: "2026-01-01T00:00:00Z",
+    ...overrides,
+  };
+}
+
+/** A stored Google Sheet notifier. */
+export function makeGoogleSheetNotifier(
+  overrides: Partial<GoogleSheetNotifier> = {},
+): GoogleSheetNotifier {
+  return {
+    id: "s1",
+    type: "google_sheet",
+    name: "Journal",
+    enabled: true,
+    relays: null,
+    settings: {
+      connectionId: "connection-1",
+      fileId: "file-1",
+      fileName: "Trades 2026",
+      tabId: 0,
+      tabName: "Journal tab",
+      sandboxCode: "return [[trade.symbol]];",
+      keepUnsentDays: 30,
+    },
+    lastProblem: null,
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
     ...overrides,
@@ -232,6 +261,7 @@ export class FakeApi {
   }
 
   private create(payload: NotifierCreate): Notifier {
+    if (payload.type !== "webhook") throw new Error("The console only adds webhooks");
     const id = `n${this.nextId}`;
     this.nextId += 1;
     return {
@@ -251,6 +281,17 @@ export class FakeApi {
   }
 
   private patch(existing: Notifier, patch: NotifierPatch): Notifier {
+    const shared = {
+      name: patch.name ?? existing.name,
+      enabled: patch.enabled ?? existing.enabled,
+      relays: "relays" in patch ? (patch.relays ?? null) : existing.relays,
+      updatedAt: "2026-03-03T00:00:00Z",
+    };
+    if (existing.type === "google_sheet") {
+      if (patch.settings !== undefined) throw new Error("The console does not edit a Google Sheet");
+      return { ...existing, ...shared };
+    }
+    if (patch.type !== "webhook") throw new Error("The type of a notifier never changes");
     const secrets = { ...existing.secrets };
     if (patch.secrets?.secret !== undefined) secrets.secret = secretStatus(patch.secrets.secret);
     if (patch.secrets !== undefined && "headerValue" in patch.secrets) {
@@ -258,12 +299,9 @@ export class FakeApi {
     }
     return {
       ...existing,
-      name: patch.name ?? existing.name,
-      enabled: patch.enabled ?? existing.enabled,
-      relays: "relays" in patch ? (patch.relays ?? null) : existing.relays,
+      ...shared,
       settings: patch.settings ?? existing.settings,
       secrets,
-      updatedAt: "2026-03-03T00:00:00Z",
     };
   }
 }

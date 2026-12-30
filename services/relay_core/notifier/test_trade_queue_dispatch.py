@@ -45,7 +45,12 @@ from relay_core.notifier import (
 )
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
-from relay_core.notifier.queued_notifier import DIRECT_SEND_LIMIT_S, QueuedNotifier, SendKind
+from relay_core.notifier.queued_notifier import (
+    DIRECT_SEND_LIMIT_S,
+    QueuedNotifier,
+    QueuedTrade,
+    SendKind,
+)
 from relay_core.notifier.test_support import not_reached, rejected_with
 
 
@@ -398,7 +403,7 @@ class TestZeroDays(_DispatchTestCase):
     def test_resend_of_a_delivery_that_was_sent_directly_needs_no_turn(self) -> None:
         """The fills were not marked, and another direct send of the owner goes on."""
         self._notify([self.zero_days])
-        with patch("relay_core.notifier.DIRECT_SEND_LIMIT_S", 0.02), \
+        with patch("relay_core.notifier.direct_send.DIRECT_SEND_LIMIT_S", 0.02), \
              OWNER_DIRECT_SENDS.take_turn(OWNER, wait_limit_s=1):
             self._notify([self.zero_days, self.webhook])
             self._notify([self.zero_days])
@@ -433,13 +438,15 @@ class TestZeroDays(_DispatchTestCase):
         running = {"now": 0, "most": 0}
 
         class _Slow(RecordingQueuedNotifier):
-            def send_directly(self, trades: Sequence[Any], *, limit_s: float) -> None:
+            def write_part(
+                self, prepared: list[QueuedTrade], *, limit_s: float | None = None,
+            ) -> None:
                 running["now"] += 1
                 running["most"] = max(running["most"], running["now"])
                 is_sending.set()
                 release.wait(5)
                 running["now"] -= 1
-                super().send_directly(trades, limit_s=limit_s)
+                super().write_part(prepared, limit_s=limit_s)
 
         slow = _Slow("q0", keep_unsent_days=0)
         threads = [
@@ -458,7 +465,7 @@ class TestZeroDays(_DispatchTestCase):
         self.assertLess(min(slow.direct_limits_s), DIRECT_SEND_LIMIT_S - 0.04)
 
     def test_send_that_cannot_get_its_owners_turn_fails_without_sending(self) -> None:
-        with patch("relay_core.notifier.DIRECT_SEND_LIMIT_S", 0.02), \
+        with patch("relay_core.notifier.direct_send.DIRECT_SEND_LIMIT_S", 0.02), \
              OWNER_DIRECT_SENDS.take_turn(OWNER, wait_limit_s=1):
             self._notify([self.zero_days, self.webhook])
         self.assertEqual(self.zero_days.sent_directly, [])
@@ -546,7 +553,7 @@ class TestResendOfADeliveryOfTheQueue(_DispatchTestCase):
     def _notify_while_another_direct_send_goes_on(
         self, notifiers: Sequence[BaseNotifier],
     ) -> None:
-        with patch("relay_core.notifier.DIRECT_SEND_LIMIT_S", 0.02), \
+        with patch("relay_core.notifier.direct_send.DIRECT_SEND_LIMIT_S", 0.02), \
              OWNER_DIRECT_SENDS.take_turn(OWNER, wait_limit_s=1):
             self._notify(notifiers)
 

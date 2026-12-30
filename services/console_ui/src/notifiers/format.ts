@@ -71,15 +71,22 @@ export function destinationHost(url: string): string {
 }
 
 /**
- * Where a notifier sends, as the list shows it. Every type so far has a URL: a
- * type without one fails the typecheck here until it gets its own text.
+ * Where a notifier sends, as the list shows it: the host of a webhook, the file
+ * and the tab of a Google Sheet. A new type fails the typecheck here until it
+ * gets its own text.
  */
 export function destinationLabel(notifier: Notifier): string {
-  return destinationHost(notifier.settings.url);
+  switch (notifier.type) {
+    case "webhook":
+      return destinationHost(notifier.settings.url);
+    case "google_sheet":
+      return `${notifier.settings.fileName} › ${notifier.settings.tabName}`;
+  }
 }
 
 const TYPE_LABELS: Record<Notifier["type"], string> = {
   webhook: "Webhook",
+  google_sheet: "Google Sheet",
 };
 
 export function typeLabel(type: Notifier["type"]): string {

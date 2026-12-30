@@ -19,7 +19,7 @@ import inspect
 import sqlite3
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -40,7 +40,7 @@ from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.deliveries.trade_queue.code_runs import CodeRun, OwnedCodeRuns
-from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
+from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, SendEnd, TradesToQueue
 from relay_core.listener_engine import _send_and_mark
 from relay_core.notifier import NotifierOwnerMismatchError
 from relay_core.owner_id import OwnerId
@@ -219,7 +219,19 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                     DeliveryKey(relay_id=_IBKR, delivery_id="d9", notifier_id="q1"),
                     "ibkr", [trade],
                 ),
-                "remember_trades_sent_directly": lambda: queue.remember_trades_sent_directly(
+                "begin_direct_send": lambda: queue.begin_direct_send(
+                    waiting, "ibkr", [trade], now=_NOW,
+                ),
+                "end_direct_send": lambda: [
+                    queue.end_direct_send(
+                        waiting, "ibkr", [trade], end, notifier_name="Sheet", now=_NOW,
+                    )
+                    for end in get_args(SendEnd)
+                ],
+                "give_up_unanswered_trades": lambda: queue.give_up_unanswered_trades(
+                    waiting, "ibkr", [trade], notifier_name="Sheet", now=_NOW,
+                ),
+                "record_trades_sent_directly": lambda: queue.record_trades_sent_directly(
                     waiting, "ibkr", [trade], now=_NOW,
                 ),
                 "list_due_deliveries": lambda: queue.list_due_deliveries(
@@ -236,6 +248,7 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                     try_round=0, now=_NOW,
                 ),
                 "get_error_detail": lambda: queue.get_error_detail(waiting),
+                "find_last_problem": lambda: queue.find_last_problem("q1"),
                 "postpone_deliveries": lambda: queue.postpone_deliveries(
                     "q1", relay_id=_IBKR, until=_NOW, try_round=0, now=_NOW,
                 ),

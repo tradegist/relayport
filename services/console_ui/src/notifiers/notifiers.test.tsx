@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
-import { envRelay, installFakeApi, makeNotifier } from "../test/fakeApi";
+import { envRelay, installFakeApi, makeGoogleSheetNotifier, makeNotifier } from "../test/fakeApi";
 import { renderConsole } from "../test/render";
 
 const prod = makeNotifier();
@@ -245,6 +245,62 @@ describe("turning a notifier on and off", () => {
     expect(
       await screen.findByText('Could not turn on "Prod hook": Internal server error'),
     ).toBeInTheDocument();
+  });
+});
+
+describe("a Google Sheet notifier", () => {
+  const sheet = makeGoogleSheetNotifier();
+
+  it("is listed with its file and its tab", async () => {
+    installFakeApi({ notifiers: [prod, sheet] });
+    renderConsole("/");
+
+    const row = (await screen.findByRole("link", { name: "Journal" })).closest("tr");
+    if (row === null) throw new Error("The notifier is not in a table row");
+
+    expect(within(row).getByText("Google Sheet")).toBeInTheDocument();
+    expect(within(row).getByText("Trades 2026 › Journal tab")).toBeInTheDocument();
+  });
+
+  it("is paused from the list with a patch of its own type", async () => {
+    const api = installFakeApi({ notifiers: [prod, sheet] });
+    const { user } = renderConsole("/");
+
+    await user.click(await screen.findByRole("switch", { name: "Journal enabled" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("switch", { name: "Journal enabled" })).not.toBeChecked();
+    });
+    expect(api.callsTo("PATCH /notifiers/s1").map((call) => call.body)).toEqual([
+      { type: "google_sheet", enabled: false },
+    ]);
+  });
+
+  it("opens a drawer that says it cannot be edited, never the webhook form", async () => {
+    installFakeApi({ notifiers: [prod, sheet] });
+    renderConsole("/notifiers/s1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Journal" });
+
+    expect(within(drawer).getByText(/cannot be edited here yet/)).toBeInTheDocument();
+    expect(within(drawer).getByText("Trades 2026 › Journal tab")).toBeInTheDocument();
+    expect(within(drawer).queryByLabelText(/^URL/)).not.toBeInTheDocument();
+    expect(within(drawer).queryByRole("button", { name: "Save changes" })).not.toBeInTheDocument();
+  });
+
+  it("is deleted from its drawer", async () => {
+    const api = installFakeApi({ notifiers: [prod, sheet] });
+    const { user } = renderConsole("/notifiers/s1");
+
+    const drawer = await screen.findByRole("dialog", { name: "Journal" });
+    await user.click(within(drawer).getByRole("button", { name: "Delete" }));
+    const confirm = await screen.findByRole("dialog", { name: 'Delete "Journal"?' });
+    await user.click(within(confirm).getByRole("button", { name: "Delete notifier" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+    expect(api.callsTo("DELETE /notifiers/s1")).toHaveLength(1);
   });
 });
 

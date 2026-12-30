@@ -51,7 +51,8 @@ from .errors import (
 )
 from .oauth import AccessToken, SignInTokens, exchange_code, refresh_access_token, revoke_grant
 from .settings import GoogleClient
-from .sheets import SheetTab, list_tabs
+from .sheets import SheetTab, check_tab, list_tabs
+from .time_limit import TimeLimit
 
 log = logging.getLogger("google.connections")
 
@@ -63,6 +64,9 @@ _EXPIRY_MARGIN_S = 300
 # How long the end of a revocation is remembered: longer than a sign-in can
 # take (``console.google.pending_sign_ins``).
 _REVOCATION_MEMORY_S = 3600
+
+# Each request then has its own deadline only.
+_NO_LIMIT = TimeLimit(None)
 
 _ResultT = TypeVar("_ResultT")
 
@@ -277,18 +281,30 @@ class GoogleConnections:
         with _telling_host_about_refused_client():
             return self._find_or_get_access_token(owner_id, connection_id, refused=refused)
 
+    def drop_access_token(self, owner_id: OwnerId, connection_id: str, refused: str) -> None:
+        """Forget *refused*, which Google no longer accepts, so that another is asked for."""
+        kept = self._access_tokens.get((owner_id, connection_id))
+        if kept is not None and kept.value == refused:
+            # One that is stored right here is lost with it: one more is asked for.
+            self._access_tokens.pop((owner_id, connection_id), None)
+
     def _find_or_get_access_token(
-        self, owner_id: OwnerId, connection_id: str, *, refused: str | None = None,
+        self,
+        owner_id: OwnerId,
+        connection_id: str,
+        *,
+        refused: str | None = None,
+        limit: TimeLimit = _NO_LIMIT,
     ) -> str:
         self.require_client()
         row = self._get_working_connection(owner_id, connection_id)
         kept = self._find_kept_access_token(owner_id, connection_id, refused)
         if kept is not None:
             return kept
-        with self._locks.hold(row.google_account_hash):
+        with self._locks.hold(row.google_account_hash, wait_limit_s=limit.left_s()):
             # Another caller may have refreshed it while this one waited.
             kept = self._find_kept_access_token(owner_id, connection_id, refused)
-            return kept or self._refresh(owner_id, connection_id)
+            return kept or self._refresh(owner_id, connection_id, limit=limit)
 
     def _get_working_connection(
         self, owner_id: OwnerId, connection_id: str,
@@ -298,7 +314,9 @@ class GoogleConnections:
             raise ConnectionEndedError("the connection has ended")
         return row
 
-    def _refresh(self, owner_id: OwnerId, connection_id: str) -> str:
+    def _refresh(
+        self, owner_id: OwnerId, connection_id: str, *, limit: TimeLimit = _NO_LIMIT,
+    ) -> str:
         """Get a new access token from Google. The caller holds the account's lock.
 
         The db is closed while Google is asked.
@@ -309,7 +327,9 @@ class GoogleConnections:
         if stored is None:
             raise ConnectionNotFoundError("no such connection")
         try:
-            token = refresh_access_token(self.require_client(), stored.value)
+            token = refresh_access_token(
+                self.require_client(), stored.value, deadline_s=limit.request_deadline_s(),
+            )
         except GrantRefusedError as exc:
             self._access_tokens.pop((owner_id, connection_id), None)
             with connect() as conn:
@@ -329,16 +349,21 @@ class GoogleConnections:
         return token.value
 
     def _call_with_access_token(
-        self, owner_id: OwnerId, connection_id: str, call: Callable[[str], _ResultT],
+        self,
+        owner_id: OwnerId,
+        connection_id: str,
+        call: Callable[[str], _ResultT],
+        *,
+        limit: TimeLimit = _NO_LIMIT,
     ) -> _ResultT:
         """Run *call* with an access token, once more if Google refuses the first."""
-        access_token = self._find_or_get_access_token(owner_id, connection_id)
+        access_token = self._find_or_get_access_token(owner_id, connection_id, limit=limit)
         try:
             return call(access_token)
         except AccessTokenRefusedError:
             log.info("Google connection %s: access token refused, refreshing", connection_id)
         access_token = self._find_or_get_access_token(
-            owner_id, connection_id, refused=access_token,
+            owner_id, connection_id, refused=access_token, limit=limit,
         )
         with _new_token_is_accepted():
             return call(access_token)
@@ -358,6 +383,31 @@ class GoogleConnections:
 
         with _telling_host_about_refused_client():
             return self._call_with_access_token(owner_id, connection_id, check_and_list)
+
+    def check_tab_to_write(
+        self, owner_id: OwnerId, connection_id: str, file_id: str, tab_id: int,
+    ) -> tuple[Spreadsheet, SheetTab]:
+        """Check that rows can be added to a tab. Raises as ``get_spreadsheet_tabs``."""
+        def check(access_token: str) -> tuple[Spreadsheet, SheetTab]:
+            spreadsheet = check_spreadsheet(access_token, file_id)
+            return spreadsheet, check_tab(access_token, file_id, tab_id)
+
+        with _telling_host_about_refused_client():
+            return self._call_with_access_token(owner_id, connection_id, check)
+
+    def check_file_to_write(
+        self, owner_id: OwnerId, connection_id: str, file_id: str, *, limit: TimeLimit,
+    ) -> str:
+        """Check a spreadsheet, and return the access token that Google accepted for it.
+
+        Raises as ``get_spreadsheet_tabs``.
+        """
+        def check(access_token: str) -> str:
+            check_spreadsheet(access_token, file_id, deadline_s=limit.request_deadline_s())
+            return access_token
+
+        with _telling_host_about_refused_client():
+            return self._call_with_access_token(owner_id, connection_id, check, limit=limit)
 
     def refresh_if_quiet(
         self, owner_id: OwnerId, connection_id: str, *, refreshed_before: int,

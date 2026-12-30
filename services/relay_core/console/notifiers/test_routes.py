@@ -333,9 +333,9 @@ class TestNotifierValidation(ConsoleTestCase):
         path = f"{NOTIFIERS_PATH}/{created['id']}"
         cases: list[tuple[dict[str, Any], str]] = [
             ({"name": "Renamed"}, "Field required"),
-            ({"type": None, "name": "Renamed"}, "Input should be 'webhook'"),
-            ({"type": "telegraph", "name": "Renamed"}, "Input should be 'webhook'"),
-            ({"type": ["webhook"], "name": "Renamed"}, "Input should be 'webhook'"),
+            ({"type": None, "name": "Renamed"}, "Input should be 'webhook' or 'google_sheet'"),
+            ({"type": "telegraph", "name": "Renamed"}, "Input should be 'webhook' or 'google_sheet'"),
+            ({"type": ["webhook"], "name": "Renamed"}, "Input should be 'webhook' or 'google_sheet'"),
         ]
         for body, message in cases:
             for resp in (

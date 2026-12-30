@@ -25,6 +25,8 @@ from integrations.google.test_support import (
     use_fake_google,
 )
 from relay_core.console.api import CONSOLE_API_PREFIX
+from relay_core.console.google_calls import MAX_FILE_CHECKS_PER_MINUTE
+from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.console.test_support import CSRF_HEADERS, SESSION_PATH, ConsoleTestCase
 from relay_core.console_db.connection import connect
 from relay_core.console_db.google_connections import OwnedGoogleConnections
@@ -347,7 +349,7 @@ class TestCompleteSignIn(GoogleRoutesTestCase):
 
     async def test_no_place_for_the_call_leaves_the_state_valid(self) -> None:
         back = await self.go_to_google(self.auth)
-        calls = self.app[routes._GOOGLE_STATE_KEY].calls
+        calls = self.app[CONSOLE_STATE_KEY].google_calls
         may_end = threading.Event()
         self.addCleanup(may_end.set)
         running = [
@@ -495,7 +497,7 @@ class TestGetTabs(GoogleRoutesTestCase):
         await self.assert_refused(await self._get_tabs(), 502, "Try again later")
 
     async def test_limited(self) -> None:
-        for _ in range(routes.MAX_TAB_LISTS_PER_MINUTE):
+        for _ in range(MAX_FILE_CHECKS_PER_MINUTE):
             self.assertEqual((await self._get_tabs()).status, 200)
         await self.assert_refused(await self._get_tabs(), 429, "Too many requests")
         # Listing and disconnecting are not concerned.

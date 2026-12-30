@@ -121,6 +121,7 @@ def run_code_for_delivery(
     owner_id: OwnerId,
     notifier_id: str,
     turn_wait_limit_s: float,
+    total_limit_s: float | None = None,
     turns: CodeTurns = DELIVERY_CODE_TURNS,
     socket_path: str = SOCKET_PATH,
     deadline_s: float = DELIVERY_DEADLINE_S,
@@ -129,7 +130,9 @@ def run_code_for_delivery(
     """Run *code* for the trades of one part, when the owner's turn comes.
 
     Blocks for up to *turn_wait_limit_s* for the turn and then *deadline_s*
-    for the run. Records the numbers of the run whatever its outcome.
+    for the run, and for no more than *total_limit_s* in all when it is
+    given: a longer wait then leaves less for the run. Records the numbers
+    of the run whatever its outcome.
 
     Raises:
         CodeTurnNotTakenError: No turn came in time. The code did not run.
@@ -144,6 +147,8 @@ def run_code_for_delivery(
     try:
         with turns.take_turn(owner_id, wait_limit_s=turn_wait_limit_s) as turn_waited_s:
             turn_waited_ms = int(turn_waited_s * 1000)
+            if total_limit_s is not None:
+                deadline_s = min(deadline_s, total_limit_s - turn_waited_s)
             results = run_user_code(
                 code, inputs, kind="delivery", deadline_s=deadline_s,
                 socket_path=socket_path, measurement=measurement,

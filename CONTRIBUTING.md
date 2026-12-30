@@ -47,14 +47,14 @@ Five ideas explain most of the code:
 - **Google is outside the core.** It lives in `services/integrations/google/` and imports the core, never the other way round: `main.py` builds it and passes it in.
 - **Adapters are thin, engines are shared.** A broker adapter (`services/relays/<broker>/`) only fetches and translates. Polling, listening, deduplication, grouping and sending are the same for every broker (`services/relay_core/`).
 - **Mark after notify.** A fill is marked as sent only after a notifier delivered it, or after its retry was saved. A crash can send a trade twice, but never lose one. Receivers drop duplicates by `deliveryId`.
-- **A slow destination gets a queue.** A notifier whose destination is slow, or adds a row each time (none exists yet; the Google Sheet notifier will be the first), is not sent trades while the relay polls or listens. `notify()` stores them in the deliveries db, which counts as delivered, and the trade queue (`relay_core/deliveries/trade_queue/`) writes them afterwards: four threads, one part of 25 trades at a time per user, users taking turns. A second thread deletes trades whose time is up, every minute. See [Trade queue](#trade-queue).
+- **A slow destination gets a queue.** A notifier whose destination is slow, or adds a row each time (today: the Google Sheet notifier), is not sent trades while the relay polls or listens. `notify()` stores them in the deliveries db, which counts as delivered, and the trade queue (`relay_core/deliveries/trade_queue/`) writes them afterwards: four threads, one part of 25 trades at a time per user, users taking turns. A second thread deletes trades whose time is up, every minute. See [Trade queue](#trade-queue).
 - **What belongs to a user stays with that user.** With the web console on, notifiers, deliveries and sessions have an owner, stored secrets are encrypted, and code that users write is locked in a container of its own.
 
 How each package works is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ### User code sandbox
 
-The Google Sheet notifier, which is being built, will let users write a little JavaScript that turns a trade into the row of a sheet. The console's API can already run it on their latest trades, as a preview:
+The Google Sheet notifier lets users write a little JavaScript that turns a trade into the row of a sheet. It runs for every delivery, and the console's API can run it on their latest trades, as a preview:
 
 ```js
 return [symbol, volume, price];
@@ -112,7 +112,7 @@ That code comes from people we do not know, so it is treated as hostile. It runs
 
 ### Trade queue
 
-A webhook receives a payload while the relay polls or listens. A destination that is slow, or that adds a row each time it is sent a trade, cannot be served that way: a write of a minute would hold up the relay, and a write that is repeated adds the row twice. A notifier for such a destination is a `QueuedNotifier`. None exists yet; the Google Sheet notifier will be the first. Its trades are stored first and written afterwards, by `services/relay_core/deliveries/trade_queue/`:
+A webhook receives a payload while the relay polls or listens. A destination that is slow, or that adds a row each time it is sent a trade, cannot be served that way: a write of a minute would hold up the relay, and a write that is repeated adds the row twice. A notifier for such a destination is a `QueuedNotifier`; the Google Sheet notifier is the only one. Its trades are stored first and written afterwards, by `services/relay_core/deliveries/trade_queue/`:
 
 ```
   broker ──► engine thread (poller or listener)
@@ -132,6 +132,7 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 │ trade_queue_parts       the trades, encrypted, 25 per row      │
 │ trade_queue_seen_trades a hash per trade that was queued       │
 │ trade_queue_notifiers   held until when, failures in a row     │
+│ trade_queue_direct_sends  direct sends without an answer       │
 └────────────────────────────────────────────────────────────────┘
         ▲ │ reads and commits                  ▲ │ reads and commits
         │ ▼                                    │ ▼
@@ -145,7 +146,7 @@ A webhook receives a payload while the relay polls or listens. A destination tha
         ▼                                            ▼
 ┌─ user code sandbox ────────────┐ ┌─ destination ───────────────┐
 │ runs the user's code,          │ │ one request per part        │
-│ one user after the other       │ │ (a Google Sheet, later)     │
+│ one user after the other       │ │ (a Google Sheet)            │
 └────────────────────────────────┘ └─────────────────────────────┘
 ```
 
@@ -178,9 +179,9 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 
 1. A thread claims a user who has something due and whom no other thread serves. Of those, the user served longest ago.
 2. The notifier is read as it is stored now, so a correction, a pause or a deletion applies to the next part.
-3. `prepare_part` runs the user's code. Nothing has left the relay yet, so this step can be repeated any number of times.
+3. `prepare_part` runs the user's code. For a Google Sheet it also gets the access token, checks the file and takes the file's turn (one write at a time per file). Nothing has left the relay yet, so this step can be repeated any number of times.
 4. `begin_send` commits that the part is about to be sent. It succeeds only if the delivery still waits and its time is not up, which is what keeps expiry, a deletion and a second sender out.
-5. `write_part` makes the one request to the destination.
+5. `write_part` makes the one request to the destination. `release_part` then gives back what step 3 took.
 6. The part is deleted and its trades are counted in one commit: a trade is deleted as soon as it is written.
 7. The user is released. A failure is recorded instead of step 6, and the part is tried again after 1, 5 and 15 minutes, 1 hour, then every 6 hours.
 
@@ -203,7 +204,7 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make sync              Push .env + .env.relays + restart (S=service B=1 LOCAL_FILES=1 ENV=local)
   make poll              Trigger an immediate poll (RELAY=ibkr IDX=1 V=1 REPLAY=N)
   make encryption-key    Create the key that encrypts the web console's stored secrets [CHANGE=1 | FINISH=1] [ENV=local]
-  make fake-fill         Send a made-up fill to a relay's notifiers, at their real destinations unless DEBUG_WEBHOOK_PATH is set (local stack unless ENV=prod, which needs that variable)
+  make fake-fill         Send a made-up fill, or COUNT of them, to a relay's notifiers, at their real destinations unless DEBUG_WEBHOOK_PATH is set (local stack unless ENV=prod, which needs that variable)
   make watermark-reset   Reset the timestamp from which fills are polled [RELAY=ibkr] [ENV=local]
   make sanity-check-deployment  Check the droplet's containers and logs with the claude CLI
   make reset-db          Drop dedup and metadata tables (fresh state) [ENV=local Y=1]
@@ -613,7 +614,7 @@ The directories and what they are for. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 │   │   ├── poller_engine.py       # Asks a broker for new fills at an interval
 │   │   ├── listener_engine.py     # Receives fills live over a WebSocket
 │   │   ├── dedup/                 # Which fills were sent already (SQLite)
-│   │   ├── notifier/              # Sends trades: what all types share, and webhook/
+│   │   ├── notifier/              # Sends trades: what all types share, webhook/ and google_sheet/
 │   │   ├── fx/                    # Exchange rates added to trades
 │   │   ├── routes/                # HTTP API of the relays
 │   │   ├── console/               # HTTP API of the web console: sign-in, sessions, notifiers, preview of sandbox code
@@ -623,7 +624,7 @@ The directories and what they are for. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 │   │   ├── user_code_sandbox/     # Client of the user code sandbox
 │   │   └── tests/e2e/             # E2E tests of the relays
 │   ├── relays/                    # Broker adapters: ibkr/ and kraken/
-│   ├── integrations/              # Other external services: google/ (sign-in, connected accounts, files and tabs)
+│   ├── integrations/              # Other external services: google/ (sign-in, connected accounts, files and tabs, adding rows)
 │   ├── shared/                    # Models that all services use: Fill, Trade, … (no container)
 │   ├── market_data/               # The dividend API
 │   ├── console_ui/                # Web console pages (React, Mantine, Vite)

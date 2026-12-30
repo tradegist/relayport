@@ -24,6 +24,8 @@ from relay_core.main import (
     parse_is_local_stack,
 )
 from relay_core.notifier import NotificationError
+from relay_core.notifier.google_sheet.sheet_access import find_sheet_access, register_sheet_access
+from relay_core.notifier.google_sheet.test_support import FakeSheetAccess
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
@@ -320,6 +322,26 @@ class TestIntegrationsAtStartup(unittest.IsolatedAsyncioTestCase):
             [], [mocks.integration], is_local_stack=False,
         )
         mocks.integration_job.assert_awaited_once_with()
+
+    async def test_notifiers_get_the_sheet_access_before_the_relays_load(self) -> None:
+        self.addCleanup(register_sheet_access, None)
+        access = FakeSheetAccess()
+        integration = Integration("example", MagicMock(), sheet_access=access)
+        seen: list[object] = []
+
+        def load(*_args: object, **_options: object) -> list[object]:
+            seen.append(find_sheet_access())
+            raise SystemExit("stop here")
+
+        with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "true"}), \
+             patch("relay_core.main.configure_logging"), \
+             patch("relay_core.main.hide_request_urls_in_logs"), \
+             patch("relay_core.main.build_google_integration", return_value=integration), \
+             patch("relay_core.main.prepare_console_dbs", return_value=_ADMIN), \
+             patch("relay_core.main.load_relays", side_effect=load), \
+             self.assertRaises(SystemExit):
+            await amain(is_local_stack=False)
+        self.assertEqual(seen, [access])
 
     async def test_none_with_the_web_console_off(self) -> None:
         mocks = await _start_amain(self, "false")
