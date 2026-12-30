@@ -126,6 +126,7 @@ class TestAuth(ConsoleTestCase):
         self.assertEqual(resp.status, 200)
         body = await resp.json()
         self.assertTrue(body["authenticated"])
+        self.assertEqual(body["userId"], self.admin_owner_id)
         self.assertRegex(body["expiresAt"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
 
         cookie = resp.cookies[SESSION_COOKIE]

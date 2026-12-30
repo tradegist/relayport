@@ -14,6 +14,7 @@ import type {
   SecretStatus,
   WebhookNotifier,
 } from "../api/types";
+import { FakeGoogle } from "./fakeGoogle";
 
 export const TEST_SIGN_IN_NAME = "admin";
 export const TEST_PASSWORD = "test-console-password";
@@ -78,6 +79,7 @@ export function makeGoogleSheetNotifier(
       keepUnsentDays: 30,
     },
     lastProblem: null,
+    waitingTradeCount: 0,
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
     ...overrides,
@@ -109,6 +111,7 @@ export class FakeApi {
   /** Notifier id → delivery summary; null = the delivery records are unreadable. */
   deliverySummaries: NotifierListResponse["deliverySummaries"] = {};
   debugOverrideActive = false;
+  readonly google = new FakeGoogle();
   signedIn: boolean;
   /** When true every request fails at the network level. */
   offline = false;
@@ -191,11 +194,18 @@ export class FakeApi {
     if (method === "GET" && path === "/relays") {
       return json(200, { relays: this.relays });
     }
+    const googleAnswer = this.google.handle(method, path, body, this.notifiers);
+    if (googleAnswer !== null) {
+      return googleAnswer.body === undefined
+        ? new Response(null, { status: googleAnswer.status })
+        : json(googleAnswer.status, googleAnswer.body);
+    }
     if (path === "/notifiers") {
       if (method === "GET") {
         const list: NotifierListResponse = {
           notifiers: this.notifiers,
           deliverySummaries: this.deliverySummaries,
+          availableTypes: this.google.isSetUp ? ["webhook", "google_sheet"] : ["webhook"],
           debugOverrideActive: this.debugOverrideActive,
         };
         return json(200, list);
@@ -256,6 +266,7 @@ export class FakeApi {
   private session(): Response {
     return json(200, {
       authenticated: true,
+      userId: "user-1",
       expiresAt: "2099-01-01T00:00:00Z",
     });
   }

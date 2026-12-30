@@ -22,15 +22,19 @@ Run from the repo root. Each installs the npm dependencies first when `package-l
 ```
 src/
   api/        client.ts (fetch wrapper, ApiError) · types.ts (generated contract)
-              queries/  TanStack Query hooks, one file per feature: queryClient.ts · session.ts · notifiers.ts · relays.ts
+              queries/  TanStack Query hooks, one file per feature: queryClient.ts · session.ts · notifiers.ts · relays.ts · googleAccounts.ts
   auth/       LoginPage · RequireSession
   shell/      DashboardPage (header, banners)
   components/ shared UI used by more than one feature, grouped by kind: form/ (SecretField) · status/ (Freshness)
+              useFocusReturnOnUnmount.ts: for a dialog that is mounted open
   notifiers/  NotifiersSection · NotifierList · NotifierDrawer · NotifierForm · ConfirmModals · DeliveryStatusCell
-              form.ts · relaysWithoutNotifier.ts · deliveryStatus.ts · format.ts   ← pure logic, no React
+              form.ts · relaysWithoutNotifier.ts · consequences.ts · deliveryStatus.ts · format.ts   ← pure logic, no React
               webhook/  what only a webhook has: WebhookForm · WebhookFields · webhookValues.ts (pure logic)
-              googleSheet/  GoogleSheetNotice: where it writes, and that it cannot be edited here yet
-  test/       setup.ts · fakeApi.ts · render.tsx
+              googleSheet/  GoogleSheetNotice: where it writes, and that it cannot be edited here yet · waitingTrades.ts (texts)
+  googleAccounts/  GoogleAccountsSection · DisconnectAccountModal · RepairOutcome
+              signIn/  googleReturn.ts (Google's answer in the address) · captureGoogleReturn.ts · returnVisit.ts · GoogleReturnPage
+                       useGoogleSignIn.ts (the window) · GoogleSignInProgress · signInChannel.ts (between the two pages)
+  test/       setup.ts · fakeApi.ts · fakeGoogle.ts (Google's window and its answer) · render.tsx
 ```
 
 ## Rules
@@ -49,12 +53,18 @@ src/
 - **The list never shows a full destination URL** — host only (`destinationHost`). Webhook paths and queries carry tokens. The full URL belongs in the edit drawer.
 - **Never claim a state the console cannot back up.** No green "healthy" mark without delivery data; a test result is hidden once the form values it was obtained with change; while the data is stale (two failed fetches) the dashboard says so and dims the list.
 - **The "Last delivery" column comes from `deliveryStatus.ts`** (`findDeliveryStatus`), which reads the list response's `deliverySummaries`. `null` there means the delivery records could not be read and is shown as "Unknown", never as "No deliveries yet". A paused notifier reads "Paused" whatever its records say. The icon and colour come from a `Record` over the status kinds in `DeliveryStatusCell`; the word next to the icon carries the state.
-- **State the consequence before delivery stops.** Pausing or deleting a notifier that leaves a relay with no enabled notifier must go through `useNotifierActions` (confirmation) and `relaysWithoutNotifier.ts` (`relaysLeftWithoutNotifier`). The wording must say that trades are marked processed and are **not sent later** — the backend does not queue.
+- **State the consequence before delivery stops.** Pausing or deleting a notifier that leaves a relay with no enabled notifier must go through `useNotifierActions` (confirmation) and `relaysWithoutNotifier.ts` (`relaysLeftWithoutNotifier`). The texts are in `consequences.ts`, by type: a webhook's trades are marked processed and **not sent later**; for a Google Sheet, trades that already wait stay while it is paused and are deleted with it. A pause of a sheet asks first while trades wait, or while their number is not known.
+- **`captureGoogleReturn` is the first import of `main.tsx`, and stays there.** It takes Google's code out of the address before any other module runs, and a module, unlike an effect, runs once per load also under StrictMode: the relay refuses a code sent twice. `main.test.tsx` loads the real `main.tsx`. Never put the code or the `state` in React state, a message, a log or browser storage.
+- **Google's window opens in the click itself**, empty, before the relay is asked for the address (`useGoogleSignIn`): opened later, the browser blocks it. Its `opener` is removed.
+- **Never read `popup.closed` to learn that the user gave up.** Google's file window sends an opener policy that makes it read `true` while the window is open, and the page can no longer close it (tested in Chromium and Chrome). The page says "If you closed it, start again", and gives up after ten minutes.
+- **The two pages speak through a `BroadcastChannel`** (`signInChannel.ts`), by the public `attemptId`. Every message is parsed, and one about another attempt is ignored. The return page closes itself only when the page that asked has answered; otherwise it says what to do.
+- **A page can be told that a sign-in failed although the account is connected**, so the accounts are read again after every end.
+- **Text from Google, a broker or a user is shown as text only**: file names, tab names, account addresses, errors.
 - **Forms and details are drawers with their own route** (`/notifiers/new`, `/notifiers/:id`), rendered through the dashboard's `<Outlet />`. Modals are for confirmations only. No toasts for errors: a field error goes on its field (`mapServerErrors`), anything else in an alert at the top of the form.
 - **Server validation is the authority.** The form's own validation (`validateSharedValues`, `validateWebhookValues`) only saves a round trip. Map every server field error onto the form; an error that matches no field must still be shown (`unmapped`).
 - **Never refetch under an open form.** `useNotifiers({ paused })` stops the interval and the focus refetch while a drawer route is open.
 - **The sign-in page asks for a user name and a password.** It sends the name trimmed (`signInName`) and the password exactly as typed. The API answers a wrong name and a wrong password alike, so the page says "Wrong user name or password." and must never suggest which one it was.
-- **A `401` ends the session.** `createQueryClient` sets the session to `null` on any 401; `RequireSession` then shows the login. Do not add per-call 401 handling.
+- **A `401` ends the session.** `createQueryClient` sets the session to `null` on any 401; `RequireSession` then shows the login. Do not add per-call 401 handling. The return page is the exception: what it does runs outside React and outside `RequireSession`, so it reads the 401 itself.
 - **The base path is `/console` in three places** — `BASE_PATH` in `vite.config.ts`, `BASENAME` in `src/main.tsx`, and the Caddy route. Change them together.
 - **`/console` without the trailing slash must load too**: the app navigates there (closing a drawer), so a refresh requests it. The public Caddy redirects it to `/console/`; the dev server does the same through the `redirectBasePathWithoutSlash` plugin in `vite.config.ts`, because Vite alone answers the bare path with an error page.
 - **No third-party origins.** The container's `Caddyfile` sends a Content-Security-Policy that allows only the page's own origin. No CDN fonts, scripts, images or analytics; no inline `<script>` (which is why Mantine's `ColorSchemeScript` is not used).

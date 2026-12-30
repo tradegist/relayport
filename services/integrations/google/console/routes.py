@@ -168,6 +168,7 @@ async def handle_sign_in(request: web.Request) -> web.StreamResponse:
         requester, reconnected_id=body.connectionId if is_reconnect else None, now=now,
     )
     return json_response(GoogleSignInStarted(
+        attemptId=pending.attempt_id,
         address=build_sign_in_address(
             settings.client,
             return_address=settings.return_address,

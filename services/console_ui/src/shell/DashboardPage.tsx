@@ -1,12 +1,15 @@
 import { Alert, AppShell, Button, Container, Group, Stack, Text, Title } from "@mantine/core";
 import { IconAlertTriangle, IconBug, IconLogout, IconPlugConnectedX } from "@tabler/icons-react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Outlet, useLocation } from "react-router";
 
 import { errorMessage } from "../api/client";
+import { GOOGLE_ACCOUNTS_KEY } from "../api/queries/googleAccounts";
 import { useNotifiers } from "../api/queries/notifiers";
 import { useRelays } from "../api/queries/relays";
 import { useLogout } from "../api/queries/session";
 import { Freshness, relativeAge, useNow } from "../components/status/Freshness";
+import { GoogleAccountsSection } from "../googleAccounts/GoogleAccountsSection";
 import { NotifiersSection } from "../notifiers/NotifiersSection";
 
 function StaleBanner({ updatedAt }: { updatedAt: number }) {
@@ -32,6 +35,7 @@ export function DashboardPage() {
   const notifiers = useNotifiers({ paused: formOpen });
   const relays = useRelays();
   const logout = useLogout();
+  const queryClient = useQueryClient();
 
   // Two failed fetches in a row (the query retries once) while older data is
   // still on screen: say so, since that data can no longer be trusted.
@@ -40,6 +44,7 @@ export function DashboardPage() {
   const refresh = () => {
     void notifiers.refetch();
     void relays.refetch();
+    void queryClient.invalidateQueries({ queryKey: GOOGLE_ACCOUNTS_KEY });
   };
 
   return (
@@ -93,8 +98,8 @@ export function DashboardPage() {
             {notifiers.data?.debugOverrideActive === true && (
               <Alert color="yellow" icon={<IconBug />} title="Debug mode is on" role="note">
                 <Text size="sm">
-                  <code>DEBUG_WEBHOOK_PATH</code> is set on the server, so every webhook goes to the
-                  debug inbox instead of the destinations shown below.
+                  <code>DEBUG_WEBHOOK_PATH</code> is set on the server, so every delivery goes to
+                  the debug inbox instead of the destinations shown below.
                 </Text>
               </Alert>
             )}
@@ -103,6 +108,7 @@ export function DashboardPage() {
               relays={relays.data?.relays ?? null}
               isStale={isStale}
             />
+            <GoogleAccountsSection paused={formOpen} />
           </Stack>
         </Container>
       </AppShell.Main>

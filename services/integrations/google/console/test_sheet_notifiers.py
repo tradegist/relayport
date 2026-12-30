@@ -16,6 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 from aiohttp import ClientResponse
 
+from integrations.google.connections import GoogleConnections
 from integrations.google.console import routes as google_routes
 from integrations.google.console.test_routes import (
     CONNECTIONS_PATH,
@@ -23,6 +24,7 @@ from integrations.google.console.test_routes import (
     FILE_ID,
     GoogleRoutesTestCase,
 )
+from integrations.google.sheet_access import GoogleSheetAccess
 from integrations.google.test_support import drive_error, sheets_error
 from integrations.google.user_messages import FILE_NOT_CHECKED
 from relay_core.console.google_calls import MAX_CALLS_PER_OWNER, MAX_FILE_CHECKS_PER_MINUTE
@@ -110,8 +112,10 @@ class _SheetRoutesTestCase(GoogleRoutesTestCase):
         self.code_runs.runs.clear()
         return created
 
-    async def assert_field_error(self, resp: ClientResponse, field: str, message: str) -> None:
-        self.assertEqual(resp.status, 400, await resp.text())
+    async def assert_field_error(
+        self, resp: ClientResponse, field: str, message: str, *, status: int = 400,
+    ) -> None:
+        self.assertEqual(resp.status, status, await resp.text())
         fields = (await resp.json())["fields"]
         self.assertEqual(list(fields), [field])
         self.assertIn(message, fields[field])
@@ -124,12 +128,12 @@ class _SheetRoutesTestCase(GoogleRoutesTestCase):
         settings: dict[str, Any] = json.loads(row.settings_json)
         return settings
 
-    def queue_trades(self, notifier_id: str) -> DeliveryKey:
+    def queue_trades(self, notifier_id: str, *, count: int = 1) -> DeliveryKey:
         key = DeliveryKey(relay_id=RelayId("ibkr"), delivery_id="d1", notifier_id=notifier_id)
         now = int(time.time())
         with connect_deliveries_db() as conn:
             OwnedTradeQueue(conn, self.admin_owner_id).queue_trades([TradesToQueue(
-                key=key, notifier_name="Journal", broker="ibkr", trades=make_trades(1),
+                key=key, notifier_name="Journal", broker="ibkr", trades=make_trades(count),
                 keep_until=now + 86400, has_debug_override=False,
             )], now=now)
         return key
@@ -147,6 +151,7 @@ class TestSave(_SheetRoutesTestCase):
             fileName="Trades of the year", tabName="Sheet1",
         ))
         self.assertEqual((view["type"], view["lastProblem"]), ("google_sheet", None))
+        self.assertEqual(view["waitingTradeCount"], 0)
         self.assertNotIn("secrets", view)
         # The code is parsed and not run: no trade is sent with it.
         self.assertEqual(self.code_runs.runs, [(CODE, [])])
@@ -212,15 +217,17 @@ class TestSave(_SheetRoutesTestCase):
         self.assertEqual((self.code_runs.runs, self.google.calls.total()), ([], 0))
 
     async def test_what_google_refuses(self) -> None:
-        for change, message in (
-            ({"trashed": True}, "in the bin"),
-            ({"trashed": False, "can_edit": False}, "only view"),
-            ({"can_edit": True, "sheets": []}, "This tab is gone"),
+        for change, field, message in (
+            ({"trashed": True}, "settings.fileId", "in the bin"),
+            ({"trashed": False, "can_edit": False}, "settings.fileId", "only view"),
+            ({"can_edit": True, "sheets": []}, "settings.tabId", "This tab is gone"),
         ):
             for name, value in change.items():
                 setattr(self.file, name, value)
             with self.subTest(message):
-                await self.assert_refused(await self.post(self.body()), 400, message)
+                resp = await self.post(self.body())
+                await self.assert_refused(resp, 400, message)
+                await self.assert_field_error(resp, field, message)
         self.assertEqual(self._stored_count(), 0)
 
     async def test_when_google_gives_no_answer_nothing_is_stored(self) -> None:
@@ -247,7 +254,9 @@ class TestSave(_SheetRoutesTestCase):
 
     async def test_account_whose_access_ended(self) -> None:
         self.google.end_access(self.account)
-        await self.assert_refused(await self.post(self.body()), 409, "Reconnect it")
+        resp = await self.post(self.body())
+        await self.assert_refused(resp, 409, "Reconnect it")
+        await self.assert_field_error(resp, "settings.connectionId", "Reconnect it", status=409)
 
     async def test_type_never_changes(self) -> None:
         sheet = await self.create_sheet()
@@ -721,6 +730,47 @@ class TestLastProblem(_SheetRoutesTestCase):
             side_effect=sqlite3.OperationalError("locked"),
         ):
             self.assertIsNone(await self._problem(created["id"]))
+
+
+class TestWaitingTradeCount(_SheetRoutesTestCase):
+    async def _count(self, notifier_id: str) -> Any:
+        resp = await self.client.get(f"{NOTIFIERS_PATH}/{notifier_id}", headers=self.auth)
+        one = (await resp.json())["waitingTradeCount"]
+        listed = await (await self.client.get(NOTIFIERS_PATH, headers=self.auth)).json()
+        counts = {n["id"]: n["waitingTradeCount"] for n in listed["notifiers"]}
+        self.assertEqual(counts[notifier_id], one)
+        return one
+
+    async def test_only_the_notifiers_own_trades_that_are_still_to_write(self) -> None:
+        created = await self.create_sheet()
+        other = await self.create_sheet(name="Other")
+        key = self.queue_trades(created["id"], count=30)
+        self.assertEqual((await self._count(created["id"]), await self._count(other["id"])), (30, 0))
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_part_written(key, 0, now=1)
+        self.assertEqual(await self._count(created["id"]), 5)
+
+    async def test_unknown_when_the_deliveries_db_cannot_be_read(self) -> None:
+        created = await self.create_sheet()
+        with unittest.mock.patch(
+            "relay_core.console.notifiers.routes.connect_deliveries_db",
+            side_effect=sqlite3.OperationalError("locked"),
+        ):
+            self.assertIsNone(await self._count(created["id"]))
+
+
+class TestAvailableTypes(_SheetRoutesTestCase):
+    async def _available_types(self) -> Any:
+        resp = await self.client.get(NOTIFIERS_PATH, headers=self.auth)
+        return (await resp.json())["availableTypes"]
+
+    async def test_google_sheet_needs_a_google_client(self) -> None:
+        self.assertEqual(await self._available_types(), ["webhook", "google_sheet"])
+        # What a deployment without a client registers.
+        register_sheet_access(GoogleSheetAccess(GoogleConnections(None)))
+        self.assertEqual(await self._available_types(), ["webhook"])
+        register_sheet_access(None)
+        self.assertEqual(await self._available_types(), ["webhook"])
 
 
 class TestSheetsOfAnotherUser(_SheetRoutesTestCase):

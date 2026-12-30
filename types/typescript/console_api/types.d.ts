@@ -42,12 +42,12 @@ export type TypesSchema =
 export type NotifierCreate = WebhookNotifierCreate | GoogleSheetNotifierCreate;
 export type NotifierPatch = WebhookNotifierPatch | GoogleSheetNotifierPatch;
 export type NotifierView = WebhookNotifierView | GoogleSheetNotifierView;
+export type NotifierType = "google_sheet" | "webhook";
 export type RelayName = "ibkr" | "kraken";
 export type BuySell = "buy" | "sell";
 export type Source = "commissionReportEvent" | "execDetailsEvent" | "flex" | "rest_poll" | "ws_execution";
 export type SampleTradeName = "crypto" | "option" | "stock_buy" | "stock_sell";
 export type GoogleSignInPurpose = "choose_spreadsheet" | "reconnect";
-export type NotifierType = "google_sheet" | "webhook";
 
 export interface WebhookNotifierCreate {
   type: "webhook";
@@ -157,6 +157,7 @@ export interface GoogleSheetNotifierView {
   relays: string[] | null;
   settings: GoogleSheetSettings;
   lastProblem: NotifierProblem | null;
+  waitingTradeCount: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -184,6 +185,7 @@ export interface NotifierListResponse {
   deliverySummaries: {
     [k: string]: NotifierDeliverySummary;
   } | null;
+  availableTypes: NotifierType[];
   debugOverrideActive: boolean;
 }
 /**
@@ -209,6 +211,7 @@ export interface LoginRequest {
 }
 export interface SessionResponse {
   authenticated: boolean;
+  userId: string;
   expiresAt: string;
 }
 export interface RelayListResponse {
@@ -340,6 +343,7 @@ export interface GoogleSignInRequest {
   connectionId?: string | null;
 }
 export interface GoogleSignInStarted {
+  attemptId: string;
   address: string;
   expiresAt: string;
 }

@@ -248,6 +248,7 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                     try_round=0, now=_NOW,
                 ),
                 "get_error_detail": lambda: queue.get_error_detail(waiting),
+                "count_waiting_trades": lambda: queue.count_waiting_trades("q1"),
                 "find_last_problem": lambda: queue.find_last_problem("q1"),
                 "postpone_deliveries": lambda: queue.postpone_deliveries(
                     "q1", relay_id=_IBKR, until=_NOW, try_round=0, now=_NOW,

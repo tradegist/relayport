@@ -34,8 +34,10 @@ log = logging.getLogger("console.auth.routes")
 _PASSWORD_CHECK_QUEUE_RETRY_AFTER_S = 5
 
 
-def _session_response(expires_at: int) -> SessionResponse:
-    return SessionResponse(authenticated=True, expiresAt=to_iso(expires_at))
+def _session_response(session: Session) -> SessionResponse:
+    return SessionResponse(
+        authenticated=True, userId=session.user_id, expiresAt=to_iso(session.expires_at),
+    )
 
 
 @json_errors
@@ -76,7 +78,7 @@ async def handle_login(request: web.Request) -> web.StreamResponse:
     state.login_limit.reset(client)
     log.info("Console login succeeded")
 
-    response = json_response(_session_response(session.expires_at))
+    response = json_response(_session_response(session))
     response.set_cookie(
         SESSION_COOKIE,
         session.token,
@@ -93,7 +95,7 @@ async def handle_login(request: web.Request) -> web.StreamResponse:
 async def handle_session(request: web.Request) -> web.StreamResponse:
     """GET /session — confirm the session is valid and when it expires."""
     session: Session = request[SESSION_REQUEST_KEY]
-    return json_response(_session_response(session.expires_at))
+    return json_response(_session_response(session))
 
 
 @json_errors

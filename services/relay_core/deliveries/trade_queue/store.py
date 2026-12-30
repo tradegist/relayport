@@ -276,6 +276,15 @@ class OwnedTradeQueue:
         ).fetchone()
         return QueueUsage(trade_count=trade_count, stored_bytes=stored_bytes)
 
+    def count_waiting_trades(self, notifier_id: str) -> int:
+        """Return how many trades wait to be written by one notifier."""
+        (trade_count,) = self._conn.execute(
+            "SELECT COALESCE(SUM(trade_count - written_trade_count - lost_trade_count), 0)"
+            " FROM deliveries WHERE owner_id = ? AND notifier_id = ? AND state = 'waiting'",
+            (self._owner_id, notifier_id),
+        ).fetchone()
+        return int(trade_count)
+
     def _find_seen_hashes(
         self, relay_id: RelayId, notifier_id: str, trade_hashes: Sequence[str],
     ) -> set[str]:

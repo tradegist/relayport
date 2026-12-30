@@ -26,6 +26,19 @@ from ..models import (
 
 
 @dataclass(frozen=True, slots=True)
+class TradeQueueStatus:
+    """What the trade queue knows about a notifier, for its owner."""
+
+    last_problem: NotifierProblem | None
+    # None when it cannot be read.
+    waiting_trade_count: int | None
+
+
+UNKNOWN_QUEUE_STATUS = TradeQueueStatus(last_problem=None, waiting_trade_count=None)
+NEW_NOTIFIER_QUEUE_STATUS = TradeQueueStatus(last_problem=None, waiting_trade_count=0)
+
+
+@dataclass(frozen=True, slots=True)
 class CheckedSheetCreate:
     payload: GoogleSheetNotifierCreate
     sheet: CheckedSheet
@@ -103,7 +116,7 @@ def apply_google_sheet_patch(
 
 
 def to_google_sheet_view(
-    record: GoogleSheetRecord, last_problem: NotifierProblem | None,
+    record: GoogleSheetRecord, queue_status: TradeQueueStatus,
 ) -> GoogleSheetNotifierView:
     return GoogleSheetNotifierView(
         id=record.id,
@@ -112,7 +125,8 @@ def to_google_sheet_view(
         enabled=record.enabled,
         relays=record.relays,
         settings=record.settings,
-        lastProblem=last_problem,
+        lastProblem=queue_status.last_problem,
+        waitingTradeCount=queue_status.waiting_trade_count,
         createdAt=record.created_at,
         updatedAt=record.updated_at,
     )

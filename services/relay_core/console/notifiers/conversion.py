@@ -19,7 +19,6 @@ from relay_core.notifier.webhook.record import WebhookRecord
 from relay_core.owner_id import OwnerId
 
 from ..models import (
-    NotifierProblem,
     NotifierView,
     WebhookNotifierCreate,
     WebhookNotifierPatch,
@@ -27,8 +26,10 @@ from ..models import (
 )
 from .checks import CheckedCreate, CheckedPatch, type_cannot_change
 from .google_sheet_conversion import (
+    UNKNOWN_QUEUE_STATUS,
     CheckedSheetCreate,
     CheckedSheetPatch,
+    TradeQueueStatus,
     apply_google_sheet_patch,
     google_sheet_record_from_create,
     to_google_sheet_view,
@@ -103,17 +104,19 @@ def to_view(record: WebhookRecord) -> WebhookNotifierView: ...
 
 @overload
 def to_view(
-    record: NotifierRecord, last_problem: NotifierProblem | None = None,
+    record: NotifierRecord, queue_status: TradeQueueStatus = UNKNOWN_QUEUE_STATUS,
 ) -> NotifierView: ...
 
 
-def to_view(record: NotifierRecord, last_problem: NotifierProblem | None = None) -> NotifierView:
+def to_view(
+    record: NotifierRecord, queue_status: TradeQueueStatus = UNKNOWN_QUEUE_STATUS,
+) -> NotifierView:
     """Build the API representation. Secrets become ``SecretStatus`` only.
 
-    *last_problem* is shown for the types that use the trade queue.
+    *queue_status* is shown for the types that use the trade queue.
     """
     match record:
         case WebhookRecord():
             return to_webhook_view(record)
         case GoogleSheetRecord():
-            return to_google_sheet_view(record, last_problem)
+            return to_google_sheet_view(record, queue_status)

@@ -113,6 +113,9 @@ class FakeSheetAccess:
         # Appends that were prepared and not released yet.
         self.held_count = 0
 
+    def is_set_up(self) -> bool:
+        return True
+
     def check_target(self, owner_id: OwnerId, target: SheetTarget) -> CheckedSheet:
         return CheckedSheet(file_name=FILE_NAME, tab_name=TAB_NAME)
 

@@ -46,6 +46,7 @@ from .errors import (
     GoogleNotConfiguredError,
     GoogleNotReachedError,
     RowsRefusedError,
+    TabRefusedError,
 )
 from .file_turns import FileTurnNotTakenError, FileTurns
 from .sheets import APPEND_DEADLINE_S, append_rows, check_tab
@@ -201,6 +202,9 @@ class GoogleSheetAccess:
         self._connections = connections
         self._turns = turns or FileTurns()
 
+    def is_set_up(self) -> bool:
+        return self._connections.has_client()
+
     def check_target(self, owner_id: OwnerId, target: SheetTarget) -> CheckedSheet:
         try:
             spreadsheet, tab = self._connections.check_tab_to_write(
@@ -214,8 +218,10 @@ class GoogleSheetAccess:
             raise SheetCheckError("not_connected", ACCOUNT_DISCONNECTED) from None
         except ConnectionEndedError:
             raise SheetCheckError("access_ended", ACCESS_ENDED) from None
+        except TabRefusedError as refused:
+            raise SheetCheckError("tab_refused", refused.user_message) from None
         except FileRefusedError as refused:
-            raise SheetCheckError("refused", refused.user_message) from None
+            raise SheetCheckError("file_refused", refused.user_message) from None
         except GoogleError as error:
             log.warning("A Google Sheet could not be checked: %s", error)
             raise SheetCheckError("unavailable", GOOGLE_UNAVAILABLE) from None

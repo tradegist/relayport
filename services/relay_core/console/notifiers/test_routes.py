@@ -43,7 +43,10 @@ class TestNotifierCrud(ConsoleTestCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(
             await resp.json(),
-            {"notifiers": [], "deliverySummaries": {}, "debugOverrideActive": False},
+            {
+                "notifiers": [], "deliverySummaries": {}, "availableTypes": ["webhook"],
+                "debugOverrideActive": False,
+            },
         )
 
     async def test_create_returns_view_without_secrets(self) -> None:

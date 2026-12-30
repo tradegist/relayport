@@ -943,11 +943,13 @@ Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASS
 - **Send test** delivers one signed request built from the values in the form, saved or not, and shows the real outcome (status and time taken). It saves nothing.
 - **The console warns before delivery stops** — when pausing or deleting a notifier would leave a relay with no enabled notifier — and shows a banner while that is the case.
 - **Last delivery** shows each notifier's state: **Healthy** (its last delivery went through), **Retrying** (a delivery is waiting for its next retry), **Failing** (its last delivery failed and is not retried), **No deliveries yet**, **Paused**, or **Unknown** when the delivery records cannot be read. A line under it counts the deliveries the relay gave up on in the last 24 hours.
+- **Google accounts** lists the accounts you [connected](#google-accounts), once there is one: whether RelayPort still has access, which notifiers use each, **Disconnect**, and how to repair an access that ended.
 - The page refreshes every 20 seconds, except while a form is open.
 
 ### What to know before changing notifiers
 
 - **A disabled notifier is skipped, not queued.** Trades that arrive while it is disabled are never sent to it later, and a pending retry that comes due while it is disabled is dropped. Each skipped delivery is recorded.
+- **Trades that already wait for a Google Sheet stay while its notifier is disabled**, until their time is up, and are written if it is enabled before then. Deleting the notifier deletes them. The console says so first, with their number.
 - **With no enabled notifier, the relay is in dry-run:** fills are still marked processed and are **not** delivered anywhere, exactly like an empty `NOTIFIERS` today. Deleting or disabling your last notifier silently stops delivery.
 - **A notifier's scope** is either all relays (including relays added later) or a list of relays.
 - **`DEBUG_WEBHOOK_PATH` still overrides every webhook destination.** The console shows a banner while it is set (the API reports it as `debugOverrideActive`).
@@ -1111,7 +1113,7 @@ curl -s -X POST "$BASE/sandbox-code/preview" -b "$AUTH" \
 
 ### Google accounts
 
-> **Not usable from the console yet.** The API below is there, the screens are not ([plan](docs/console-plan.md)).
+> **An account cannot be connected from the console yet** ([plan](docs/console-plan.md)): that is done through the API below. The console lists the connected accounts, repairs their access and disconnects them.
 
 A user connects a Google account by signing in at Google and choosing one Google Sheet there. RelayPort then has write access to that file and to no other file of the account. It cannot see the rest of the user's Drive.
 
@@ -1136,8 +1138,8 @@ GOOGLE_OAUTH_CLIENT_SECRET=...
 What to know:
 
 - **A user can connect 3 Google accounts**, start 10 sign-ins per hour, and list the tabs of a file 5 times per minute. A sign-in must be finished within 10 minutes, in the session that started it.
-- **Each connection is refreshed about once a week**, because Google ends one that is not used for six months. A connection that Google ended shows `endedAt` in the API, and must be reconnected with the same account. Its owner gets one [email](#operational-alerts) that names the notifiers that write with it.
-- **Reconnecting** offers the files of the account's notifiers in Google's window (at most 20), then checks each one. The answer lists in `fileProblems` the notifiers whose file must be chosen again, or could not be checked (`"wasChecked": false`). The trades that wait are tried at once. Google's window needs at least one file to be picked: when they are all gone, choose another Google Sheet with the same account instead, which repairs the connection too.
+- **Each connection is refreshed about once a week**, because Google ends one that is not used for six months. A connection that Google ended shows "Access ended" in the console (`endedAt` in the API), and must be repaired with the same account. Its owner gets one [email](#operational-alerts) that names the notifiers that write with it.
+- **Reconnect Google** opens Google in a window of its own, so the browser must allow pop-ups for the console. It offers the files of the account's notifiers in Google's window (at most 20), then checks each one. The answer lists in `fileProblems` the notifiers whose file must be chosen again, or could not be checked (`"wasChecked": false`). The trades that wait are tried at once. Google's window needs at least one file to be picked: when they are all gone, use **Choose any Google Sheet** with the same account instead, which repairs the access too. The notifiers keep their own files.
 - **Disconnecting stops the notifiers that write with the account**: `GET /google/connections` names them. It deletes what is stored, and ends RelayPort's access at Google when no other user of this deployment connected the same Google account.
 - **When Google refuses the client itself** (deleted, a wrong secret, an API that is not enabled), users get a `502` and one [alert email](#operational-alerts) goes to the host.
 - **Google's code never reaches the logs.** Google returns people to an address that holds a short-lived code. Caddy and the relay leave the query of every address, and the referrer, out of their logs. **On a shared droplet the Caddy of the host project handles these requests: copy the `log` block at the top of [`infra/caddy/Caddyfile`](infra/caddy/Caddyfile) into its Caddyfile.** A code that is read in a log cannot be used without the sign-in it belongs to, but it does not belong there.
@@ -1156,12 +1158,12 @@ curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
                     "sandboxCode": "return [timestamp, symbol, side, volume, price]"}}'
 ```
 
-- **What a save checks:** the code parses, the account is yours, and the file and the tab can be written to. Only what changed is checked. When Google or the sandbox does not answer, nothing is saved (`502`, `503` or `504`). A `409` means that the notifier was changed meanwhile, that Google is not set up, or that the access to the account ended: the message says which.
+- **What a save checks:** the code parses, the account is yours, and the file and the tab can be written to. Only what changed is checked. When Google or the sandbox does not answer, nothing is saved (`502`, `503` or `504`). A `409` means that the notifier was changed meanwhile, that Google is not set up, or that the access to the account ended: the message says which. An error that a setting can fix names it: `settings.sandboxCode`, `settings.connectionId`, `settings.fileId` or `settings.tabId`.
 - **Text stays text.** A cell that starts with `=` is written as it is, never as a formula. A cell is a text, a number, a boolean or empty.
 - **Rows go below the last row that holds anything**, in the order of the trades, at most 25 per request. The formatting of the sheet is not touched.
 - **It writes trades only**, through the [trade queue](#the-trade-queue). Preliminary fills and errors are not written. `make poll REPLAY=N` adds the rows again.
 - **A file in the bin, or that you can only view, gets no rows.** The trades wait, and are written once it is restored, for as long as the notifier keeps them.
-- **`lastProblem`** in its API view says what keeps the trades from being written, or is `null`.
+- **`lastProblem`** in its API view says what keeps the trades from being written, or is `null`. **`waitingTradeCount`** says how many trades wait, or is `null` when that could not be read.
 - **After a disconnect** the notifier has no account: choose the sheet again with a `PATCH` of its `settings`. Its trades wait meanwhile.
 - **A test** adds one real row, with a text in the first cell. It does not run the code.
 - **While `DEBUG_WEBHOOK_PATH` is set**, the code runs, the rows go to the debug inbox and Google is not contacted.
@@ -1174,9 +1176,9 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | Method   | Path                                       | Purpose                                                                                       |
 | -------- | ------------------------------------------ | --------------------------------------------------------------------------------------------- |
 | `POST`   | `/session`                                 | Log in (`{"signInName": "admin", "password": "..."}`)                                         |
-| `GET`    | `/session`                                 | Current session and its expiry                                                                |
+| `GET`    | `/session`                                 | Current session: its expiry and the id of its user (`userId`)                                 |
 | `DELETE` | `/session`                                 | Log out                                                                                       |
-| `GET`    | `/notifiers`                               | List notifiers, with each one's delivery summary (`deliverySummaries`)                        |
+| `GET`    | `/notifiers`                               | List notifiers, their delivery summaries, and the types that can be added (`availableTypes`)  |
 | `POST`   | `/notifiers`                               | Create a notifier                                                                             |
 | `GET`    | `/notifiers/{id}`                          | Read one notifier                                                                             |
 | `PATCH`  | `/notifiers/{id}`                          | Update a notifier (`type` is required, other omitted fields are kept)                         |
@@ -1187,7 +1189,7 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | `PATCH`  | `/relays/{id}`                             | Keep the relay's latest trades or not (`{"keepsLatestTrade": false}`); `false` deletes them   |
 | `GET`    | `/sandbox-code/preview-trades`             | The latest trades of your relays, whether each relay keeps them, and the invented trades      |
 | `POST`   | `/sandbox-code/preview`                    | Run unsaved code on them (`{"sandboxCode": "...", "relays": null}`)                           |
-| `POST`   | `/google/sign-in`                          | Start a Google sign-in: returns the `address` to open and its `expiresAt`                     |
+| `POST`   | `/google/sign-in`                          | Start a Google sign-in: returns the `address` to open, its `attemptId` and its `expiresAt`    |
 | `POST`   | `/google/sign-in/complete`                 | Finish it with the `state`, `code` and `fileId` Google returned                               |
 | `GET`    | `/google/connections`                      | The Google accounts you connected, each with the `notifiers` that write with it               |
 | `DELETE` | `/google/connections/{id}`                 | Disconnect one                                                                                |
@@ -1199,7 +1201,9 @@ The UI is a client of this API; you can call it directly. All routes are under `
 
 **`deliverySummaries`** maps a notifier id to `{"lastState": "delivered"|"retrying"|"failed"|null, "lastAt": "<ISO-8601 UTC>"|null, "retryingCount": 0, "notDeliveredLast24hCount": 0}`. `notDeliveredLast24hCount` counts the deliveries the relay gave up on (the trades are marked processed and the notifier never accepted them); a failure the relay is still going to send again is not counted. A notifier with no recorded delivery has no entry. A delivery that waits in the [trade queue](#the-trade-queue) counts in `retryingCount`, and as `retrying`, once an attempt to write it has failed; before that it is not counted. The whole field is `null` when the deliveries db could not be read.
 
-**A Google sign-in** starts with `{"purpose": "choose_spreadsheet"}`, optionally with the `connectionId` of the account to propose first, or with `{"purpose": "reconnect", "connectionId": "..."}`. Reconnecting needs no `fileId`: the relay checks the file of every notifier of the account. An answer about Google is never cached, and never holds a token.
+**`availableTypes`** holds `"google_sheet"` only while a Google client is set. A notifier of a type that is not in it stays in the list.
+
+**A Google sign-in** starts with `{"purpose": "choose_spreadsheet"}`, optionally with the `connectionId` of the account to propose first, or with `{"purpose": "reconnect", "connectionId": "..."}`. Reconnecting needs no `fileId`: the relay checks the file of every notifier of the account. The `state` that Google returns starts with the `attemptId`, which is not a secret: a page uses it to recognise its own sign-in. An answer about Google is never cached, and never holds a token.
 
 **A test delivery** is a real, signed request to the destination, sent once with no retries and no alert email. Its payload has the normal shape with `"data": []` and one entry in `errors` saying it is a test, so a receiver that books trades has nothing to book. A Google Sheet gets one row with a text that says so. The response is always `200` with `{"ok": true|false, "detail": "...", "durationMs": 21}`.
 
