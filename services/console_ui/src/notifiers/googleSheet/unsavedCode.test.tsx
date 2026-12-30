@@ -17,6 +17,7 @@ import { renderConsole } from "../../test/render";
 const CODE = "return ['not saved yet'];";
 const COVER = "Your session has ended. Sign in to continue. Your changes are still here.";
 const QUESTION = "Discard your changes?";
+const LOGIN = "Sign in with your user name and password.";
 
 type User = ReturnType<typeof renderConsole>["user"];
 
@@ -167,9 +168,9 @@ describe("a session that ends while code is not saved", () => {
     const question = within(await screen.findByRole("dialog", { name: QUESTION }));
     await user.click(question.getByRole("button", { name: "Discard" }));
 
-    await waitFor(() => {
-      expect(location()).toBe("/login");
-    });
+    // The router is at the login before the page shows it.
+    expect(await screen.findByText(LOGIN)).toBeInTheDocument();
+    expect(location()).toBe("/login");
     expect(screen.queryByText(COVER)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Discard changes" })).not.toBeInTheDocument();
     expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
