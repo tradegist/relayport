@@ -479,6 +479,42 @@ describe("choosing the type of a new notifier", () => {
     renderConsole("/notifiers/new/fax");
     expect(await screen.findByRole("link", { name: "Webhook" })).toBeInTheDocument();
   });
+
+  it("closes without a question after Back from a form that was filled in", async () => {
+    installFakeApi({ notifiers: [] });
+    const { user, goBack } = renderConsole("/notifiers/new");
+    await user.click(await screen.findByRole("link", { name: "Webhook" }));
+    await user.type(await screen.findByLabelText(/^Name/), "Half-typed");
+
+    await goBack();
+    const drawer = within(await screen.findByRole("dialog", { name: "Add notifier" }));
+    expect(await drawer.findByRole("link", { name: "Webhook" })).toBeInTheDocument();
+    await user.click(drawer.getByRole("button", { name: "Close" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+    expect(screen.queryByRole("dialog", { name: "Discard your changes?" })).not.toBeInTheDocument();
+  });
+
+  it("drops a question about a form's changes once Back has left that form", async () => {
+    installFakeApi({ notifiers: [] });
+    const { user, goBack } = renderConsole("/notifiers/new");
+    await user.click(await screen.findByRole("link", { name: "Webhook" }));
+    await user.type(await screen.findByLabelText(/^Name/), "Half-typed");
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    const question = { name: "Discard your changes?" };
+    await screen.findByRole("dialog", question);
+
+    await goBack();
+    const webhookCard = await screen.findByRole("link", { name: "Webhook" });
+    expect(screen.queryByRole("dialog", question)).not.toBeInTheDocument();
+
+    // Nor is it asked when the next form gets its first change.
+    await user.click(webhookCard);
+    await user.type(await screen.findByLabelText(/^Name/), "Typed again");
+    expect(screen.queryByRole("dialog", question)).not.toBeInTheDocument();
+  });
 });
 
 describe("adding a notifier", () => {

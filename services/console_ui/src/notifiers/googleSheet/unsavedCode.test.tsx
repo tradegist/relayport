@@ -64,7 +64,7 @@ function isAskedBeforeClosing(): boolean {
 
 describe("a session that ends while code is not saved", () => {
   it("covers the form, and gives it back to the same user", async () => {
-    const { api, user } = await openWithUnsavedCode();
+    const { api, user, goBack } = await openWithUnsavedCode();
     await user.click(screen.getByRole("radio", { name: "Only selected relays" }));
     await endSession(api, user);
 
@@ -76,6 +76,10 @@ describe("a session that ends while code is not saved", () => {
     expect(screen.getByRole("radio", { name: "Only selected relays" })).toBeChecked();
     expect(location()).toBe("/notifiers/s1");
     expect(screen.queryByText(COVER)).not.toBeInTheDocument();
+    // Its changes count again: Back asks before it drops them.
+    await goBack();
+    const question = within(await screen.findByRole("dialog", { name: QUESTION }));
+    await user.click(question.getByRole("button", { name: "Keep editing" }));
     // The form works on: it is saved with the new session.
     await user.click(screen.getByRole("checkbox", { name: "IBKR" }));
     await user.click(screen.getByRole("button", { name: "Save changes" }));
@@ -154,6 +158,26 @@ describe("a session that ends while code is not saved", () => {
     await user.click(question.getByRole("button", { name: "Keep editing" }));
     await signIn(user);
     expect(await readCode()).toBe(CODE);
+  });
+
+  it("drops it when the user confirms Back, and no longer says it is there", async () => {
+    const { api, user, goBack } = await openWithUnsavedCode();
+    await endSession(api, user);
+    await goBack();
+    const question = within(await screen.findByRole("dialog", { name: QUESTION }));
+    await user.click(question.getByRole("button", { name: "Discard" }));
+
+    await waitFor(() => {
+      expect(location()).toBe("/login");
+    });
+    expect(screen.queryByText(COVER)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Discard changes" })).not.toBeInTheDocument();
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
+    // Back led to the dashboard, so that is where the sign-in leads.
+    await signIn(user);
+    expect(await screen.findByRole("link", { name: "Journal" })).toBeInTheDocument();
+    expect(location()).toBe("/");
+    expect(screen.queryByText(QUESTION)).not.toBeInTheDocument();
   });
 
   it("ends a sign-in at Google that was under way, and says so", async () => {

@@ -16,7 +16,14 @@ export function SessionEndedCover({ onDiscard }: { onDiscard: () => void }) {
         </Button>
       </SignInForm>
       {leaveBlocker.isBlocked && (
-        <DiscardChangesModal onKeepEditing={leaveBlocker.stay} onDiscard={leaveBlocker.leave} />
+        <DiscardChangesModal
+          onKeepEditing={leaveBlocker.stay}
+          onDiscard={() => {
+            leaveBlocker.leave();
+            // The form is left: the cover that says it is still here goes with it.
+            onDiscard();
+          }}
+        />
       )}
     </>
   );

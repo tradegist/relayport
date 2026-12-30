@@ -147,6 +147,11 @@ export function NotifierForm<Values extends SharedFormValues>({
   const dirty = form.isDirty();
   useEffect(() => {
     onDirtyChange(dirty);
+    // A form that is gone reports no changes. Nor does one hidden behind the
+    // sign-in, until it is shown again.
+    return () => {
+      onDirtyChange(false);
+    };
   }, [dirty, onDirtyChange]);
 
   // Relays to offer, by id: the ones this instance runs, plus any the notifier

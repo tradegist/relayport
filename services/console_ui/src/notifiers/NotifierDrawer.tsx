@@ -1,5 +1,5 @@
 import { Alert, Button, Center, Drawer, Loader, Stack, Text } from "@mantine/core";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 
 import { errorMessage } from "../api/client";
@@ -49,6 +49,11 @@ export function NotifierDrawer() {
   const relays = useRelays();
   const [dirty, setDirty] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  /** Called by the form. Without changes, or without a form, nothing is asked about them. */
+  const handleDirtyChange = useCallback((isDirty: boolean) => {
+    setDirty(isDirty);
+    if (!isDirty) setConfirmingDiscard(false);
+  }, []);
 
   const list = notifiers.data?.notifiers ?? [];
   const isNew = notifierId === undefined;
@@ -127,7 +132,7 @@ export function NotifierDrawer() {
       debugOverrideActive: notifiers.data.debugOverrideActive,
       onSaved: close,
       onCancel: requestClose,
-      onDirtyChange: setDirty,
+      onDirtyChange: handleDirtyChange,
       onDelete:
         notifier === null
           ? undefined
