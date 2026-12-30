@@ -39,7 +39,7 @@ from relay_core.user_code_sandbox.client import (
     check_code_can_be_sent,
 )
 
-from .code_runs import refuse_without_a_place, sandbox_api_error
+from .code_runs import PREVIEW_NO_PLACE_TEXTS, refuse_without_a_place, sandbox_api_error
 from .preview import load_latest_trades, run_preview
 from .sample_trades import SAMPLE_TRADES
 
@@ -98,7 +98,7 @@ async def handle_preview(request: web.Request) -> web.StreamResponse:
         raise ApiError(400, "Invalid request", fields={"sandboxCode": str(exc)}) from None
     # From here to the start no await: a second preview sent at the same time
     # finds the place of the first one taken. A refused one is not counted.
-    refuse_without_a_place(state.code_runs, owner_id)
+    refuse_without_a_place(state.code_runs, owner_id, texts=PREVIEW_NO_PLACE_TEXTS)
     enforce_limit(
         request.app[_PREVIEW_LIMIT_KEY], owner_id, "Too many previews — try again in a minute",
     )

@@ -4,6 +4,7 @@ Both share one queue, so that neither takes more of the container than it has.
 """
 
 import logging
+from dataclasses import dataclass
 
 from relay_core.owner_id import OwnerId
 from relay_core.user_code_sandbox.client import (
@@ -34,16 +35,46 @@ def build_code_run_queue() -> CallQueue:
     )
 
 
-def refuse_without_a_place(code_runs: CallQueue, owner_id: OwnerId) -> None:
-    """Raises ``ApiError`` when a run of *owner_id* would find no place."""
+@dataclass(frozen=True)
+class NoPlaceTexts:
+    """What a user reads when a run of their code finds no place."""
+
+    owner_has_a_run: str
+    every_place_is_taken: str
+
+
+PREVIEW_NO_PLACE_TEXTS = NoPlaceTexts(
+    owner_has_a_run="Your previous preview is still running",
+    every_place_is_taken=(
+        "Too many previews are running at the moment. Try again in a few seconds"
+    ),
+)
+
+# The place of the user can be taken by a preview or by another save.
+_CODE_CHECK_NO_PLACE_TEXTS = NoPlaceTexts(
+    owner_has_a_run=(
+        "The code could not be checked: another run of your code is still going on. "
+        "Try again in a few seconds"
+    ),
+    every_place_is_taken=(
+        "The code could not be checked: too many runs of code are going on at the "
+        "moment. Try again in a few seconds"
+    ),
+)
+
+
+def refuse_without_a_place(
+    code_runs: CallQueue, owner_id: OwnerId, *, texts: NoPlaceTexts,
+) -> None:
+    """Raises ``ApiError`` with one of *texts* when a run of *owner_id* would find no place."""
     try:
         code_runs.refuse_if_full(owner_id)
     except OwnerCallLimitError:
-        raise ApiError(429, "Your previous preview is still running") from None
+        raise ApiError(429, texts.owner_has_a_run) from None
     except CallQueueFullError:
         log.warning("Run of a user's code refused: too many in progress")
         raise ApiError(
-            503, "Too many previews are running at the moment. Try again in a few seconds",
+            503, texts.every_place_is_taken,
             headers={"Retry-After": str(_BUSY_RETRY_AFTER_S)},
         ) from None
 
@@ -69,10 +100,11 @@ async def reject_code_that_does_not_parse(
 
     Raises:
         ApiError: 400 with an error on *field* when it does not parse. Another
-            status when the sandbox could not tell.
+            status when there is no place for the check, or when the sandbox
+            could not tell.
     """
     # No await in between: the place that was found is the one taken.
-    refuse_without_a_place(code_runs, owner_id)
+    refuse_without_a_place(code_runs, owner_id, texts=_CODE_CHECK_NO_PLACE_TEXTS)
     try:
         await code_runs.start(owner_id, run_user_code, sandbox_code, [], kind="preview")
     except UserCodeError as exc:

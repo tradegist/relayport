@@ -78,6 +78,11 @@ class FakeFillRequest(BaseModel):
     count: int = Field(default=1, ge=1, le=MAX_FAKE_FILLS)
 
 
+def _number_suffix(request: FakeFillRequest, number: int) -> str:
+    """What tells the ids of trade *number* from the others: nothing for a single trade."""
+    return "" if request.count == 1 else f"-{number}"
+
+
 def build_fake_fills(broker: RelayName, request: FakeFillRequest) -> list[Fill]:
     """Build the fills a fake-fill request describes, a second apart, the last one now.
 
@@ -93,8 +98,8 @@ def build_fake_fills(broker: RelayName, request: FakeFillRequest) -> list[Fill]:
     now = datetime.now(UTC)
     return [
         Fill(
-            execId=f"{request.execId}{number_suffix}",
-            orderId=f"{request.orderId}{number_suffix}",
+            execId=f"{request.execId}{_number_suffix(request, number)}",
+            orderId=f"{request.orderId}{_number_suffix(request, number)}",
             symbol=request.symbol,
             assetClass="equity",
             side=request.side,
@@ -111,7 +116,6 @@ def build_fake_fills(broker: RelayName, request: FakeFillRequest) -> list[Fill]:
             raw={"fakeFill": True},
         )
         for number in range(1, request.count + 1)
-        for number_suffix in ("" if request.count == 1 else f"-{number}",)
     ]
 
 

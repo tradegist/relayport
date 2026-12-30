@@ -7,6 +7,7 @@ direct send, and the connected accounts.
 
 import logging
 import os
+import threading
 import time
 import unittest.mock
 from collections.abc import Sequence
@@ -402,23 +403,26 @@ class TestSharedFile(_SheetNotifierTestCase):
     def test_never_two_writes_at_once(self) -> None:
         """Four threads write, for two users."""
         running = {"now": 0, "most": 0}
+        all_written = threading.Event()
 
         def enter() -> None:
             running["now"] += 1
             running["most"] = max(running["most"], running["now"])
+            # A write takes a moment, so that a second one that is let in
+            # begins during it. Nothing else would show two at once.
             time.sleep(0.02)
 
         def leave() -> None:
             running["now"] -= 1
+            if len(self.file.rows[0]) >= 120:
+                all_written.set()
 
         self.google.before["append"], self.google.after["append"] = enter, leave
         theirs = self.connect_account(OTHER_OWNER)
         self.dispatch(self.save("s1"), make_trades(60))
         self.dispatch(self.save("s3", owner_id=OTHER_OWNER, connection_id=theirs), make_trades(60))
         self.worker.start()
-        ends_at = time.monotonic() + 10
-        while len(self.file.rows[0]) < 120 and time.monotonic() < ends_at:
-            time.sleep(0.01)
+        all_written.wait(10)
         self.assertTrue(self.worker.stop(5))
         self.assertEqual((len(self.file.rows[0]), running["most"]), (120, 1))
 

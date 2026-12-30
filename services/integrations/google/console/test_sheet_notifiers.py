@@ -24,6 +24,7 @@ from integrations.google.console.test_routes import (
 from integrations.google.test_support import drive_error, sheets_error
 from relay_core.console.google_calls import MAX_CALLS_PER_OWNER, MAX_FILE_CHECKS_PER_MINUTE
 from relay_core.console.notifiers.google_sheet_checks import MAX_SHEET_CHANGES_PER_MINUTE
+from relay_core.console.sandbox_code.code_runs import MAX_CONCURRENT_CODE_RUNS
 from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.console.test_support import (
     NOTIFIERS_PATH,
@@ -40,6 +41,7 @@ from relay_core.integration import Integration
 from relay_core.main import register_integrations_with_notifiers
 from relay_core.notifier.google_sheet.sheet_access import register_sheet_access
 from relay_core.notifier.google_sheet.test_support import CODE, FakeCodeRuns
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.user_code_sandbox.client import (
     SandboxBusyError,
@@ -456,6 +458,32 @@ class TestLimits(_SheetRoutesTestCase):
         finally:
             release.set()
             await asyncio.gather(*tasks)
+
+    async def _save_while_code_runs_of(self, owners: list[OwnerId]) -> ClientResponse:
+        """Save a notifier while each of *owners* has a run of code going on."""
+        release = threading.Event()
+        code_runs = self.app[CONSOLE_STATE_KEY].code_runs
+        running = [code_runs.start(owner_id, release.wait, 5) for owner_id in owners]
+        try:
+            return await self.post(self.body())
+        finally:
+            release.set()
+            await asyncio.gather(*running)
+
+    async def test_save_while_the_user_has_a_run_of_code_names_no_preview(self) -> None:
+        resp = await self._save_while_code_runs_of([self.admin_owner_id])
+        await self.assert_refused(resp, 429, "another run of your code is still going on")
+        self.assertNotIn("preview", (await resp.json())["error"])
+        self.assertEqual((self._stored_count(), self.code_runs.runs), (0, []))
+
+    async def test_save_while_every_place_for_code_is_taken_names_no_preview(self) -> None:
+        others = [OwnerId(f"other-owner-{number}") for number in range(MAX_CONCURRENT_CODE_RUNS)]
+        with self.assertLogs("console.sandbox_code", level="WARNING"):
+            resp = await self._save_while_code_runs_of(others)
+        await self.assert_refused(resp, 503, "too many runs of code are going on")
+        self.assertEqual(resp.headers["Retry-After"], "10")
+        self.assertNotIn("preview", (await resp.json())["error"])
+        self.assertEqual((self._stored_count(), self.code_runs.runs), (0, []))
 
 
 class TestTestRow(_SheetRoutesTestCase):
