@@ -1150,7 +1150,7 @@ A Google Sheet notifier adds one row per trade to a sheet of a Google Sheets fil
 2. Give it a name, and choose the relays it applies to.
 3. Click **Choose a Google Sheet**. Google opens in a window of its own (allow pop-ups for the console): sign in, and pick one file. RelayPort gets access to that file only. When an account is connected already, the files you chose before are in a list, by account: choose one there, or click **Choose another Google Sheet** for a file that is not in it.
 4. Choose the **sheet** of that file that gets the rows. After a change in Google Sheets, click **Reload sheets**.
-5. Click **Add test row to sheet**, which appears once a sheet is chosen, to write one real row. It shows that the connection works.
+5. Click **Add test row to sheet**, which appears once a sheet is chosen, to write one real row. It shows that the connection works, and needs neither a name nor finished code.
 6. Write the **code**. The form starts with an example that works. Next to it are the fields of your latest trades, `raw` included, with their values: **Insert** puts one into the code. The editor suggests the same fields while you type.
 7. Click **Run preview** to see the rows that the code gives for your latest trades and for four invented ones. Nothing is written to the sheet.
 8. Say for how many days a trade is kept when its row cannot be written (0 to 30, 7 by default).
@@ -1184,7 +1184,7 @@ What to know:
 
 - **What a save checks:** the code parses, the account is yours, and the file and the sheet can be written to. Only what changed is checked. When Google or the sandbox does not answer, nothing is saved (`502`, `503` or `504`). A `409` means that the notifier was changed meanwhile, that Google is not set up, or that the access to the account ended: the message says which. An error that a setting can fix names it: `settings.sandboxCode`, `settings.connectionId`, `settings.fileId` or `settings.sheetId`.
 - **Text stays text.** A cell that starts with `=` is written as it is, never as a formula. A cell is a text, a number, a boolean or empty.
-- **Rows go below the last row that holds anything**, in the order of the trades, at most 25 per request. The formatting of the sheet is not touched.
+- **Rows are inserted below the last filled row**, in the order of the trades, at most 25 per request: see [Where the rows go](#where-the-rows-go).
 - **It writes trades only**, through the [trade queue](#the-trade-queue). Preliminary fills and errors are not written. `make poll REPLAY=N` adds the rows again.
 - **A file in the bin, or that you can only view, gets no rows.** The trades wait, and are written once it is restored, for as long as the notifier keeps them.
 - **`lastProblem`** in its API view says what keeps the trades from being written, or is `null`. **`waitingTradeCount`** says how many trades wait, or is `null` when that could not be read.
@@ -1192,6 +1192,23 @@ What to know:
 - **A test** adds one real row, with a text in the first cell. It does not run the code.
 - **While `DEBUG_WEBHOOK_PATH` is set**, the code runs, the rows go to the debug inbox and Google is not contacted.
 - **Limits:** 10 KB of code, 20 saves and tests per user and minute, and 5 per minute that choose another account, file or sheet, counted with the lists of sheets.
+
+#### Where the rows go
+
+RelayPort asks Google to insert the rows **below the last row that is filled from column A**. It does not read your cells: Google finds the place.
+
+| In the sheet                                                                                    | What happens                                                                                                                |
+| ----------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Empty rows prepared below your data, with dropdowns or an ArrayFormula that shows nothing there | The rows go directly below your data, not below the prepared rows                                                           |
+| A last row whose column A is empty, directly below the other rows                               | It counts as filled: the rows go below it                                                                                   |
+| An empty row between your data                                                                  | The rows go below the last block of data                                                                                    |
+| A total or a note below your data                                                               | Nothing is overwritten: it moves down. One in column A, or directly below the data, counts as data, so the rows go below it |
+| A Google Sheets table                                                                           | The rows join the table                                                                                                     |
+
+Two things to take care of:
+
+- **Use column A.** Give it a header, and have your code return a value for it. In a sheet whose column A is completely empty, the test row goes to row 1 and pushes your header down. Rows for which your code leaves column A empty (`return [, trade.symbol]`) are still written, but below the last cell that holds anything in any column. An ArrayFormula fills cells down to the last row of the sheet, so there they land at the very bottom.
+- **A new sheet with an ArrayFormula in row 2 needs one filled row first.** With only a header, Google inserts the rows directly below it, which pushes the formula down, and the new rows get no dropdowns. Fill in row 2 by hand once, and the rest follows.
 
 **Through the API**, where `connectionId`, `fileId` and `sheetId` come from the sign-in and from the list of sheets:
 

@@ -6,11 +6,12 @@ test file. It holds no tests.
 It keeps state (accounts, files, codes, tokens) and answers at Google's own
 addresses, behind ``httpx.MockTransport``. Its answers have the form that
 Google gave when ``scripts/google_sign_in_check.py`` was run by hand on
-2026-12-28; ``test_fake_google.py`` lists what was recorded. The list of files was
-not: its answer has the form of Google's reference.
+2026-12-28 and 2026-12-30; ``test_fake_google.py`` lists what was recorded. The
+list of files was not: its answer has the form of Google's reference.
 """
 
 import json
+import re
 import secrets
 import unittest
 import unittest.mock
@@ -19,7 +20,7 @@ from collections.abc import Callable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 
@@ -54,8 +55,8 @@ class FakeFile:
     sheets: list[_Json] = field(default_factory=lambda: [
         {"properties": {"sheetId": 0, "title": "Sheet1", "sheetType": "GRID"}},
     ])
-    # The rows that were added to each sheet, by sheet id. A cell is what
-    # ``userEnteredValue`` held, ``{}`` for an empty one.
+    # The rows of each sheet from top to bottom, by sheet id. A cell is what
+    # ``userEnteredValue`` holds, ``{}`` for an empty one.
     rows: defaultdict[int, list[list[_Json]]] = field(
         default_factory=lambda: defaultdict(list),
     )
@@ -152,6 +153,26 @@ def _read_cell(value: object) -> _Json:
     if is_wrong_bool or not isinstance(content, _VALUE_TYPES[kind]):
         raise _InvalidRequestError("Invalid value")
     return entered
+
+
+def _read_json(request: httpx.Request) -> object:
+    if request.headers.get("Content-Type") != "application/json":
+        raise _InvalidRequestError("Invalid JSON payload received")
+    content: object = json.loads(request.content, parse_constant=_refuse_constant)
+    return content
+
+
+def _to_stored_cell(value: object) -> _Json:
+    """What a cell holds after ``values.append`` with ``RAW``: no text is read as a formula."""
+    if value is None or value == "":
+        return {}
+    if isinstance(value, bool):
+        return {"boolValue": value}
+    if isinstance(value, str):
+        return {"stringValue": value}
+    if isinstance(value, (int, float)):
+        return {"numberValue": value}
+    raise _InvalidRequestError("Invalid values")
 
 
 def _refuse_constant(name: str) -> object:
@@ -277,7 +298,17 @@ class FakeGoogle:
             and url.startswith(f"{SHEETS_URL}/") and url.endswith(":batchUpdate")
         ):
             file_id = url.removeprefix(f"{SHEETS_URL}/").removesuffix(":batchUpdate")
-            return "append", lambda: self._append(token, file_id, request)
+            return "append", lambda: self._append(
+                token, file_id, lambda file: self._append_cells(file, request),
+            )
+        values_append = re.fullmatch(
+            rf"{re.escape(SHEETS_URL)}/([^/]+)/values/([^/]+):append", url,
+        )
+        if request.method == "POST" and values_append is not None:
+            file_id, a1_range = values_append[1], unquote(values_append[2])
+            return "append", lambda: self._append(
+                token, file_id, lambda file: self._append_values(file, a1_range, request),
+            )
         if request.method == "POST":
             form = {
                 name: values[0] for name, values in parse_qs(request.content.decode()).items()
@@ -420,7 +451,10 @@ class FakeGoogle:
             return sheets_error(404, "NOT_FOUND")
         return httpx.Response(200, content=json.dumps({"sheets": file.sheets}))
 
-    def _append(self, token: str, file_id: str, request: httpx.Request) -> httpx.Response:
+    def _append(
+        self, token: str, file_id: str, add_rows: Callable[[FakeFile], _Json],
+    ) -> httpx.Response:
+        """Answer a write. *add_rows* adds all the rows, or raises and adds none."""
         account = self.access_tokens.get(token)
         if account is None:
             return sheets_error(401, "UNAUTHENTICATED")
@@ -431,21 +465,52 @@ class FakeGoogle:
         if not file.can_edit:
             return sheets_error(403, "PERMISSION_DENIED")
         try:
-            sheet_id, rows = self._read_append(request)
-            self._refuse_sheet_without_new_rows(file, sheet_id)
+            return httpx.Response(200, json={"spreadsheetId": file.id, **add_rows(file)})
         except _InvalidRequestError as exc:
             return sheets_error(400, "INVALID_ARGUMENT", str(exc))
-        # After every check: all the rows are added, or none.
-        file.rows[sheet_id] += rows
-        return httpx.Response(200, json={"spreadsheetId": file.id, "replies": [{}]})
 
-    def _read_append(self, request: httpx.Request) -> tuple[int, list[list[_Json]]]:
+    def _append_values(self, file: FakeFile, a1_range: str, request: httpx.Request) -> _Json:
+        """``values.append`` on the first column of a sheet, which is named by its title."""
+        if dict(request.url.params) != {
+            "valueInputOption": "RAW", "insertDataOption": "INSERT_ROWS",
+        }:
+            raise AssertionError("Google would read text as formulas, or write over cells")
+        named = re.fullmatch(r"'((?:[^']|'')+)'!A:A", a1_range)
+        title = None if named is None else named[1].replace("''", "'")
+        body = _read_object(_read_json(request), required={"values"})
+        rows = [
+            [_to_stored_cell(value) for value in _read_list(row)]
+            for row in _read_list(body["values"])
+        ]
+        for sheet in file.sheets:
+            properties = sheet["properties"]
+            if not isinstance(properties, dict):
+                raise AssertionError("the test's sheet has another form than Google's")
+            if properties["title"] == title:
+                sheet_id = properties.get("sheetId", 0)
+                break
+        else:
+            raise _InvalidRequestError(f"Unable to parse range: {a1_range}")
+        # What Google answers to this request for a protected sheet was not asked:
+        # the same is assumed as for ``appendCells``.
+        self._refuse_sheet_without_new_rows(file, sheet_id)
+        there = file.rows[sheet_id]
+        is_first_column_used = any(row and row[0] for row in there)
+        # With nothing in the first column, Google begins at the top of the sheet.
+        position = len(there) if is_first_column_used else 0
+        there[position:position] = rows
+        return {"updates": {}}
+
+    def _append_cells(self, file: FakeFile, request: httpx.Request) -> _Json:
+        """One ``appendCells``: below the last cell that holds anything."""
+        sheet_id, rows = self._read_append_cells(request)
+        self._refuse_sheet_without_new_rows(file, sheet_id)
+        file.rows[sheet_id] += rows
+        return {"replies": [{}]}
+
+    def _read_append_cells(self, request: httpx.Request) -> tuple[int, list[list[_Json]]]:
         """Read a body that holds one ``appendCells``, as strictly as Google does."""
-        if request.headers.get("Content-Type") != "application/json":
-            raise _InvalidRequestError("Invalid JSON payload received")
-        body = _read_object(
-            json.loads(request.content, parse_constant=_refuse_constant), required={"requests"},
-        )
+        body = _read_object(_read_json(request), required={"requests"})
         (only_request,) = _read_list(body["requests"])
         append = _read_object(
             _read_object(only_request, required={"appendCells"})["appendCells"],

@@ -100,6 +100,16 @@ class SignInCode:
 
 
 @dataclass(frozen=True, slots=True)
+class SheetToWrite:
+    """A sheet that rows can be added to, as Google describes it now."""
+
+    spreadsheet: Spreadsheet
+    sheet: FileSheet
+    # The one that Google accepted for the checks.
+    access_token: str = field(repr=False)
+
+
+@dataclass(frozen=True, slots=True)
 class _CachedAccessToken:
     value: str = field(repr=False)
     # ``time.monotonic()`` from which it is no longer used.
@@ -494,28 +504,37 @@ class GoogleConnections:
 
     def check_sheet_to_write(
         self, owner_id: OwnerId, connection_id: str, file_id: str, sheet_id: int,
-    ) -> tuple[Spreadsheet, FileSheet]:
-        """Check that rows can be added to a sheet. Raises as ``get_file_sheets``."""
-        def check(access_token: str) -> tuple[Spreadsheet, FileSheet]:
-            spreadsheet = check_spreadsheet(access_token, file_id)
-            return spreadsheet, check_sheet(access_token, file_id, sheet_id)
+        *, limit: TimeLimit = _NO_LIMIT,
+    ) -> SheetToWrite:
+        """Check that rows can be added to a sheet, with two requests.
 
-        with self._telling_who_can_fix_it(owner_id):
-            return self._call_with_access_token(owner_id, connection_id, check)
-
-    def check_file_to_write(
-        self, owner_id: OwnerId, connection_id: str, file_id: str, *, limit: TimeLimit,
-    ) -> str:
-        """Check a spreadsheet, and return the access token that Google accepted for it.
-
-        Raises as ``get_file_sheets``.
+        Raises:
+            SheetRefusedError: When the sheet is gone or protected.
+            Others: As ``get_file_sheets``.
         """
-        def check(access_token: str) -> str:
-            check_spreadsheet(access_token, file_id, deadline_s=limit.request_deadline_s())
-            return access_token
+        def check(access_token: str) -> SheetToWrite:
+            return SheetToWrite(
+                spreadsheet=check_spreadsheet(
+                    access_token, file_id, deadline_s=limit.request_deadline_s(),
+                ),
+                sheet=check_sheet(
+                    access_token, file_id, sheet_id, deadline_s=limit.request_deadline_s(),
+                ),
+                access_token=access_token,
+            )
 
         with self._telling_who_can_fix_it(owner_id):
             return self._call_with_access_token(owner_id, connection_id, check, limit=limit)
+
+    def check_file_to_write(
+        self, owner_id: OwnerId, connection_id: str, file_id: str, *, limit: TimeLimit,
+    ) -> None:
+        """Check that a spreadsheet can be written to. Raises as ``get_file_sheets``."""
+        def check(access_token: str) -> None:
+            check_spreadsheet(access_token, file_id, deadline_s=limit.request_deadline_s())
+
+        with self._telling_who_can_fix_it(owner_id):
+            self._call_with_access_token(owner_id, connection_id, check, limit=limit)
 
     def check_files(
         self, owner_id: OwnerId, connection_id: str, file_ids: Iterable[str],

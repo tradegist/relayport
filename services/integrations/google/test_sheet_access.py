@@ -35,7 +35,10 @@ from relay_core.user_code_sandbox.reply import Cell
 
 _FILE = "file-id-0123456789"
 _ROWS: list[list[Cell]] = [["ZZ-CELL", 1.5]]
-_SHEETS_OF_GOOGLE = [{"properties": {"sheetId": 0, "title": "Sheet1", "sheetType": "GRID"}}]
+_SHEETS_OF_GOOGLE: list[dict[str, object]] = [{"properties": {"sheetId": 0, "title": "Sheet1", "sheetType": "GRID"}}]
+_OTHER_SHEET = [{"properties": {"sheetId": 5, "title": "Other", "sheetType": "GRID"}}]
+_PROTECTED_SHEET = [{**_SHEETS_OF_GOOGLE[0], "protectedRanges": [{"range": {}}]}]
+_RENAMED_SHEET: list[dict[str, object]] = [{"properties": {"sheetId": 0, "title": "ZZ-RENAMED", "sheetType": "GRID"}}]
 
 
 class _SheetAccessTestCase(GoogleConnectionsTestCase):
@@ -160,15 +163,29 @@ _FAILURES_BEFORE_THE_WRITE = [
              "not_sent", "destination", "in the bin", "The Google Sheet cannot be used"),
     _Failure("the file is view-only", _file_becomes(can_edit=False),
              "not_sent", "destination", "only view", "The Google Sheet cannot be used"),
+    _Failure("the sheet was deleted", _file_becomes(sheets=_OTHER_SHEET),
+             "not_sent", "destination", "This sheet is gone", "The sheet cannot be used"),
+    _Failure("the sheet is protected", _file_becomes(sheets=_PROTECTED_SHEET),
+             "not_sent", "destination", "This sheet is protected", "The sheet cannot be used"),
+    _Failure("Sheets fails", _google_answers("sheets", sheets_error(500, "INTERNAL")),
+             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 500"),
+    _Failure("the quota of Sheets",
+             _google_answers("sheets", sheets_error(429, "RESOURCE_EXHAUSTED")),
+             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 429"),
+    _Failure("Sheets gives no answer", _google_answers("sheets", httpx.ReadTimeout("ZZ-URL")),
+             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ReadTimeout)"),
 ]
 
 _FAILURES_OF_THE_WRITE = [
-    _Failure("the sheet was deleted", _file_becomes(sheets=[
-        {"properties": {"sheetId": 5, "title": "Other", "sheetType": "GRID"}},
-    ]), "refused", "destination", "This sheet is gone", "The sheet cannot be used"),
-    _Failure("the sheet is protected", _file_becomes(sheets=[
-        {**_SHEETS_OF_GOOGLE[0], "protectedRanges": [{"range": {}}]},
-    ]), "refused", "destination", "This sheet is protected", "The sheet cannot be used"),
+    _Failure("the sheet was just deleted",
+             _just_before_the_write(_file_becomes(sheets=_OTHER_SHEET)),
+             "refused", "destination", "This sheet is gone", "The sheet cannot be used"),
+    _Failure("the sheet was just protected",
+             _just_before_the_write(_file_becomes(sheets=_PROTECTED_SHEET)),
+             "refused", "destination", "This sheet is protected", "The sheet cannot be used"),
+    _Failure("the sheet was just renamed",
+             _just_before_the_write(_file_becomes(sheets=_RENAMED_SHEET)),
+             "refused", "destination", "Google refused the rows", "Google: HTTP 400"),
     _Failure("the rows are refused",
              _google_answers("append", sheets_error(400, "INVALID_ARGUMENT")),
              "refused", "destination", "Google refused the rows", "Google: HTTP 400"),
@@ -251,8 +268,11 @@ class TestFailures(_SheetAccessTestCase):
         self.assertEqual(len(self.file.rows[0]), 1)
 
     def test_why_rows_are_refused_can_stay_unknown(self) -> None:
-        self.google.answer("append", sheets_error(400, "INVALID_ARGUMENT"))
-        self.google.answer("sheets", httpx.Response(503))
+        def refuse() -> httpx.Response:
+            self.google.answer("sheets", httpx.Response(503))
+            return sheets_error(400, "INVALID_ARGUMENT")
+
+        self.google.before["append"] = refuse
         error = self.error_of_send()
         self.assertEqual((error.outcome, error.reason), ("refused", "Google: HTTP 400"))
 
@@ -268,7 +288,7 @@ class TestFailures(_SheetAccessTestCase):
 
 class TestAppend(_SheetAccessTestCase):
     def test_requests_of_a_part(self) -> None:
-        """The check of the file and the write. The token is asked for once an hour."""
+        """Two checks and the write. The token is asked for once an hour."""
         for _ in range(2):
             append = self.prepare()
             append.send(limit_s=None)
@@ -276,9 +296,18 @@ class TestAppend(_SheetAccessTestCase):
             self.now_of_turns += 10
         self.assertEqual(
             {name: self.google.calls[name] for name in ("refresh", "file", "append", "sheets")},
-            {"refresh": 1, "file": 2, "append": 2, "sheets": 0},
+            {"refresh": 1, "file": 2, "append": 2, "sheets": 2},
         )
         self.assertEqual(len(self.file.rows[0]), 2)
+
+    def test_rows_follow_the_sheet_when_its_name_goes_to_another(self) -> None:
+        self.file.sheets = [
+            {"properties": {"sheetId": 9, "title": "Sheet1", "sheetType": "GRID"}},
+            *_RENAMED_SHEET,
+        ]
+        append = self.prepare()
+        append.send(limit_s=None)
+        self.assertEqual({key: len(rows) for key, rows in self.file.rows.items()}, {0: 1})
 
     def test_refused_token_is_replaced_before_the_write(self) -> None:
         self.prepare().release()
@@ -352,7 +381,7 @@ class TestTimeLimits(_SheetAccessTestCase):
         given: dict[str, float] = {}
         for module, function in (
             ("connections", "refresh_access_token"), ("connections", "check_spreadsheet"),
-            ("sheet_access", "append_rows"), ("sheet_access", "check_sheet"),
+            ("connections", "check_sheet"), ("sheet_access", "append_rows"),
         ):
             name = f"integrations.google.{module}.{function}"
             original = getattr(importlib.import_module(f"integrations.google.{module}"), function)

@@ -65,6 +65,22 @@ export function googleSheetValuesFromNotifier(
   return { ...sharedValuesFromNotifier(notifier), ...notifier.settings };
 }
 
+/**
+ * What a test row uses of the form: the account, the file and the sheet. The
+ * API wants a whole notifier, so the rest is as stored, or an example: neither
+ * a missing name nor unfinished code can stop a test.
+ */
+export function toTestedSheetValues(
+  original: GoogleSheetNotifier | null,
+  { connectionId, fileId, sheetId }: GoogleSheetFormValues,
+): GoogleSheetFormValues {
+  const others =
+    original === null
+      ? { ...emptyGoogleSheetValues(), name: "Connection test" }
+      : googleSheetValuesFromNotifier(original);
+  return { ...others, connectionId, fileId, sheetId };
+}
+
 /** As the server counts: a character outside ASCII takes more than one. */
 export function countBytes(code: string): number {
   return new TextEncoder().encode(code).length;

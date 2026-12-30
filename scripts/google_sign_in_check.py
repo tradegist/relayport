@@ -6,6 +6,8 @@ it. Why each question matters is in docs/console-plan.md.
 
     .venv/bin/python scripts/google_sign_in_check.py
     .venv/bin/python scripts/google_sign_in_check.py --only-refused-files
+    .venv/bin/python scripts/google_sign_in_check.py --only-free-row
+    .venv/bin/python scripts/google_sign_in_check.py --only-kept-cells
 
 It answers:
 
@@ -16,6 +18,10 @@ It answers:
 4. What does Google answer for a deleted sheet, a protected sheet and a file it
    refuses?
 5. Where does a row land in a sheet that holds a table?
+6. Where does it land when the empty rows hold dropdowns, or an ARRAYFORMULA
+   that shows nothing there? Only with ``--only-free-row``.
+7. Can new rows replace what the sheet holds already? Only with
+   ``--only-kept-cells``.
 
 **Its output is safe to share.** Everything goes through ``SafeOutput``, which
 withholds a line that holds a credential, the account or a file id. Google's
@@ -25,7 +31,9 @@ stores nothing, and asks for the client's id and secret with hidden prompts.
 What it changes: sheets whose name starts with ``relayport check`` in the file
 you pick, and one spreadsheet of its own. It deletes both. It ends by revoking
 the access it was given, which also ends every other grant of that Google
-account to the same Google Cloud project.
+account to the same Google Cloud project. ``--only-free-row`` and
+``--only-kept-cells`` are the exceptions: they ask for no file, use a
+spreadsheet of their own only, and revoke nothing.
 """
 
 import argparse
@@ -48,7 +56,7 @@ import traceback
 import urllib.parse
 import warnings
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -59,6 +67,8 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOCATION_URL = "https://oauth2.googleapis.com/revoke"
 DRIVE_URL = "https://www.googleapis.com/drive/v3"
 SHEETS_URL = "https://sheets.googleapis.com/v4/spreadsheets"
+
+CellValue = str | float | bool | None
 
 SCOPE = "https://www.googleapis.com/auth/drive.file"
 SPREADSHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet"
@@ -471,6 +481,18 @@ class Google:
             json={"requests": requests},
         )
 
+    def append_values(
+        self, access_token: str, file_id: str, a1_range: str,
+        rows: Sequence[Sequence[CellValue]], *, insert_data_option: str,
+    ) -> httpx.Response:
+        """Append rows with ``values.append``. A None leaves its cell alone."""
+        return self._http.post(
+            f"{SHEETS_URL}/{file_id}/values/{urllib.parse.quote(a1_range, safe='')}:append",
+            headers=self._headers(access_token),
+            params={"valueInputOption": "RAW", "insertDataOption": insert_data_option},
+            json={"values": rows},
+        )
+
     def append_row(
         self, access_token: str, file_id: str, sheet_id: int, text: str,
         *, table_id: str | None = None,
@@ -647,6 +669,397 @@ def check_tables(google: Google, access_token: str, file_id: str) -> list[int]:
             + (f"; the note went from row {(layout.note_row or 0) + 1} to {note[0]}" if note else "")
         ))
     return sheet_ids
+
+
+# ── Where a row lands when the empty rows are prepared ───────────────
+
+
+_GRID_ROW_COUNT = 302
+# The header is row 1, and the filled rows follow it.
+_FILLED_ROW_COUNT = 5
+_DROPDOWN_COLUMN = 1
+_FORMULA_COLUMN = 3
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedLayout:
+    """A sheet with a header, some filled rows and many that look empty."""
+
+    description: str
+    has_dropdowns: bool = False
+    has_array_formula: bool = False
+    # The last filled row has nothing in column A.
+    has_gap_in_first_column: bool = False
+    filled_row_count: int = _FILLED_ROW_COUNT
+
+
+_PREPARED_LAYOUTS = (
+    PreparedLayout("nothing prepared"),
+    PreparedLayout("dropdowns", has_dropdowns=True),
+    PreparedLayout("ARRAYFORMULA", has_array_formula=True),
+    PreparedLayout("dropdowns and ARRAYFORMULA", has_dropdowns=True, has_array_formula=True),
+    PreparedLayout(
+        "both, and column A empty in the last row", has_dropdowns=True, has_array_formula=True,
+        has_gap_in_first_column=True,
+    ),
+    PreparedLayout("both, with a header only", has_dropdowns=True, has_array_formula=True,
+                   filled_row_count=0),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AppendMethod:
+    description: str
+    # What follows the sheet's name in the range. None for ``appendCells``.
+    range_suffix: str | None
+    insert_data_option: str = ""
+
+
+_APPEND_METHODS = (
+    AppendMethod("appendCells (today)", None),
+    AppendMethod("values.append on A:A, INSERT_ROWS", "!A:A", "INSERT_ROWS"),
+    AppendMethod("values.append on A:A, OVERWRITE", "!A:A", "OVERWRITE"),
+    AppendMethod("values.append on the sheet, INSERT_ROWS", "", "INSERT_ROWS"),
+)
+
+
+def _build_prepared_sheet(
+    layout: PreparedLayout, sheet_id: int, title: str,
+) -> list[dict[str, Any]]:
+    """Return the requests that make one sheet."""
+    rows = [_to_row(["When", "Op", "Ticker", "Rate", "Text"])]
+    for number in range(1, layout.filled_row_count + 1):
+        is_gap = layout.has_gap_in_first_column and number == layout.filled_row_count
+        rows.append(_to_row([f"old {number}", "buy", "ACME"]))
+        if is_gap:
+            rows[-1]["values"][0] = {}
+    requests: list[dict[str, Any]] = [
+        {"addSheet": {"properties": {
+            "sheetId": sheet_id, "title": title,
+            "gridProperties": {"rowCount": _GRID_ROW_COUNT, "columnCount": 8},
+        }}},
+        {"updateCells": {
+            "start": {"sheetId": sheet_id, "rowIndex": 0, "columnIndex": 0},
+            "rows": rows, "fields": "userEnteredValue",
+        }},
+    ]
+    if layout.has_dropdowns:
+        requests.append({"setDataValidation": {
+            "range": {
+                "sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": _GRID_ROW_COUNT,
+                "startColumnIndex": _DROPDOWN_COLUMN, "endColumnIndex": _DROPDOWN_COLUMN + 1,
+            },
+            "rule": {"condition": {"type": "ONE_OF_LIST", "values": [
+                {"userEnteredValue": "buy"}, {"userEnteredValue": "sell"},
+            ]}, "showCustomUi": True},
+        }})
+    if layout.has_array_formula:
+        formula = '=ARRAYFORMULA(IF(C2:C="","",1))'
+        requests.append({"updateCells": {
+            "start": {"sheetId": sheet_id, "rowIndex": 1, "columnIndex": _FORMULA_COLUMN},
+            "rows": [{"values": [{"userEnteredValue": {"formulaValue": formula}}]}],
+            "fields": "userEnteredValue",
+        }})
+    return requests
+
+
+def _append_new_row(
+    google: Google, access_token: str, file_id: str, method: AppendMethod,
+    *, sheet_id: int, title: str, first_cell: str,
+) -> httpx.Response:
+    # Nothing for the column of the formula, and a text that looks like one.
+    row = [first_cell, "sell", "ACME", None, "=1+1"]
+    if method.range_suffix is not None:
+        return google.append_values(
+            access_token, file_id, f"'{title}'{method.range_suffix}", [row],
+            insert_data_option=method.insert_data_option,
+        )
+    cells = [{} if text is None else {"userEnteredValue": {"stringValue": text}} for text in row]
+    return google.update_spreadsheet(access_token, file_id, [{"appendCells": {
+        "sheetId": sheet_id, "rows": [{"values": cells}], "fields": "userEnteredValue",
+    }}])
+
+
+def _describe_new_rows(sheet: dict[str, Any], layout: PreparedLayout) -> str:
+    found = [_find_cell(sheet, text) for text in ("NEW ROW 1", "NEW ROW 2")]
+    parts = ["rows " + " and ".join("?" if cell is None else str(cell[0]) for cell in found)]
+    first_free_row = layout.filled_row_count + 2
+    are_right = [cell and cell[0] for cell in found] == [first_free_row, first_free_row + 1]
+    parts.append("RIGHT" if are_right else f"WRONG, row {first_free_row} was free")
+    if any(cell is not None and cell[1] != 1 for cell in found):
+        parts.append("NOT IN COLUMN A")
+    if found[0] is not None:
+        row = sheet["data"][0]["rowData"][found[0][0] - 1].get("values", [])
+        row += [{}] * (5 - len(row))
+        if layout.has_dropdowns:
+            has_dropdown = "dataValidation" in row[_DROPDOWN_COLUMN]
+            parts.append("dropdown " + ("kept" if has_dropdown else "MISSING"))
+        if layout.has_array_formula:
+            shown = row[_FORMULA_COLUMN].get("formattedValue", "")
+            parts.append("formula " + ("works" if shown == "1" else f"shows {shown!r}"))
+        is_text = "stringValue" in row[4].get("userEnteredValue", {})
+        parts.append('"=1+1" ' + ("is text" if is_text else "IS NOT TEXT"))
+    row_count = sheet.get("properties", {}).get("gridProperties", {}).get("rowCount")
+    parts.append(f"the sheet has {row_count} rows")
+    return ", ".join(parts)
+
+
+def _compare_append_methods(google: Google, access_token: str, file_id: str) -> None:
+    cases = [
+        (layout, method, _new_sheet_id(), f"{SHEET_PREFIX} {number}")
+        for number, (layout, method) in enumerate(
+            ((layout, method) for layout in _PREPARED_LAYOUTS for method in _APPEND_METHODS),
+            start=1,
+        )
+    ]
+    made = google.update_spreadsheet(access_token, file_id, [
+        request
+        for layout, _, sheet_id, title in cases
+        for request in _build_prepared_sheet(layout, sheet_id, title)
+    ])
+    if not made.is_success:
+        OUTPUT.result("Making the sheets", describe_answer(made))
+        return
+    refusals: dict[int, str] = {}
+    for _, method, sheet_id, title in cases:
+        for first_cell in ("NEW ROW 1", "NEW ROW 2"):
+            answer = _append_new_row(
+                google, access_token, file_id, method,
+                sheet_id=sheet_id, title=title, first_cell=first_cell,
+            )
+            if not answer.is_success:
+                refusals[sheet_id] = describe_answer(answer)
+    read = google.get_spreadsheet(
+        access_token, file_id,
+        "sheets(properties(sheetId,gridProperties(rowCount)),data(startRow,startColumn,"
+        "rowData(values(formattedValue,userEnteredValue,dataValidation(condition(type))))))",
+    )
+    if not read.is_success:
+        OUTPUT.result("Reading the sheets", describe_answer(read))
+        return
+    sheets = {
+        sheet["properties"].get("sheetId", 0): sheet
+        for sheet in _read_object(read).get("sheets", [])
+    }
+    for layout in _PREPARED_LAYOUTS:
+        OUTPUT.line(f"  {layout.description}:")
+        for case_layout, method, sheet_id, _ in cases:
+            if case_layout is layout:
+                OUTPUT.result(f"  {method.description}", refusals.get(sheet_id) or (
+                    _describe_new_rows(sheets.get(sheet_id, {}), layout)
+                ))
+
+
+# ── Whether new rows replace what is there ───────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class FilledLayout:
+    """A sheet by its filled cells, such as ``{"A1": "header"}``."""
+
+    description: str
+    cells: dict[str, str]
+    row_count: int = 40
+    # Follows the usual name of the sheet.
+    title_suffix: str = ""
+    is_google_table: bool = False
+
+
+def _fill(first_row: int, last_row: int, columns: str = "ABCDE") -> dict[str, str]:
+    return {
+        f"{column}{row}": f"old {column}{row}"
+        for row in range(first_row, last_row + 1) for column in columns
+    }
+
+
+_FILLED_LAYOUTS = (
+    FilledLayout("empty sheet", {}),
+    FilledLayout("column A never used", _fill(1, 4, "BCDE")),
+    FilledLayout("a note in C7, below the data", {**_fill(1, 4), "C7": "old note"}),
+    FilledLayout("a note in A7, below the data", {**_fill(1, 4), "A7": "old note"}),
+    FilledLayout("a total in C5, right below the data", {**_fill(1, 4), "C5": "old total"}),
+    FilledLayout("a note in G6, right of the data", {**_fill(1, 4), "G6": "old note"}),
+    FilledLayout("an empty row inside the data", {**_fill(1, 3), **_fill(5, 6)}),
+    FilledLayout("no empty row left", _fill(1, 4), row_count=4),
+    FilledLayout("a name with odd characters", _fill(1, 4), title_suffix=" it's / \"é\" !A1"),
+    FilledLayout("a Google table", _fill(1, 4), is_google_table=True),
+)
+_METHODS_FOR_FILLED_LAYOUTS = (
+    *_APPEND_METHODS,
+    AppendMethod("values.append on the sheet, OVERWRITE", "", "OVERWRITE"),
+)
+# Five rows: enough to reach the notes. One of them has nothing in column A.
+_NEW_ROWS: tuple[tuple[CellValue, ...], ...] = (
+    ("new 1", 12.5, True, None, "'0012"),
+    ("new 2", "x", "x", "x", "x"),
+    (None, "new 3", "x", "x", "x"),
+    ("new 4", "x", "x", "x", "x"),
+    ("new 5", "x", "x", "x", "x"),
+)
+
+
+def _to_cell(value: CellValue) -> dict[str, Any]:
+    if value is None:
+        return {}
+    # Before the numbers: a bool is an int in Python.
+    if isinstance(value, bool):
+        return {"userEnteredValue": {"boolValue": value}}
+    kind = "stringValue" if isinstance(value, str) else "numberValue"
+    return {"userEnteredValue": {kind: value}}
+
+
+def _build_filled_sheet(layout: FilledLayout, sheet_id: int, title: str) -> list[dict[str, Any]]:
+    requests: list[dict[str, Any]] = [{"addSheet": {"properties": {
+        "sheetId": sheet_id, "title": title,
+        "gridProperties": {"rowCount": layout.row_count, "columnCount": 8},
+    }}}]
+    requests += [
+        {"updateCells": {
+            "start": {
+                "sheetId": sheet_id, "rowIndex": int(address[1:]) - 1,
+                "columnIndex": ord(address[0]) - ord("A"),
+            },
+            "rows": [_to_row([text])], "fields": "userEnteredValue",
+        }}
+        for address, text in layout.cells.items()
+    ]
+    if layout.is_google_table:
+        requests.append({"addTable": {"table": {
+            "name": f"RelayportCheck{sheet_id}",
+            "range": {
+                "sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 4,
+                "startColumnIndex": 0, "endColumnIndex": 5,
+            },
+        }}})
+    return requests
+
+
+def _read_cells(sheet: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return what was entered in each filled cell, by address."""
+    return {
+        f"{chr(ord('A') + column)}{row}": cell["userEnteredValue"]
+        for block in sheet.get("data", [])
+        for row, row_data in enumerate(block.get("rowData", []), start=1)
+        for column, cell in enumerate(row_data.get("values", []))
+        if cell.get("userEnteredValue")
+    }
+
+
+def _describe_kept_cells(sheet: dict[str, Any], layout: FilledLayout) -> str:
+    cells = _read_cells(sheet)
+    address_by_text = {
+        str(value["stringValue"]): address
+        for address, value in cells.items() if "stringValue" in value
+    }
+    new = [address_by_text.get(f"new {number}", "LOST") for number in range(1, 6)]
+    lost = [address for address, text in layout.cells.items() if text not in address_by_text]
+    moved = [
+        f"{address} to {address_by_text[text]}" for address, text in layout.cells.items()
+        if text in address_by_text and address_by_text[text] != address
+    ]
+    parts = [f"new rows at {' '.join(new)}"]
+    parts.append(f"REPLACED {' '.join(lost)}" if lost else "nothing replaced")
+    if moved:
+        parts.append(f"moved {', '.join(moved)}")
+    if new[0] != "LOST":
+        column, row = ord(new[0][0]), new[0][1:]
+        kinds = [cells.get(f"{chr(column + offset)}{row}") for offset in (1, 2, 4)]
+        are_right = kinds == [
+            {"numberValue": 12.5}, {"boolValue": True}, {"stringValue": "'0012"},
+        ]
+        parts.append("values as sent" if are_right else f"VALUES CHANGED: {kinds}")
+    if layout.is_google_table:
+        tables = sheet.get("tables", [])
+        end = tables[0]["range"].get("endRowIndex") if tables else "?"
+        parts.append(f"the table ends at row {end} (was 4)")
+    return ", ".join(parts)
+
+
+def _check_kept_cells(google: Google, access_token: str, file_id: str) -> None:
+    cases = [
+        (layout, method, _new_sheet_id(), f"{SHEET_PREFIX} {number}{layout.title_suffix}")
+        for number, (layout, method) in enumerate(
+            (
+                (layout, method)
+                for layout in _FILLED_LAYOUTS for method in _METHODS_FOR_FILLED_LAYOUTS
+            ),
+            start=1,
+        )
+    ]
+    made = google.update_spreadsheet(access_token, file_id, [
+        request
+        for layout, _, sheet_id, title in cases
+        for request in _build_filled_sheet(layout, sheet_id, title)
+    ])
+    if not made.is_success:
+        OUTPUT.result("Making the sheets", describe_answer(made))
+        return
+    refusals: dict[int, str] = {}
+    for _, method, sheet_id, title in cases:
+        if method.range_suffix is None:
+            answer = google.update_spreadsheet(access_token, file_id, [{"appendCells": {
+                "sheetId": sheet_id, "fields": "userEnteredValue",
+                "rows": [{"values": [_to_cell(value) for value in row]} for row in _NEW_ROWS],
+            }}])
+        else:
+            # A quote inside the quoted name of a sheet is written twice.
+            quoted_title = title.replace("'", "''")
+            answer = google.append_values(
+                access_token, file_id, f"'{quoted_title}'{method.range_suffix}", _NEW_ROWS,
+                insert_data_option=method.insert_data_option,
+            )
+        if not answer.is_success:
+            refusals[sheet_id] = describe_answer(answer)
+    read = google.get_spreadsheet(
+        access_token, file_id,
+        "sheets(properties(sheetId),tables(range),"
+        "data(startRow,startColumn,rowData(values(userEnteredValue))))",
+    )
+    if not read.is_success:
+        OUTPUT.result("Reading the sheets", describe_answer(read))
+        return
+    sheets = {
+        sheet["properties"].get("sheetId", 0): sheet
+        for sheet in _read_object(read).get("sheets", [])
+    }
+    for layout in _FILLED_LAYOUTS:
+        OUTPUT.line(f"  {layout.description}:")
+        for case_layout, method, sheet_id, _ in cases:
+            if case_layout is layout:
+                OUTPUT.result(f"  {method.description}", refusals.get(sheet_id) or (
+                    _describe_kept_cells(sheets.get(sheet_id, {}), layout)
+                ))
+    OUTPUT.result("A sheet that does not exist", describe_answer(google.append_values(
+        access_token, file_id, "'no such sheet'!A:A", _NEW_ROWS, insert_data_option="OVERWRITE",
+    )))
+
+
+def check_in_own_spreadsheet(
+    google: Google, title: str, check: Callable[[Google, str, str], None],
+) -> None:
+    """One sign-in without a file, then *check* in a new spreadsheet that is deleted after it."""
+    OUTPUT.title(title)
+    finished = sign_in(
+        google.client, "sign in with any account (it is not asked for a file)", picker=None,
+    )
+    if finished is None:
+        return
+    exchanged = google.exchange(finished.code, finished.verifier)
+    OUTPUT.result("Exchange", describe_answer(exchanged))
+    tokens = read_tokens(exchanged)
+    if tokens is None:
+        return
+    created = google.create_spreadsheet(tokens.access_token)
+    if not created.is_success:
+        OUTPUT.result("Making a spreadsheet", describe_answer(created))
+        return
+    file_id = _read_object(created)["id"]
+    OUTPUT.keep_secret(file_id)
+    try:
+        check(google, tokens.access_token, file_id)
+    finally:
+        deleted = google.delete_file(tokens.access_token, file_id)
+        OUTPUT.result("Deleting its spreadsheet", describe_answer(deleted))
 
 
 # ── The checks ───────────────────────────────────────────────────────
@@ -961,17 +1374,38 @@ def _ask_for_client() -> GoogleClient:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Ask Google what its documentation leaves open.")
-    parser.add_argument(
+    only_one = parser.add_mutually_exclusive_group()
+    only_one.add_argument(
         "--only-refused-files", action="store_true", help="run sign-in 4 only",
     )
-    only_refused_files: bool = parser.parse_args().only_refused_files
+    only_one.add_argument(
+        "--only-free-row", action="store_true",
+        help="compare the ways to add a row, in a spreadsheet of its own. Revokes nothing",
+    )
+    only_one.add_argument(
+        "--only-kept-cells", action="store_true",
+        help="look whether new rows replace anything, in a spreadsheet of its own. "
+             "Revokes nothing",
+    )
+    arguments = parser.parse_args()
     try:
         client = _ask_for_client()
         with serve_return_page(), httpx.Client(timeout=60) as http_client:
             google = Google(http_client, client)
-            tokens = (
-                check_refused_files(google) if only_refused_files else _run_every_check(google)
-            )
+            tokens = None
+            if arguments.only_free_row:
+                check_in_own_spreadsheet(
+                    google, "Where a row lands when the empty rows hold dropdowns or a formula",
+                    _compare_append_methods,
+                )
+            elif arguments.only_kept_cells:
+                check_in_own_spreadsheet(
+                    google, "Whether new rows replace what the sheet holds", _check_kept_cells,
+                )
+            elif arguments.only_refused_files:
+                tokens = check_refused_files(google)
+            else:
+                tokens = _run_every_check(google)
             if tokens is not None:
                 OUTPUT.title("End")
                 OUTPUT.result("Revoke", describe_answer(google.revoke(tokens.refresh_token)))

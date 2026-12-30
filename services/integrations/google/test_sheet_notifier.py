@@ -203,7 +203,7 @@ class TestWhatReachesTheSheet(_SheetNotifierTestCase):
         self.work()
         self.assertEqual(self.file.rows[0], [[
             {"stringValue": "=1+1"}, {"stringValue": "x" * 1000}, {"numberValue": TRADE_PRICE},
-            {"boolValue": True}, {}, {"stringValue": ""}, {"stringValue": "+49 30"},
+            {"boolValue": True}, {}, {}, {"stringValue": "+49 30"},
             {"stringValue": "007"},
         ]])
 

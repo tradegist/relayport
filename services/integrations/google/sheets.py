@@ -1,6 +1,7 @@
 """Google Sheets: the sheets of a spreadsheet, and adding rows to one."""
 
 import re
+import urllib.parse
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
@@ -161,16 +162,73 @@ def _to_cell_data(cell: Cell) -> dict[str, object]:
     return {"userEnteredValue": {"numberValue": cell}}
 
 
-def append_rows(
+def _build_first_column_range(title: str) -> str:
+    """The first column of the sheet *title*, as the Sheets API names it."""
+    quoted_title = title.replace("'", "''")
+    return f"'{quoted_title}'!A:A"
+
+
+def _insert_below_first_column(
+    access_token: str, file_id: str, title: str, rows: Sequence[Sequence[Cell]],
+    *, deadline_s: float,
+) -> GoogleAnswer:
+    """Insert *rows* below the rows that Google finds from the first column.
+
+    ``INSERT_ROWS`` moves what is below down. Without it, Google writes over it.
+    """
+    first_column = urllib.parse.quote(_build_first_column_range(title), safe="")
+    return send_to_google(
+        "POST", f"{SHEETS_URL}/{file_id}/values/{first_column}:append",
+        access_token=access_token,
+        # RAW: each value is stored as it is, so a text that looks like a formula stays text.
+        params={"valueInputOption": "RAW", "insertDataOption": "INSERT_ROWS"},
+        json_body={"values": rows},
+        deadline_s=deadline_s,
+    )
+
+
+def _add_below_last_cell(
     access_token: str, file_id: str, sheet_id: int, rows: Sequence[Sequence[Cell]],
+    *, deadline_s: float,
+) -> GoogleAnswer:
+    """Add *rows* below the last cell of the sheet that holds anything, in any column.
+
+    A formula that fills a whole column counts, even where it shows nothing.
+    """
+    return send_to_google(
+        "POST", f"{SHEETS_URL}/{file_id}:batchUpdate", access_token=access_token,
+        json_body={"requests": [{"appendCells": {
+            "sheetId": sheet_id,
+            "rows": [{"values": [_to_cell_data(cell) for cell in row]} for row in rows],
+            # The values only: the user's formatting stays.
+            "fields": "userEnteredValue",
+        }}]},
+        deadline_s=deadline_s,
+    )
+
+
+def _has_value_in_first_column(rows: Sequence[Sequence[Cell]]) -> bool:
+    """Whether one of *rows* at least has a value in the first column."""
+    return any(row and row[0] not in (None, "") for row in rows)
+
+
+def append_rows(
+    access_token: str, file_id: str, sheet: FileSheet, rows: Sequence[Sequence[Cell]],
     *, deadline_s: float = APPEND_DEADLINE_S,
 ) -> None:
-    """Add *rows* below the last row of a sheet that holds anything.
+    """Add *rows* to *sheet*, below its last row that is filled from the first column.
+
+    Rows that leave the first column empty go below the last cell that holds
+    anything instead: in a sheet whose first column was never used, Google
+    would insert them above the header.
 
     One request, which Google applies completely or not at all. It has no way
     to recognise a request it was sent before: sent again, the rows are added
     again. Without rows, nothing is sent: the token and the sheet are not
     checked.
+
+    *sheet* comes from ``check_sheet``, just before: Google finds it by its
+    title here, and refuses the rows when no sheet has that title any more.
 
     Raises:
         GoogleNotReachedError: Nothing was sent.
@@ -184,16 +242,14 @@ def append_rows(
     if not rows:
         return
     try:
-        answer = send_to_google(
-            "POST", f"{SHEETS_URL}/{file_id}:batchUpdate", access_token=access_token,
-            json_body={"requests": [{"appendCells": {
-                "sheetId": sheet_id,
-                "rows": [{"values": [_to_cell_data(cell) for cell in row]} for row in rows],
-                # The values only: the user's formatting stays.
-                "fields": "userEnteredValue",
-            }}]},
-            deadline_s=deadline_s,
-        )
+        if _has_value_in_first_column(rows):
+            answer = _insert_below_first_column(
+                access_token, file_id, sheet.title, rows, deadline_s=deadline_s,
+            )
+        else:
+            answer = _add_below_last_cell(
+                access_token, file_id, sheet.id, rows, deadline_s=deadline_s,
+            )
     except GoogleAnswerCutOffError as exc:
         # The status is the answer, and what follows it is not needed.
         if 200 <= exc.status < 300:

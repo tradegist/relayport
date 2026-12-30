@@ -73,8 +73,12 @@ interface TypeOfNotifierProps<Values extends SharedFormValues> {
   /** Added to it while the debug inbox receives every delivery. */
   testDescriptionInDebugMode: string;
   testTexts: TestTexts;
-  /** The values a test result depends on: it is hidden once they change. By default all. */
-  pickTestedValues?: (values: Values) => Partial<Values>;
+  /**
+   * The values a test uses, with the others replaced by ones that are always
+   * valid: only a mistake in what it uses stops a test, and only a change of
+   * that hides its result. By default it uses all of them.
+   */
+  toTestedValues?: (values: Values) => Values;
   /** What happens to trades while the notifier is off. */
   enabledDescription: string;
   /** The stored values when editing, empty ones to add a notifier. */
@@ -113,7 +117,7 @@ export function NotifierForm<Values extends SharedFormValues>({
   testDescription,
   testDescriptionInDebugMode,
   testTexts,
-  pickTestedValues = (values) => values,
+  toTestedValues = (values) => values,
   enabledDescription,
   describeError = errorMessage,
   onServerError,
@@ -130,7 +134,7 @@ export function NotifierForm<Values extends SharedFormValues>({
   const test = useTestNotifier();
   // An error that belongs to no field. Shown at the top of the form.
   const [generalError, setGeneralError] = useState<string | null>(null);
-  // What `pickTestedValues` gave for the shown test result.
+  // What `toTestedValues` gave for the shown test result.
   const [testedValues, setTestedValues] = useState<string | null>(null);
 
   const form = useForm<Values>({
@@ -213,22 +217,25 @@ export function NotifierForm<Values extends SharedFormValues>({
 
   const sendTest = () => {
     setGeneralError(null);
-    if (form.validate().hasErrors) {
+    const tested = toTestedValues(values);
+    const errors = validate(tested);
+    form.setErrors(errors);
+    if (Object.keys(errors).length > 0) {
       goToFirstError();
       return;
     }
     let request: TestRequest;
     if (notifier === null) {
-      request = { kind: "unsaved", payload: toCreatePayload(values) };
+      request = { kind: "unsaved", payload: toCreatePayload(tested) };
     } else {
-      const patch = toPatchPayload(values);
+      const patch = toPatchPayload(tested);
       request = {
         kind: "saved",
         id: notifier.id,
         patch: isEmptyPatch(patch) ? null : patch,
       };
     }
-    const snapshot = JSON.stringify(pickTestedValues(values));
+    const snapshot = JSON.stringify(tested);
     test.mutate(request, {
       onSuccess: () => {
         setTestedValues(snapshot);
@@ -240,7 +247,7 @@ export function NotifierForm<Values extends SharedFormValues>({
   const saving = create.isPending || update.isPending;
   // A result is only shown for the values it was obtained with.
   const testResult =
-    test.data !== undefined && testedValues === JSON.stringify(pickTestedValues(values))
+    test.data !== undefined && testedValues === JSON.stringify(toTestedValues(values))
       ? test.data
       : null;
 

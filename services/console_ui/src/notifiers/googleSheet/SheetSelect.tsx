@@ -100,8 +100,9 @@ export function SheetSelect({ sheets, sheetId, sheetName, error, onChange }: She
         </Text>
       )}
       <Text size="sm" c="dimmed">
-        Rows are added below the last row that has content. If the sheet holds a table, they land
-        under the table, not in it.
+        Rows are inserted below the last row filled from column A, and what is below them moves
+        down. Column A needs a header, and your code should fill it. If the sheet has a header and
+        an ArrayFormula but no rows yet, fill in the first row yourself.
       </Text>
     </Stack>
   );

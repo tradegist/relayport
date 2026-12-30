@@ -1,12 +1,14 @@
 """The fake Google answers like the real one did.
 
 ``RECORDED`` is what ``scripts/google_sign_in_check.py`` printed against the
-real Google on 2026-12-28: the status and the names of the fields, and the
-codes that say what went wrong. Of the writes, the status and the code were
-recorded; the fields of an accepted one are those of Google's reference.
+real Google on 2026-12-28 and 2026-12-30: the status and the names of the
+fields, and the codes that say what went wrong. Of the writes, the status and
+the code were recorded; the fields of an accepted one are those of Google's
+reference.
 """
 
 from typing import NamedTuple
+from urllib.parse import quote
 
 import httpx
 
@@ -45,6 +47,10 @@ RECORDED = {
     "write, protected sheet": _Recorded(400, {"code", "message", "status"}, "INVALID_ARGUMENT"),
     "write, file in the bin": _Recorded(200, {"spreadsheetId", "replies"}),
     "write": _Recorded(200, {"spreadsheetId", "replies"}),
+    "write by name": _Recorded(200, {"spreadsheetId", "updates"}),
+    "write by name, no such sheet": _Recorded(
+        400, {"code", "message", "status"}, "INVALID_ARGUMENT",
+    ),
 }
 
 
@@ -74,6 +80,14 @@ class TestFakeGoogleAnswersLikeTheRealOne(FakeGoogleTestCase):
                 "sheetId": sheet_id, "fields": "userEnteredValue",
                 "rows": [{"values": [{"userEnteredValue": {"stringValue": "x"}}]}],
             }}]},
+        ))
+
+    def _write_by_name(self, token: str, title: str, body: object) -> httpx.Response:
+        a1_range = quote(f"'{title}'!A:A", safe="")
+        return self.google.handle(httpx.Request(
+            "POST", f"{SHEETS_URL}/plain-file-0123/values/{a1_range}:append",
+            headers={"Authorization": f"Bearer {token}"},
+            params={"valueInputOption": "RAW", "insertDataOption": "INSERT_ROWS"}, json=body,
         ))
 
     def _exchange(self, code: str, verifier: str, secret: str = CLIENT.client_secret) -> httpx.Response:
@@ -120,6 +134,10 @@ class TestFakeGoogleAnswersLikeTheRealOne(FakeGoogleTestCase):
             "write, protected sheet": self._write(access_token, "protected-file-0123"),
             "write, deleted sheet": self._write(access_token, "plain-file-0123", sheet_id=9),
             "write, file never picked": self._write(access_token, _FILE),
+            "write by name": self._write_by_name(access_token, "Sheet1", {"values": [["x"]]}),
+            "write by name, no such sheet": self._write_by_name(
+                access_token, "Gone", {"values": [["x"]]},
+            ),
         }
         self.assertEqual(self._post(REVOCATION_URL, token=refresh_token).status_code, 200)
         answers["revoked refresh token"] = self._post(
@@ -161,3 +179,35 @@ class TestFakeGoogleAnswersLikeTheRealOne(FakeGoogleTestCase):
                 ))
                 self.assertEqual(answer.status_code, 400)
         self.assertEqual(file.rows, {})
+
+    def test_writes_by_name_that_google_does_not_take(self) -> None:
+        account = self.google.add_account("person@example.com")
+        file = account.add_file("plain-file-0123")
+        account.picked.add(file.id)
+        self.google.access_tokens["token"] = account
+        refused: dict[str, object] = {
+            "no values": {}, "unknown field": {"values": [["x"]], "sheet": 1},
+            "a row that is no list": {"values": ["x"]},
+            "a cell that is no value": {"values": [["x", {"stringValue": "x"}]]},
+        }
+        for name, body in refused.items():
+            with self.subTest(name):
+                self.assertEqual(self._write_by_name("token", "Sheet1", body).status_code, 400)
+        self.assertEqual(file.rows, {})
+
+    def test_rows_by_name_begin_at_the_top_when_the_first_column_was_never_used(self) -> None:
+        """Recorded on 2026-12-30: the header moved down."""
+        account = self.google.add_account("person@example.com")
+        file = account.add_file("plain-file-0123")
+        account.picked.add(file.id)
+        self.google.access_tokens["token"] = account
+        new: dict[str, object] = {"stringValue": "new"}
+        header: dict[str, object] = {"stringValue": "header"}
+        cases: list[tuple[list[list[dict[str, object]]], list[list[dict[str, object]]]]] = [
+            ([[{}, header]], [[new], [{}, header]]), ([[header]], [[header], [new]]),
+        ]
+        for there, expected in cases:
+            with self.subTest(there=there):
+                file.rows[0] = list(there)
+                self._write_by_name("token", "Sheet1", {"values": [["new"]]})
+                self.assertEqual(file.rows[0], expected)

@@ -123,7 +123,12 @@ describe("adding a Google Sheet notifier", () => {
       relays: null,
       settings,
     };
-    expect(api.callsTo("POST /notifiers/test")[0]?.body).toEqual(payload);
+    // The test is about the sheet: the rest is an example.
+    expect(api.callsTo("POST /notifiers/test")[0]?.body).toEqual({
+      ...payload,
+      name: "Connection test",
+      settings: { ...settings, sandboxCode: STARTING_CODE },
+    });
     expect(api.callsTo("POST /notifiers")[0]?.body).toEqual(payload);
     // The account on the dashboard is up to date too.
     expect(await screen.findByText("Used by: Journal")).toBeInTheDocument();
@@ -1126,6 +1131,48 @@ describe("the test row", () => {
       expect(button("Reconnect Google")).toBeInTheDocument();
     });
     expect(screen.queryByRole("group", { name: "Test connection" })).not.toBeInTheDocument();
+  });
+
+  it("needs neither a name, nor code that is finished, nor a number of days", async () => {
+    const { api, user, popups } = await openNewForm();
+    await chooseFile(user, popups);
+    await chooseSheet(user, "Fills");
+    await writeCode("");
+    await user.clear(screen.getByLabelText(/^Keep unsent trades for/));
+    await user.click(button("Add test row to sheet"));
+
+    expect(await screen.findByText("Test row added")).toBeInTheDocument();
+    expect(screen.queryByText("Give the notifier a name")).not.toBeInTheDocument();
+    expect(api.callsTo("POST /notifiers/test")[0]?.body).toMatchObject({
+      settings: { connectionId: "connection-1", fileId: "file-9", sheetId: 7 },
+    });
+    // Saving still needs them.
+    await user.click(button("Add notifier"));
+    expect(await screen.findByText("Give the notifier a name")).toBeInTheDocument();
+    expect(api.callsTo("POST /notifiers")).toHaveLength(0);
+  });
+
+  it("sends the new sheet of a saved notifier, and none of its other changes", async () => {
+    const saved = makeGoogleSheetNotifier();
+    const { api, user } = await openSavedForm(saved);
+    await sheetField();
+    await user.clear(screen.getByLabelText(/^Name/));
+    await writeCode("return [");
+    await user.click(button("Add test row to sheet"));
+    await screen.findByText("Test row added");
+    await chooseSheet(user, "Fills");
+    await user.click(button("Add test row to sheet"));
+    await screen.findByText("Test row added");
+
+    const { connectionId, fileId, sandboxCode, keepUnsentDays } = saved.settings;
+    // Without a change it tests what is stored.
+    expect(api.callsTo("POST /notifiers/s1/test").map((call) => call.body ?? null)).toEqual([
+      null,
+      {
+        type: "google_sheet",
+        settings: { connectionId, fileId, sheetId: 7, sandboxCode, keepUnsentDays },
+      },
+    ]);
   });
 
   it("keeps its result while the code changes, and loses it with another sheet", async () => {

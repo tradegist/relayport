@@ -16,6 +16,7 @@ import {
   googleSheetValuesFromNotifier,
   toGoogleSheetCreatePayload,
   toGoogleSheetPatchPayload,
+  toTestedSheetValues,
   validateGoogleSheetValues,
 } from "./googleSheetValues";
 import { KeepUnsentDaysField } from "./KeepUnsentDaysField";
@@ -62,8 +63,7 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
         succeeded: "Test row added",
         failed: "The test row was not added",
       }}
-      // A test writes to the sheet, and does not run the code.
-      pickTestedValues={({ connectionId, fileId, sheetId }) => ({ connectionId, fileId, sheetId })}
+      toTestedValues={(values) => toTestedSheetValues(original, values)}
       enabledDescription="While off, new trades are not added to the sheet, now or later."
       describeError={errorMessageWithWait}
       onServerError={(error) => {
