@@ -23,7 +23,7 @@ import { tags } from "@lezer/highlight";
 import { useEffect, useImperativeHandle, useRef } from "react";
 
 import type { CodeBoxProps } from "./codeBox";
-import { findFirstCursor } from "./codeBox";
+import { CODE_BOX_MIN_HEIGHT, findFirstCursor } from "./codeBox";
 import { completeContext } from "./contextCompletion";
 import { fitIntoCode } from "./contextPaths";
 import type { UnknownField } from "./contextReferences";
@@ -42,7 +42,7 @@ const appearance = EditorView.theme({
   },
   "&.cm-focused": { outline: "2px solid var(--mantine-primary-color-filled)" },
   "&:has([aria-invalid=true])": { borderColor: "var(--mantine-color-error)" },
-  ".cm-scroller": { fontFamily: MONOSPACE, minHeight: "280px", maxHeight: "480px" },
+  ".cm-scroller": { fontFamily: MONOSPACE, minHeight: CODE_BOX_MIN_HEIGHT, maxHeight: "480px" },
   ".cm-content": { caretColor: "var(--mantine-color-text)" },
   ".cm-cursor": { borderLeftColor: "var(--mantine-color-text)" },
   ".cm-gutters": {

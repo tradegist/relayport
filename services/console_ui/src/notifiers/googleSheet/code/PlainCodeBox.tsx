@@ -2,6 +2,7 @@ import { Stack, Text, Textarea } from "@mantine/core";
 import { useImperativeHandle, useRef } from "react";
 
 import type { CodeBoxProps } from "./codeBox";
+import { VISIBLE_CODE_LINES } from "./codeBox";
 import { fitIntoCode } from "./contextPaths";
 
 /** Stands in for the editor when the browser could not load it. */
@@ -39,7 +40,7 @@ export function PlainCodeBox({
         aria-labelledby={labelledBy}
         aria-describedby={describedBy}
         error={isInvalid}
-        rows={14}
+        rows={VISIBLE_CODE_LINES}
         spellCheck={false}
         autoCapitalize="none"
         autoCorrect="off"

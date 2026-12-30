@@ -8,7 +8,6 @@ import {
   Input,
   List,
   Loader,
-  SimpleGrid,
   Stack,
   Text,
 } from "@mantine/core";
@@ -28,8 +27,10 @@ import { FormSectionTitle } from "../../components/form/FormSectionTitle";
 import { useIsPhone } from "../../components/useIsPhone";
 import { relaysOf } from "../form";
 import type { CodeBoxHandle } from "./code/codeBox";
+import { CODE_BOX_MIN_HEIGHT } from "./code/codeBox";
 import type { UnknownField } from "./code/contextReferences";
 import { PlainCodeBox } from "./code/PlainCodeBox";
+import classes from "./ColumnsFields.module.css";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
 import { countBytes, findCodeProblem, MAX_CODE_BYTES } from "./googleSheetValues";
 import { KeptTradesSwitches } from "./KeptTradesSwitches";
@@ -196,7 +197,7 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
     <>
       <FormSectionTitle>Columns</FormSectionTitle>
 
-      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
+      <div className={classes.codeAndFields}>
         <Stack gap="xs" miw={0}>
           <div>
             <Input.Label id={`${id}-label`} required labelElement="div">
@@ -211,7 +212,7 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
           </div>
           <Suspense
             fallback={
-              <Center h={280}>
+              <Center h={CODE_BOX_MIN_HEIGHT}>
                 <Loader size="sm" aria-label="Loading the code editor" />
               </Center>
             }
@@ -244,7 +245,7 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
         ) : (
           <Stack miw={0}>{fields}</Stack>
         )}
-      </SimpleGrid>
+      </div>
 
       <Stack gap="xs">
         <Group>
