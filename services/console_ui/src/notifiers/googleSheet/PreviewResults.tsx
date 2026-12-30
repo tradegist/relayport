@@ -18,7 +18,7 @@ function describeError({ message, line }: CodeError): string {
   return line === null ? message : `Line ${line}: ${message}`;
 }
 
-/** As the sheet shows it. */
+/** As the sheet shows it, except an ISO date: the sheet shows a date, this the text the code returned. */
 function describeCell(cell: Cell): string {
   if (cell === null) return "";
   return typeof cell === "boolean" ? String(cell).toUpperCase() : String(cell);
