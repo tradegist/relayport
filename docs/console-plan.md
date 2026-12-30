@@ -1510,11 +1510,10 @@ What was checked:
 - **30 protections were removed one at a time.** The first run missed four, all in the UI. Three got a sharper test; the fourth was code that did nothing, and was removed. The return of the focus was tried the same way.
 - Type safety was checked by breaking it six times: an unknown end of a sign-in, a field missing in the tests' API, a wrong request, a type without its texts, a problem that does not exist, and a missing method of the sheet access.
 - **In a real browser** (Chromium), at 1,280 and 375 pixels, in light and dark, against the relay's own code with the fake Google of the tests and a stand-in for Google's page that sends the header above: the section with its repairs, another account chosen, a cancellation, a file in the bin, a session that ended meanwhile, and the return page. Once with the dev server (StrictMode), and once with the built image behind both real Caddyfiles, whose policy did not change. The code was posted once, and in the built image it was in no other request, browser log, browser storage or proxy log.
-- **By hand, by the project owner, with the real Google on the local stack** (2026-12-30): a reconnection that succeeds, one that lists a file with a problem, and the text of the disconnect. Three texts were made clearer after it.
+- **By hand, by the project owner, with the real Google on the local stack** (2026-12-30): a reconnection that succeeds, one that lists a file with a problem, a sign-in cancelled at Google, a closed window, another account chosen, "Choose any Google Sheet", and the text of the disconnect. Three texts were made clearer after it.
 
 What was not checked:
 
-- **The rest of the screens with the real Google**: a cancelled sign-in, a window that is closed, another account chosen, "Choose any Google Sheet".
 - **Safari, Firefox and a real phone.**
 - Deploying it.
 
