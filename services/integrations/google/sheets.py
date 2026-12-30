@@ -9,6 +9,7 @@ from pydantic import Field
 
 from relay_core.user_code_sandbox.reply import Cell
 
+from .date_cells import convert_iso_date
 from .drive import FILE_ID_PATTERN, FILE_NOT_REACHABLE, FILE_VIEW_ONLY
 from .errors import (
     AccessTokenRefusedError,
@@ -222,6 +223,9 @@ def append_rows(
     anything instead: in a sheet whose first column was never used, Google
     would insert them above the header.
 
+    The text of an ISO date becomes a date (``date_cells``). Every other cell
+    is written as it is.
+
     One request, which Google applies completely or not at all. It has no way
     to recognise a request it was sent before: sent again, the rows are added
     again. Without rows, nothing is sent: the token and the sheet are not
@@ -241,6 +245,7 @@ def append_rows(
         raise FileRefusedError(FILE_NOT_REACHABLE)
     if not rows:
         return
+    rows = [[convert_iso_date(cell) for cell in row] for row in rows]
     try:
         if _has_value_in_first_column(rows):
             answer = _insert_below_first_column(

@@ -157,6 +157,14 @@ class TestAppendRows(_SheetTestCase):
         append_rows("token", _FILE, _SHEET, [[None, *texts]])
         self.assertEqual(self.file.rows[0], [cells, [{}, *cells]])
 
+    def test_iso_dates_become_dates_with_both_requests(self) -> None:
+        append_rows("token", _FILE, _SHEET, [["2026-12-30T12:00:00", "2026-12-30", "AAPL 1"]])
+        append_rows("token", _FILE, _SHEET, [[None, "2026-12-30T12:00:00"]])
+        self.assertEqual(self.file.rows[0], [
+            [{"numberValue": 46386.5}, {"numberValue": 46386.0}, {"stringValue": "AAPL 1"}],
+            [{}, {"numberValue": 46386.5}],
+        ])
+
     def test_time_google_gets_to_add_rows(self) -> None:
         for arguments, expected in (({}, 60.0), ({"deadline_s": 7.0}, 7.0)):
             with self.subTest(expected=expected), \

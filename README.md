@@ -1183,7 +1183,19 @@ return [
 What to know:
 
 - **What a save checks:** the code parses, the account is yours, and the file and the sheet can be written to. Only what changed is checked. When Google or the sandbox does not answer, nothing is saved (`502`, `503` or `504`). A `409` means that the notifier was changed meanwhile, that Google is not set up, or that the access to the account ended: the message says which. An error that a setting can fix names it: `settings.sandboxCode`, `settings.connectionId`, `settings.fileId` or `settings.sheetId`.
-- **Text stays text.** A cell that starts with `=` is written as it is, never as a formula. A cell is a text, a number, a boolean or empty.
+- **Text stays text.** A cell that starts with `=` is written as it is, never as a formula. A cell is a text, a number, a boolean, a date or empty.
+- **Dates become dates.** A text in one of these two forms is written as a real date, in UTC. `trade.timestamp` and `trade.option?.expiryDate` already have them, so return them as they are.
+
+  | Your code returns                                       | In the sheet    |
+  | ------------------------------------------------------- | --------------- |
+  | `2026-12-30T14:24:53`, with a `T` between date and time | A date and time |
+  | `2026-12-30`                                            | A date          |
+  | `2026-12-30 14:24:53`, with a space and no `T`          | Text, as it is  |
+  | `30/12/2026`, or any other form                         | Text, as it is  |
+
+  For a date that you build yourself, put the `T` in and give the seconds: `"2026-12-30" + "T" + "14:24:53"`, or `date.toISOString()` for a JavaScript date. A `Z` or an offset such as `+02:00` may follow the time, which is then brought to UTC. To keep a timestamp as text, take it out: `trade.timestamp.replace("T", " ")`.
+
+- **Give a date column a date format.** Google stores a date as a number, and the format of the cell shows it as a date. A new row takes the format of the rows above it. In a new sheet, select the column and choose **Format → Number → Date time** once, or it shows a number such as `46386.6`. The preview shows the text that your code returned.
 - **Rows are inserted below the last filled row**, in the order of the trades, at most 25 per request: see [Where the rows go](#where-the-rows-go).
 - **It writes trades only**, through the [trade queue](#the-trade-queue). Preliminary fills and errors are not written. `make poll REPLAY=N` adds the rows again.
 - **A file in the bin, or that you can only view, gets no rows.** The trades wait, and are written once it is restored, for as long as the notifier keeps them.

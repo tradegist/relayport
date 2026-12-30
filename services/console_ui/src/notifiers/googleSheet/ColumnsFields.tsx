@@ -204,7 +204,9 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
             </Input.Label>
             <Input.Description id={`${id}-about`}>
               Write JavaScript that returns the cells of one row. Type <Code>$context.</Code> to see
-              what your code can read.
+              what your code can read. A date like <Code>$context.trade.timestamp</Code> becomes a
+              date in the sheet, in UTC. Give its column a date format there, or it shows as a
+              number.
             </Input.Description>
           </div>
           <Suspense
