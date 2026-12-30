@@ -4,6 +4,7 @@ import { errorMessage } from "../api/client";
 import { useDeleteNotifier, useUpdateNotifier } from "../api/queries/notifiers";
 import type { Notifier, RelaySummary } from "../api/types";
 import { DeleteNotifierModal, PauseNotifierModal } from "./ConfirmModals";
+import { pauseAffectsWaitingTrades } from "./consequences";
 import { relaysLeftWithoutNotifier } from "./relaysWithoutNotifier";
 
 /** A pause or a delete the operator is asked to confirm before it is sent. */
@@ -70,7 +71,11 @@ export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: O
   };
 
   const toggle = (notifier: Notifier, enabled: boolean) => {
-    if (!enabled && notifier.enabled && leftWithoutNotifierBy(notifier) !== null) {
+    const needsConfirmation =
+      !enabled &&
+      notifier.enabled &&
+      (leftWithoutNotifierBy(notifier) !== null || pauseAffectsWaitingTrades(notifier));
+    if (needsConfirmation) {
       setActionToConfirm({ notifier, action: "pause" });
       return;
     }
@@ -99,10 +104,10 @@ export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: O
   if (actionToConfirm !== null) {
     const { notifier, action } = actionToConfirm;
     const withoutNotifier = notifier.enabled ? leftWithoutNotifierBy(notifier) : null;
-    if (action === "pause" && withoutNotifier !== null) {
+    if (action === "pause") {
       modals = (
         <PauseNotifierModal
-          name={notifier.name}
+          notifier={notifier}
           withoutNotifier={withoutNotifier}
           isPending={update.isPending}
           error={modalError}
@@ -112,10 +117,10 @@ export function useNotifierActions({ notifiers, relays, onDeleted, onPaused }: O
           onClose={close}
         />
       );
-    } else if (action === "delete") {
+    } else {
       modals = (
         <DeleteNotifierModal
-          name={notifier.name}
+          notifier={notifier}
           canPause={notifier.enabled}
           withoutNotifier={withoutNotifier}
           pending={remove.isPending ? "delete" : update.isPending ? "pause" : null}

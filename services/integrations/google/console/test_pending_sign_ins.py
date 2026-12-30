@@ -54,11 +54,21 @@ class TestPendingSignIns(unittest.TestCase):
             self.assertIsNotNone(self.pending.take(state, _REQUESTER, now=1))
         self.assertIsNotNone(self.pending.take(others, _OTHER_USER, now=1))
 
+    def test_state_begins_with_the_public_id_of_the_attempt(self) -> None:
+        state, started = self.pending.start(_REQUESTER, reconnected_id=None, now=0)
+        attempt_id, secret = state.split(".")
+        self.assertEqual(attempt_id, started.attempt_id)
+        self.assertNotIn(attempt_id, secret)
+        # The id alone, or with another secret, is no proof.
+        for forged in (attempt_id, f"{attempt_id}.", f"{attempt_id}.x"):
+            self.assertIsNone(self.pending.take(forged, _REQUESTER, now=1))
+        self.assertIsNotNone(self.pending.take(state, _REQUESTER, now=1))
+
     def test_every_sign_in_has_its_own_long_secrets(self) -> None:
         states = [self._start(now=n) for n in range(3)]
         verifiers = [pending.verifier for pending in self.pending._pending.values()]
         self.assertEqual(len({*states, *verifiers}), 6)
         # 256 bits, and what PKCE allows: 43 to 128 characters.
-        self.assertTrue(all(len(state) >= 43 for state in states))
+        self.assertTrue(all(len(state.split(".")[1]) >= 43 for state in states))
         self.assertTrue(all(43 <= len(verifier) <= 128 for verifier in verifiers))
         self.assertNotIn(verifiers[0], repr(self.pending._pending[states[0]]))

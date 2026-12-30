@@ -361,6 +361,16 @@
             }
           ]
         },
+        "waitingTradeCount": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "createdAt": {
           "type": "string"
         },
@@ -376,6 +386,7 @@
         "relays",
         "settings",
         "lastProblem",
+        "waitingTradeCount",
         "createdAt",
         "updatedAt"
       ],
@@ -642,6 +653,12 @@
             }
           ]
         },
+        "availableTypes": {
+          "items": {
+            "$ref": "#/$defs/NotifierType"
+          },
+          "type": "array"
+        },
         "debugOverrideActive": {
           "type": "boolean"
         }
@@ -649,6 +666,7 @@
       "required": [
         "notifiers",
         "deliverySummaries",
+        "availableTypes",
         "debugOverrideActive"
       ],
       "title": "NotifierListResponse",
@@ -702,12 +720,16 @@
         "authenticated": {
           "type": "boolean"
         },
+        "userId": {
+          "type": "string"
+        },
         "expiresAt": {
           "type": "string"
         }
       },
       "required": [
         "authenticated",
+        "userId",
         "expiresAt"
       ],
       "title": "SessionResponse",
@@ -1284,6 +1306,9 @@
     "GoogleSignInStarted": {
       "additionalProperties": false,
       "properties": {
+        "attemptId": {
+          "type": "string"
+        },
         "address": {
           "type": "string"
         },
@@ -1292,6 +1317,7 @@
         }
       },
       "required": [
+        "attemptId",
         "address",
         "expiresAt"
       ],

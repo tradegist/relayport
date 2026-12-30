@@ -228,6 +228,9 @@ describe("turning a notifier on and off", () => {
 
     expect(api.callsTo("PATCH /notifiers/n1")).toHaveLength(0);
     expect(screen.getByRole("switch", { name: "Prod hook enabled" })).toBeChecked();
+    await waitFor(() => {
+      expect(screen.getByRole("switch", { name: "Prod hook enabled" })).toHaveFocus();
+    });
   });
 
   it("shows why a change failed", async () => {
@@ -274,6 +277,45 @@ describe("a Google Sheet notifier", () => {
     expect(api.callsTo("PATCH /notifiers/s1").map((call) => call.body)).toEqual([
       { type: "google_sheet", enabled: false },
     ]);
+  });
+
+  it.each([
+    [12, "The 12 trades that already wait stay until their time is up"],
+    [1, "The trade that already waits stays until its time is up"],
+    // Not known: the user is told that there may be some.
+    [null, "Trades that already wait stay until their time is up"],
+  ])("asks before a pause while trades wait (%s)", async (waitingTradeCount, text) => {
+    const waiting = makeGoogleSheetNotifier({ waitingTradeCount });
+    const api = installFakeApi({ notifiers: [prod, waiting] });
+    const { user } = renderConsole("/");
+
+    await user.click(await screen.findByRole("switch", { name: "Journal enabled" }));
+    const dialog = within(await screen.findByRole("dialog", { name: 'Pause "Journal"?' }));
+    expect(dialog.getByText(new RegExp(text))).toBeInTheDocument();
+    expect(
+      dialog.getByText(/^New trades will not be added to the sheet, now or later/),
+    ).toBeInTheDocument();
+    expect(api.callsTo("PATCH /notifiers/s1")).toEqual([]);
+
+    await user.click(dialog.getByRole("button", { name: "Pause notifier" }));
+    expect(await screen.findByText("2 configured · 1 paused")).toBeInTheDocument();
+  });
+
+  it.each([
+    [0, "This deletes the notifier and its code."],
+    [1, "This deletes the notifier, its code and the trade that still waits to be written."],
+    [12, "This deletes the notifier, its code and the 12 trades that still wait to be written."],
+    [null, "This deletes the notifier, its code and any trades that still wait to be written."],
+  ])("says what a deletion takes with it (%s waiting)", async (waitingTradeCount, text) => {
+    installFakeApi({ notifiers: [prod, makeGoogleSheetNotifier({ waitingTradeCount })] });
+    const { user } = renderConsole("/");
+    await user.click(await screen.findByRole("button", { name: "Actions for Journal" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+    const dialog = await screen.findByRole("dialog", { name: 'Delete "Journal"?' });
+    expect(dialog).toHaveTextContent(text);
+    expect(dialog).toHaveTextContent("Your Google Sheet and its rows stay");
+    expect(dialog).not.toHaveTextContent("secrets");
   });
 
   it("opens a drawer that says it cannot be edited, never the webhook form", async () => {

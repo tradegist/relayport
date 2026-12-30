@@ -52,12 +52,24 @@ MAX_SHEET_CHANGES_PER_MINUTE = 20
 _ACCOUNT_NOT_CONNECTED = "This Google account is not connected. Connect it, or choose another one"
 
 _STATUS_BY_PROBLEM: dict[SheetProblem, int] = {
-    "refused": 400,
+    "file_refused": 400,
+    "tab_refused": 400,
     "not_connected": 400,
     "access_ended": 409,
     "not_set_up": 409,
     "client_refused": 502,
     "unavailable": 502,
+}
+
+# The setting the user has to change, or to repair. Null when it is none of them.
+_FIELD_BY_PROBLEM: dict[SheetProblem, str | None] = {
+    "file_refused": "settings.fileId",
+    "tab_refused": "settings.tabId",
+    "not_connected": "settings.connectionId",
+    "access_ended": "settings.connectionId",
+    "not_set_up": None,
+    "client_refused": None,
+    "unavailable": None,
 }
 
 # A test row takes the names from nowhere: they are only displayed.
@@ -123,7 +135,11 @@ async def _check_sheet(
     except SheetCheckError as exc:
         if exc.problem == "not_connected":
             raise _account_not_connected() from None
-        raise ApiError(_STATUS_BY_PROBLEM[exc.problem], exc.user_message) from None
+        field = _FIELD_BY_PROBLEM[exc.problem]
+        raise ApiError(
+            _STATUS_BY_PROBLEM[exc.problem], exc.user_message,
+            fields=None if field is None else {field: exc.user_message},
+        ) from None
 
 
 async def check_sheet_create(

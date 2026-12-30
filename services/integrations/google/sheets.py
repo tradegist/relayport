@@ -17,6 +17,7 @@ from .errors import (
     GoogleNoAnswerError,
     GoogleUnavailableError,
     RowsRefusedError,
+    TabRefusedError,
 )
 from .http_client import (
     DEADLINE_S,
@@ -133,15 +134,15 @@ def check_tab(
     """Check that rows can be added to the tab *tab_id*, and return it.
 
     Raises:
-        FileRefusedError: Otherwise. It tells the user why.
+        TabRefusedError: Otherwise. It tells the user why.
         Others: As ``list_tabs``.
     """
     for tab in list_tabs(access_token, file_id, deadline_s=deadline_s):
         if tab.id == tab_id:
             if tab.is_protected:
-                raise FileRefusedError(TAB_PROTECTED)
+                raise TabRefusedError(TAB_PROTECTED)
             return tab
-    raise FileRefusedError(TAB_NOT_FOUND)
+    raise TabRefusedError(TAB_NOT_FOUND)
 
 
 def _to_cell_data(cell: Cell) -> dict[str, object]:

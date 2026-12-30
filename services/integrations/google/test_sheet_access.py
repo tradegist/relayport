@@ -420,10 +420,10 @@ class TestCheckTarget(_SheetAccessTestCase):
             (lambda test: test.google.end_access(test.account), "access_ended", "Reconnect"),
             (lambda test: test.connections.disconnect(ADMIN_OWNER_ID, test.connection_id),
              "not_connected", "not connected"),
-            (_file_becomes(trashed=True), "refused", "in the bin"),
-            (_file_becomes(sheets=[]), "refused", "This tab is gone"),
+            (_file_becomes(trashed=True), "file_refused", "in the bin"),
+            (_file_becomes(sheets=[]), "tab_refused", "This tab is gone"),
             (_file_becomes(sheets=[{**_TABS_OF_GOOGLE[0], "protectedRanges": [{"range": {}}]}]),
-             "refused", "This tab is protected"),
+             "tab_refused", "This tab is protected"),
             (_google_answers("tabs", httpx.Response(503)), "unavailable", _UNAVAILABLE),
             (_google_answers("file", httpx.ReadTimeout("x")), "unavailable", _UNAVAILABLE),
         ]
@@ -436,6 +436,11 @@ class TestCheckTarget(_SheetAccessTestCase):
                     self.access.check_target(ADMIN_OWNER_ID, self.target())
                 self.assertEqual(raised.exception.problem, problem)
                 self.assertIn(user_reads, raised.exception.user_message)
+
+    def test_is_set_up_only_with_a_google_client(self) -> None:
+        self.assertTrue(self.access.is_set_up())
+        _lose_the_client(self)
+        self.assertFalse(self.access.is_set_up())
 
     def test_connection_of_another_user(self) -> None:
         with self.assertRaises(SheetCheckError) as raised:

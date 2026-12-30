@@ -260,6 +260,20 @@ class TestQueueTrades(_StoreTestCase):
         self.assertEqual(usage.stored_bytes, self.parts(key)[0]["stored_bytes"])
         self.assertEqual(self.others_queue.get_usage().trade_count, 7)
 
+    def test_waiting_trades_are_counted_per_notifier_and_owner(self) -> None:
+        other_notifier = RecordingQueuedNotifier("q2")
+        key = self.queue(self.notifier, make_trades(30))
+        self.queue(other_notifier, make_trades(3))
+        self.queue(RecordingQueuedNotifier("q1", owner_id=OTHER_OWNER), make_trades(7))
+        self.queue_store.record_part_written(key, 0, now=NOW)
+        counts = [
+            store.count_waiting_trades(notifier_id)
+            for store in (self.queue_store, self.others_queue) for notifier_id in ("q1", "q2")
+        ]
+        self.assertEqual(counts, [5, 3, 7, 0])
+        self.queue_store.end_delivery(key, error="x", reports_loss=True, now=NOW)
+        self.assertEqual(self.queue_store.count_waiting_trades("q1"), 0)
+
 
 class _ExecuteProxy:
     """A connection whose ``execute`` the test replaces."""

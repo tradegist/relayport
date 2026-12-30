@@ -156,6 +156,9 @@ class GoogleConnections:
         # owner having been told: the email could not be sent.
         self._endings_to_tell: set[tuple[OwnerId, str]] = set()
 
+    def has_client(self) -> bool:
+        return self._client is not None
+
     def require_client(self) -> GoogleClient:
         """Return the OAuth client.
 

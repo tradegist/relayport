@@ -115,6 +115,23 @@ export function isApiError(error: unknown): error is ApiError {
   return error instanceof ApiError;
 }
 
+/** "in 40 seconds", "in 3 minutes". */
+function describeWait(seconds: number): string {
+  const isShort = seconds < 90;
+  const count = isShort ? seconds : Math.ceil(seconds / 60);
+  return `in ${count} ${isShort ? "second" : "minute"}${count === 1 ? "" : "s"}`;
+}
+
+/**
+ * `errorMessage`, with when to try again if the server said so. For an answer
+ * to a limit: how long to wait is not in its text.
+ */
+export function errorMessageWithWait(error: unknown): string {
+  const message = errorMessage(error);
+  if (!isApiError(error) || error.retryAfterS === null) return message;
+  return `${message}. You can try again ${describeWait(error.retryAfterS)}.`;
+}
+
 /** A message fit to show the operator, whatever was thrown. */
 export function errorMessage(error: unknown): string {
   return isApiError(error)

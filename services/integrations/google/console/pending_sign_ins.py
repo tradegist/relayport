@@ -6,6 +6,12 @@ of the same user asked for it: without that, an attacker could have their
 own Google account attached to someone else's notifiers. The PKCE verifier
 never leaves the relay, so a stolen code is worth nothing.
 
+A ``state`` is ``<attempt id>.<secret>``. The attempt id is public: the
+console's windows name a sign-in by it, and the return page reads it from the
+``state`` (``services/console_ui/src/googleAccounts/signIn/googleReturn.ts``),
+which Google also returns with an error. Only the whole ``state`` proves
+anything.
+
 In memory: a restart only means starting the sign-in again. Only ever
 touched from the event-loop thread, with no ``await`` in here: of two
 requests with the same ``state``, one finds it.
@@ -34,6 +40,7 @@ class SignInRequester:
 
 @dataclass(frozen=True, slots=True)
 class PendingSignIn:
+    attempt_id: str
     requester: SignInRequester
     # PKCE.
     verifier: str = field(repr=False)
@@ -64,9 +71,11 @@ class PendingSignIns:
         excess_count = len(states_of_owner) - (MAX_PENDING_PER_OWNER - 1)
         for state in states_of_owner[:max(0, excess_count)]:
             del self._pending[state]
-        state = secrets.token_urlsafe(32)
+        # Neither part holds a dot.
+        attempt_id = secrets.token_urlsafe(12)
+        state = f"{attempt_id}.{secrets.token_urlsafe(32)}"
         pending = PendingSignIn(
-            requester=requester, verifier=secrets.token_urlsafe(48),
+            attempt_id=attempt_id, requester=requester, verifier=secrets.token_urlsafe(48),
             reconnected_id=reconnected_id, began_at=now,
         )
         self._pending[state] = pending

@@ -128,6 +128,13 @@ class TestSignIn(GoogleRoutesTestCase):
         self.assertIsNone(result["connection"]["endedAt"])
         self.assertEqual(await self.list_connections(auth), [result["connection"]])
 
+    async def test_attempt_is_named_by_the_start_of_its_state(self) -> None:
+        auth = await self._login()
+        started = await (await self.client.post(SIGN_IN_PATH, json=_CHOOSE, headers=auth)).json()
+        (state,) = parse_qs(urlsplit(started["address"]).query)["state"]
+        self.assertEqual(state.split(".")[0], started["attemptId"])
+        self.assertNotIn(state, (started["attemptId"], started["expiresAt"]))
+
     async def test_address_has_the_return_address_and_no_account(self) -> None:
         parameters = parse_qs(urlsplit(await self.start(await self._login())).query)
         self.assertEqual(parameters["redirect_uri"], [RETURN_ADDRESS])

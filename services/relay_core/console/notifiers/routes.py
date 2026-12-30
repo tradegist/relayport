@@ -41,10 +41,12 @@ from relay_core.deliveries.trade_queue.notifier_changes import (
     end_waiting_trades_of_deleted_notifier,
     try_waiting_trades_at_once,
 )
-from relay_core.deliveries.trade_queue.store import OwnedTradeQueue
+from relay_core.deliveries.trade_queue.store import LastProblem, OwnedTradeQueue
 from relay_core.encryption.stored_value import StoredValueError
+from relay_core.notifier.base_record import NotifierType
 from relay_core.notifier.debug_inbox import debug_webhook_url
 from relay_core.notifier.google_sheet.record import GoogleSheetRecord
+from relay_core.notifier.google_sheet.sheet_access import find_sheet_access
 from relay_core.notifier.queued_notifier import QueuedNotifier
 from relay_core.notifier.records import (
     NotifierRecord,
@@ -91,7 +93,12 @@ from .checks import (
 from .conversion import apply_patch, record_from_create, to_view
 from .delivery_tester import send_test
 from .google_sheet_checks import enforce_change_limit, run_google_call
-from .google_sheet_conversion import CheckedSheetPatch
+from .google_sheet_conversion import (
+    NEW_NOTIFIER_QUEUE_STATUS,
+    UNKNOWN_QUEUE_STATUS,
+    CheckedSheetPatch,
+    TradeQueueStatus,
+)
 from .parsing import parse_create, parse_patch
 
 log = logging.getLogger("console.notifiers.routes")
@@ -136,37 +143,56 @@ def _summarise_deliveries_sync(
     }
 
 
-def _find_last_problems_sync(
+def _to_notifier_problem(problem: LastProblem) -> NotifierProblem:
+    return NotifierProblem(
+        message=_DEPLOYMENT_PROBLEM if problem.is_of_deployment else problem.message,
+        at=to_iso(problem.at),
+    )
+
+
+def _read_queue_statuses_sync(
     owner_id: OwnerId, records: Collection[NotifierRecord],
-) -> dict[str, NotifierProblem]:
-    """What last went wrong for each Google Sheet notifier, by its id.
+) -> dict[str, TradeQueueStatus]:
+    """What the trade queue knows about each Google Sheet notifier, by its id.
 
     Empty when the deliveries db cannot be read: the notifiers must still load.
     """
     notifier_ids = [record.id for record in records if isinstance(record, GoogleSheetRecord)]
     if not notifier_ids:
         return {}
-    problems: dict[str, NotifierProblem] = {}
+    statuses: dict[str, TradeQueueStatus] = {}
     try:
         with connect_deliveries_db() as conn:
             queue = OwnedTradeQueue(conn, owner_id)
             for notifier_id in notifier_ids:
                 problem = queue.find_last_problem(notifier_id)
-                if problem is not None:
-                    problems[notifier_id] = NotifierProblem(
-                        message=(
-                            _DEPLOYMENT_PROBLEM if problem.is_of_deployment else problem.message
-                        ),
-                        at=to_iso(problem.at),
-                    )
+                statuses[notifier_id] = TradeQueueStatus(
+                    last_problem=None if problem is None else _to_notifier_problem(problem),
+                    waiting_trade_count=queue.count_waiting_trades(notifier_id),
+                )
     except (sqlite3.Error, OSError, SchemaVersionError, StoredValueError):
-        log.exception("Console: cannot read what went wrong from the deliveries db")
-    return problems
+        log.exception("Console: cannot read the trade queue from the deliveries db")
+    return statuses
 
 
 async def _to_current_view(record: NotifierRecord) -> NotifierView:
-    problems = await asyncio.to_thread(_find_last_problems_sync, record.owner_id, [record])
-    return to_view(record, problems.get(record.id))
+    statuses = await asyncio.to_thread(_read_queue_statuses_sync, record.owner_id, [record])
+    return to_view(record, statuses.get(record.id, UNKNOWN_QUEUE_STATUS))
+
+
+def _is_available(notifier_type: NotifierType) -> bool:
+    """Whether a notifier of this type can be added on this deployment."""
+    match notifier_type:
+        case "webhook":
+            return True
+        case "google_sheet":
+            sheet_access = find_sheet_access()
+            return sheet_access is not None and sheet_access.is_set_up()
+
+
+def _list_available_types() -> list[NotifierType]:
+    known_types: tuple[NotifierType, ...] = get_args(NotifierType)
+    return [notifier_type for notifier_type in known_types if _is_available(notifier_type)]
 
 
 def _reject_unknown_relays(
@@ -287,10 +313,13 @@ async def handle_list_notifiers(request: web.Request) -> web.StreamResponse:
     summaries = await asyncio.to_thread(
         _summarise_deliveries_sync, owner_id, {record.id for record in records},
     )
-    problems = await asyncio.to_thread(_find_last_problems_sync, owner_id, records)
+    statuses = await asyncio.to_thread(_read_queue_statuses_sync, owner_id, records)
     return json_response(NotifierListResponse(
-        notifiers=[to_view(record, problems.get(record.id)) for record in records],
+        notifiers=[
+            to_view(record, statuses.get(record.id, UNKNOWN_QUEUE_STATUS)) for record in records
+        ],
         deliverySummaries=summaries,
+        availableTypes=_list_available_types(),
         debugOverrideActive=bool(debug_webhook_url()),
     ))
 
@@ -311,7 +340,7 @@ async def handle_create_notifier(request: web.Request) -> web.StreamResponse:
         records = await asyncio.to_thread(_create_sync, record)
         apply_notifiers(state.relays.values(), owner_id=owner_id, records=records)
     log.info("Console: notifier created (type=%s, %d total)", record.type, len(records))
-    return json_response(to_view(record), status=201)
+    return json_response(to_view(record, NEW_NOTIFIER_QUEUE_STATUS), status=201)
 
 
 @no_store

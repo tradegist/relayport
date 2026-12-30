@@ -1,6 +1,9 @@
 import { Alert, Button, Group, Modal, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 
+import type { Notifier } from "../api/types";
+import { useFocusReturnOnUnmount } from "../components/useFocusReturnOnUnmount";
+import { describeDeletion, describePause, describePauseInstead } from "./consequences";
 import type { SomeRelaysWithoutNotifier } from "./relaysWithoutNotifier";
 import {
   describeRelaysWithoutNotifier,
@@ -20,28 +23,31 @@ function NoNotifierWarning({ withoutNotifier }: { withoutNotifier: SomeRelaysWit
 }
 
 interface PauseModalProps {
-  name: string;
-  /** The relays pausing leaves without a notifier. The modal is only shown when there are some. */
-  withoutNotifier: SomeRelaysWithoutNotifier;
+  notifier: Notifier;
+  /** The relays pausing leaves without a notifier, or null. */
+  withoutNotifier: SomeRelaysWithoutNotifier | null;
   isPending: boolean;
   error: string | null;
   onConfirm: () => void;
   onClose: () => void;
 }
 
-/** Shown before pausing a notifier when that leaves trades with nowhere to go. */
+/** Shown before a pause that leaves trades with nowhere to go, or that some already wait for. */
 export function PauseNotifierModal({
-  name,
+  notifier,
   withoutNotifier,
   isPending,
   error,
   onConfirm,
   onClose,
 }: PauseModalProps) {
+  useFocusReturnOnUnmount();
+  const consequence = describePause(notifier);
   return (
-    <Modal opened onClose={onClose} title={`Pause "${name}"?`} centered>
+    <Modal opened onClose={onClose} title={`Pause "${notifier.name}"?`} centered>
       <Stack>
-        <NoNotifierWarning withoutNotifier={withoutNotifier} />
+        {withoutNotifier !== null && <NoNotifierWarning withoutNotifier={withoutNotifier} />}
+        {consequence !== null && <Text size="sm">{consequence}</Text>}
         {error !== null && <Alert color="red">{error}</Alert>}
         <Group justify="flex-end">
           <Button variant="default" onClick={onClose}>
@@ -57,7 +63,7 @@ export function PauseNotifierModal({
 }
 
 interface DeleteModalProps {
-  name: string;
+  notifier: Notifier;
   /** Offer "Pause instead" — pointless for a notifier that is already paused. */
   canPause: boolean;
   /** The relays deleting leaves without a notifier, or null. Pausing leaves the same ones. */
@@ -70,7 +76,7 @@ interface DeleteModalProps {
 }
 
 export function DeleteNotifierModal({
-  name,
+  notifier,
   canPause,
   withoutNotifier,
   pending,
@@ -79,18 +85,15 @@ export function DeleteNotifierModal({
   onPause,
   onClose,
 }: DeleteModalProps) {
+  useFocusReturnOnUnmount();
   return (
-    <Modal opened onClose={onClose} title={`Delete "${name}"?`} centered>
+    <Modal opened onClose={onClose} title={`Delete "${notifier.name}"?`} centered>
       <Stack>
-        <Text size="sm">
-          This deletes the notifier along with its settings and secrets. This cannot be undone.
-        </Text>
+        <Text size="sm">{describeDeletion(notifier)}</Text>
         {withoutNotifier !== null && <NoNotifierWarning withoutNotifier={withoutNotifier} />}
         {canPause && (
           <Text size="sm" c="dimmed">
-            {withoutNotifier === null
-              ? "Pausing instead keeps the settings and stops sending to it."
-              : "Pausing instead keeps the settings, but trades are not sent while it is paused either."}
+            {describePauseInstead(notifier, withoutNotifier !== null)}
           </Text>
         )}
         {error !== null && <Alert color="red">{error}</Alert>}

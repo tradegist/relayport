@@ -24,4 +24,11 @@ export type RelayId = RelaySummary["id"];
 // Cross-relay primitives are exported once, by the shared namespace.
 // A broker: several relays can connect to the same one.
 export type RelayName = BrokerRelay.RelayName;
+export type GoogleAccount = ConsoleApi.GoogleConnectionView;
+export type GoogleConnectionListResponse = ConsoleApi.GoogleConnectionListResponse;
+export type GoogleFileProblem = ConsoleApi.GoogleFileProblem;
+export type GoogleSignInRequest = ConsoleApi.GoogleSignInRequest;
+export type GoogleSignInStarted = ConsoleApi.GoogleSignInStarted;
+export type GoogleSignInComplete = ConsoleApi.GoogleSignInComplete;
+export type GoogleSignInResult = ConsoleApi.GoogleSignInResult;
 export type ConsoleErrorResponse = ConsoleApi.ConsoleErrorResponse;

@@ -264,6 +264,8 @@ class GoogleSheetNotifierView(_NotifierViewBase):
     # What last went wrong. Null when nothing did since the last success, and
     # when the deliveries db cannot be read.
     lastProblem: NotifierProblem | None
+    # Trades that wait to be written. Null when the deliveries db cannot be read.
+    waitingTradeCount: int | None
     createdAt: str
     updatedAt: str
 
@@ -317,7 +319,10 @@ class NotifierListResponse(BaseModel):
     # read: the console must then show the delivery status as unknown, not
     # as "no deliveries".
     deliverySummaries: dict[str, NotifierDeliverySummary] | None
-    # True while DEBUG_WEBHOOK_PATH routes every webhook to the debug
+    # The types a notifier can be added of. Google Sheet is left out while
+    # this deployment has no Google client.
+    availableTypes: list[NotifierType]
+    # True while DEBUG_WEBHOOK_PATH routes every delivery to the debug
     # inbox — the configured destinations shown are not where trades go.
     debugOverrideActive: bool
 
@@ -356,6 +361,9 @@ class SessionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     authenticated: bool
+    # Who is signed in: a permanent, random id. The console compares it, so
+    # that nobody is shown what another user left open.
+    userId: str
     # ISO-8601 UTC.
     expiresAt: str
 
@@ -532,6 +540,9 @@ class GoogleSignInRequest(BaseModel):
 class GoogleSignInStarted(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # Names this sign-in to the console's windows. Not a secret, unlike the
+    # ``state`` in the address, which begins with it.
+    attemptId: str
     # Google's sign-in page, to open in a popup.
     address: str = Field(repr=False)
     # ISO-8601 UTC. The sign-in must be completed before.
@@ -645,6 +656,6 @@ class ConsoleErrorResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     error: str
-    # Validation errors only: dotted field path → message (e.g.
-    # ``settings.url``). Absent for every other error.
+    # What the user has to change: dotted field path → message (e.g.
+    # ``settings.url``). Absent when it is no field of the request.
     fields: dict[str, str] | None = None

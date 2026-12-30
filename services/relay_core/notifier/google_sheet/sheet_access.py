@@ -34,14 +34,16 @@ class CheckedSheet:
 
 
 # Why a target cannot be used.
-#   refused        — the user must choose another file or tab, or change this one.
+#   file_refused   — the user must choose another file, or change this one.
+#   tab_refused    — the same, of the tab.
 #   not_connected  — the user has no such Google account connected.
 #   access_ended   — the user must reconnect the account.
 #   not_set_up     — this deployment has no Google client.
 #   client_refused — Google refuses this deployment's client.
 #   unavailable    — temporary.
 SheetProblem = Literal[
-    "refused", "not_connected", "access_ended", "not_set_up", "client_refused", "unavailable",
+    "file_refused", "tab_refused", "not_connected", "access_ended", "not_set_up",
+    "client_refused", "unavailable",
 ]
 
 
@@ -71,7 +73,14 @@ class SheetAppend(Protocol):
 
 
 class SheetAccess(Protocol):
-    """Writes to the Google Sheets of every user. Everything here blocks."""
+    """Writes to the Google Sheets of every user.
+
+    Everything here but ``is_set_up`` blocks.
+    """
+
+    def is_set_up(self) -> bool:
+        """Whether this deployment has a Google client, so that a user can connect."""
+        ...
 
     def check_target(self, owner_id: OwnerId, target: SheetTarget) -> CheckedSheet:
         """Check that *owner_id* can add rows to *target*.
