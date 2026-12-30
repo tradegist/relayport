@@ -1,11 +1,11 @@
 """What a change to a notifier does to its waiting trades.
 
 Called by the code that saves or deletes a notifier, or repairs what it
-writes through, right after its own commit to the console db. The two files cannot be written in one
-transaction, so each function here can fail or be skipped by a crash: the
-upkeep pass then does the same within a minute (deleted notifiers, the days
-a trade is kept), and a failed "try at once" only means the next try comes
-on schedule.
+writes through, right after its own commit to the console db. The two files
+cannot be written in one transaction, so each function here can fail or be
+skipped by a crash: the upkeep pass then does the same within a minute
+(deleted notifiers, the days a trade is kept), and a failed "try at once"
+only means the next try comes on schedule.
 
 Bound to one owner throughout: nothing here reads another owner's rows.
 """

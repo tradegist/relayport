@@ -85,8 +85,8 @@ def build_sign_in_address(
     """Return the address of Google's sign-in page.
 
     With *offered_file_ids* the picker shows these files only, and lets the
-    user pick several. *email* preselects an account. It is only a hint: the user can still
-    sign in with another one.
+    user pick several. *email* preselects an account. It is only a hint: the
+    user can still sign in with another one.
     """
     parameters = {
         "client_id": client.client_id,

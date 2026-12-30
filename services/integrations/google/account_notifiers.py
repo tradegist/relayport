@@ -4,14 +4,19 @@ They are the core's. Every function here reads those of one owner only, and
 blocks (SQLite): call it from a worker thread.
 """
 
+import logging
+import sqlite3
 from collections.abc import Iterable
 
 from relay_core.console_db.connection import connect
-from relay_core.console_db.notifiers import OwnedNotifiers
+from relay_core.console_db.notifiers import OwnedNotifiers, StoreCorruptError
 from relay_core.deliveries.trade_queue.notifier_changes import try_waiting_trades_at_once
 from relay_core.notifier.google_sheet.record import GoogleSheetRecord
 from relay_core.notifier.records import load_records
 from relay_core.owner_id import OwnerId
+from relay_core.versioned_db import SchemaVersionError
+
+log = logging.getLogger("google.account_notifiers")
 
 # The files of a reconnection: those Google's window offers, and those that are
 # checked after it. Each one makes the address of the window longer and costs
@@ -38,6 +43,26 @@ def list_notifiers_of_connection(
     owner_id: OwnerId, connection_id: str,
 ) -> list[GoogleSheetRecord]:
     return list_notifiers_by_connection(owner_id).get(connection_id, [])
+
+
+def list_notifiers_of_connection_if_readable(
+    owner_id: OwnerId, connection_id: str, *, consequence: str,
+) -> list[GoogleSheetRecord]:
+    """Return the notifiers of a connection, or none when they cannot be read.
+
+    For a sign-in, which must not fail because of a notifier. One stored
+    notifier of the owner that cannot be read hides them all. *consequence*
+    ends the log line: what the caller does without them. Never raises.
+    """
+    try:
+        return list_notifiers_of_connection(owner_id, connection_id)
+    except (sqlite3.Error, OSError, SchemaVersionError, StoreCorruptError) as exc:
+        # The type only: the message can hold a file path.
+        log.error(
+            "Google connection %s: its notifiers could not be read (%s) — %s",
+            connection_id, type(exc).__name__, consequence,
+        )
+        return []
 
 
 def find_files_to_ask_for(notifiers: Iterable[GoogleSheetRecord]) -> list[str]:

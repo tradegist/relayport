@@ -3,13 +3,16 @@
 Whichever way it began, the account works again: the trades that wait for its
 notifiers are tried at once. Everything here blocks (SQLite, HTTP): it runs
 in the threads for the calls to Google.
+
+The connection is stored first. Notifiers that cannot be read afterwards do
+not fail the sign-in: the answer names none of them.
 """
 
 from collections.abc import Sequence
 
 from integrations.google.account_notifiers import (
     find_files_to_ask_for,
-    list_notifiers_of_connection,
+    list_notifiers_of_connection_if_readable,
     try_waiting_trades_of_notifiers,
 )
 from integrations.google.connections import GoogleConnections, SignInCode
@@ -49,13 +52,22 @@ def to_spreadsheet_view(spreadsheet: Spreadsheet) -> GoogleSpreadsheet:
     return GoogleSpreadsheet(id=spreadsheet.id, name=spreadsheet.name)
 
 
+# Ends the log line about notifiers that cannot be read.
+_WITHOUT_NOTIFIERS = (
+    "the connection is stored, their waiting trades are tried on schedule, "
+    "and their files are not checked"
+)
+
+
 def complete_spreadsheet_choice(
     connections: GoogleConnections, owner_id: OwnerId, sign_in: SignInCode, *, file_id: str,
 ) -> GoogleSignInResult:
     """Store the account and check the picked file. Raises as ``connect_account``."""
     row, spreadsheet = connections.connect_account(owner_id, sign_in, file_id=file_id)
     # The account can have had notifiers already, and an access that had ended.
-    notifiers = list_notifiers_of_connection(owner_id, row.id)
+    notifiers = list_notifiers_of_connection_if_readable(
+        owner_id, row.id, consequence=_WITHOUT_NOTIFIERS,
+    )
     try_waiting_trades_of_notifiers(owner_id, notifiers)
     return GoogleSignInResult(
         connection=to_connection_view(row, notifiers),
@@ -78,7 +90,9 @@ def complete_reconnection(
     ended, during the checks.
     """
     row = connections.reconnect_account(owner_id, sign_in, connection_id=connection_id)
-    notifiers = list_notifiers_of_connection(owner_id, connection_id)
+    notifiers = list_notifiers_of_connection_if_readable(
+        owner_id, connection_id, consequence=_WITHOUT_NOTIFIERS,
+    )
     try_waiting_trades_of_notifiers(owner_id, notifiers)
     checked = connections.check_files(
         owner_id, connection_id, find_files_to_ask_for(notifiers),

@@ -35,7 +35,7 @@ from relay_core.console.test_support import (
     USER_PASSWORD,
 )
 from relay_core.console_db.connection import connect
-from relay_core.console_db.notifiers import OwnedNotifiers
+from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
 from relay_core.deliveries.store import DeliveryKey
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
@@ -486,6 +486,54 @@ class TestReconnectedAccount(_SheetRoutesTestCase):
         with connect_deliveries_db() as conn:
             ((next_attempt_at,),) = conn.execute("SELECT next_attempt_at FROM deliveries")
         self.assertLess(next_attempt_at, now + 60)
+
+    async def test_notifier_that_cannot_be_read_leaves_the_account_reconnected(self) -> None:
+        address = await self._start()
+        self._store_notifier_that_cannot_be_read()
+        with self.assertLogs("google.account_notifiers", level="ERROR") as logs:
+            result = await self._complete(address, FILE_ID, _OTHER_FILE)
+        self.assertIsNone(result["connection"]["endedAt"])
+        self.assertEqual((result["connection"]["notifiers"], result["fileProblems"]), ([], []))
+        self.assertEqual(self.google.calls["file"], 0)
+        (line,) = logs.output
+        self.assertIn(f"{self.connection_id}: its notifiers could not be read", line)
+        self.assertIn("(StoreCorruptError) — the connection is stored", line)
+        self.assertNotIn("unreadable", line)
+
+    async def test_notifier_that_cannot_be_read_starts_a_reconnection_without_files(self) -> None:
+        self._store_notifier_that_cannot_be_read()
+        with self.assertLogs("google.account_notifiers", level="ERROR") as logs:
+            address = await self._start()
+        parameters = parse_qs(urlsplit(address).query)
+        self.assertNotIn("file_ids", parameters)
+        self.assertNotIn("trigger_onepick", parameters)
+        self.assertEqual(parameters["login_hint"], [EMAIL])
+        (line,) = logs.output
+        self.assertIn(f"{self.connection_id}: its notifiers could not be read", line)
+        self.assertIn("(StoreCorruptError) — the reconnection starts without", line)
+        self.assertNotIn("unreadable", line)
+        resp = await self.client.get(CONNECTIONS_PATH, headers=self.auth)
+        self.assertEqual(resp.status, 500, await resp.text())
+
+    async def test_notifier_that_cannot_be_read_leaves_a_chosen_file_connected(self) -> None:
+        back = await self.go_to_google(self.auth)
+        self._store_notifier_that_cannot_be_read()
+        with self.assertLogs("google.account_notifiers", level="ERROR"):
+            resp = await self.complete(self.auth, back)
+        self.assertEqual(resp.status, 200, await resp.text())
+        result = await resp.json()
+        self.assertIsNone(result["connection"]["endedAt"])
+        self.assertEqual(result["spreadsheet"]["id"], FILE_ID)
+        self.assertEqual((result["connection"]["notifiers"], result["fileProblems"]), ([], []))
+
+    def _store_notifier_that_cannot_be_read(self) -> None:
+        with connect(self.db_path) as conn:
+            OwnedNotifiers(conn, self.admin_owner_id).insert_notifier(NotifierRow(
+                id="unreadable", owner_id=self.admin_owner_id, type="no_such_type",
+                name="Unreadable", enabled=True, relays=None, settings_json="{}",
+                secrets_json="{}", created_at="2026-01-01T00:00:00Z",
+                updated_at="2026-01-01T00:00:00Z",
+            ))
 
     async def test_nothing_private_is_logged_or_emailed(self) -> None:
         with self.assertLogs(level="DEBUG") as logs:

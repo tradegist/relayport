@@ -23,7 +23,7 @@ from aiohttp import web
 from integrations.google.account_notifiers import (
     find_files_to_ask_for,
     list_notifiers_by_connection,
-    list_notifiers_of_connection,
+    list_notifiers_of_connection_if_readable,
 )
 from integrations.google.connections import GoogleConnections, SignInCode
 from integrations.google.errors import FileRefusedError, GoogleNotConfiguredError
@@ -128,7 +128,11 @@ def _list_connections_sync(
 
 
 def _find_files_to_offer_sync(owner_id: OwnerId, connection_id: str) -> list[str]:
-    return find_files_to_ask_for(list_notifiers_of_connection(owner_id, connection_id))
+    """No file when the notifiers cannot be read: the account can still be repaired."""
+    return find_files_to_ask_for(list_notifiers_of_connection_if_readable(
+        owner_id, connection_id,
+        consequence="the reconnection starts without offering their files",
+    ))
 
 
 @_google_handler
@@ -136,7 +140,7 @@ async def handle_sign_in(request: web.Request) -> web.StreamResponse:
     """POST /google/sign-in — return the address of Google's sign-in page.
 
     To reconnect an account, Google's window offers the files of its
-    notifiers. Without any, the user only signs in.
+    notifiers. Without any, or when they cannot be read, the user only signs in.
     """
     state = request.app[_GOOGLE_STATE_KEY]
     settings = _require_settings(state)
