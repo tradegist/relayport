@@ -10,7 +10,6 @@ from relay_core.deliveries.trade_queue.queueing import TradesNotQueuedError
 from relay_core.deliveries.trade_queue.store import NO_ANSWER_ERROR, OwnedTradeQueue
 from relay_core.deliveries.trade_queue.test_support import (
     OWNER,
-    QueueTestCase,
     RecordingQueuedNotifier,
     make_payload,
     make_trade,
@@ -285,5 +284,5 @@ class TestWhoIsTold(_DirectSendTestCase):
             self.assertEqual(self.send_alert.call_count, email_count)
 
 
-# The tests of the imported base classes run in their own modules.
-del _DispatchTestCase, QueueTestCase
+# The tests of the imported base class run in its own module.
+del _DispatchTestCase

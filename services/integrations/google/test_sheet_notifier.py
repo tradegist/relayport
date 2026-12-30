@@ -100,7 +100,6 @@ class _SheetNotifierTestCase(QueueTestCase):
         self.start_relay()
         self.addCleanup(register_sheet_access, None)
         self.connection_id = self.connect_account()
-        # notify() reads the real time: the worker must agree with it.
         self.clock.now = int(time.time())
         self.google.calls.clear()
 
@@ -151,6 +150,9 @@ class _SheetNotifierTestCase(QueueTestCase):
             relay_id=IBKR, owner_id=record.owner_id,
             record_deliveries=send_kind == "regular", send_kind=send_kind,
         )
+        # notify() reads the real time, which can be a second later than the
+        # start of the test: what it queued would not be due yet.
+        self.clock.now = max(self.clock.now, int(time.time()))
 
     def work(self) -> None:
         self.work_until_idle(self.worker)
