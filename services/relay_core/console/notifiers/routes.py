@@ -11,7 +11,11 @@
                                       (optionally with an unsaved patch applied)
 
 Every change to a notifier is written to the store and then applied to the
-running relays — no restart.
+running relays — no restart. What a change needs from Google or from the user
+code sandbox is asked before the lock that guards changes (``checks.py``).
+
+An answer can hold the owner's code and the name of a file, so none may be
+cached.
 
 Every route acts for the signed-in user only. Notifiers and delivery rows
 are read and written through stores bound to that user
@@ -37,7 +41,10 @@ from relay_core.deliveries.trade_queue.notifier_changes import (
     end_waiting_trades_of_deleted_notifier,
     try_waiting_trades_at_once,
 )
+from relay_core.deliveries.trade_queue.store import OwnedTradeQueue
+from relay_core.encryption.stored_value import StoredValueError
 from relay_core.notifier.debug_inbox import debug_webhook_url
+from relay_core.notifier.google_sheet.record import GoogleSheetRecord
 from relay_core.notifier.queued_notifier import QueuedNotifier
 from relay_core.notifier.records import (
     NotifierRecord,
@@ -49,6 +56,7 @@ from relay_core.notifier.records import (
     row_from_record,
 )
 from relay_core.notifier.relay_scope import apply_notifiers
+from relay_core.notifier.webhook.record import WebhookRecord
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId, env_relay_id
 from relay_core.versioned_db import SchemaVersionError
@@ -59,6 +67,7 @@ from ..api import (
     ApiError,
     json_errors,
     json_response,
+    no_store,
     read_json,
     to_iso,
 )
@@ -66,17 +75,32 @@ from ..auth.middleware import get_signed_in_owner_id
 from ..models import (
     NotifierDeliverySummary,
     NotifierListResponse,
-    NotifierPatch,
+    NotifierProblem,
     NotifierTestResult,
+    NotifierView,
 )
 from ..state import CONSOLE_STATE_KEY, ConsoleState
+from .checks import (
+    CheckedPatch,
+    check_again_in_transaction,
+    check_create,
+    check_patch,
+    create_for_test,
+    patch_for_test,
+)
 from .conversion import apply_patch, record_from_create, to_view
 from .delivery_tester import send_test
+from .google_sheet_checks import enforce_change_limit, run_google_call
+from .google_sheet_conversion import CheckedSheetPatch
 from .parsing import parse_create, parse_patch
 
 log = logging.getLogger("console.notifiers.routes")
 
 _NOTIFIERS_PATH = f"{CONSOLE_API_PREFIX}/notifiers"
+
+_DEPLOYMENT_PROBLEM = (
+    "A problem of this RelayPort keeps the trades from being written. Its administrator was told"
+)
 
 
 def _list_sync(owner_id: OwnerId) -> list[NotifierRecord]:
@@ -110,6 +134,39 @@ def _summarise_deliveries_sync(
         for notifier_id, count in counts.items()
         if notifier_id in notifier_ids
     }
+
+
+def _find_last_problems_sync(
+    owner_id: OwnerId, records: Collection[NotifierRecord],
+) -> dict[str, NotifierProblem]:
+    """What last went wrong for each Google Sheet notifier, by its id.
+
+    Empty when the deliveries db cannot be read: the notifiers must still load.
+    """
+    notifier_ids = [record.id for record in records if isinstance(record, GoogleSheetRecord)]
+    if not notifier_ids:
+        return {}
+    problems: dict[str, NotifierProblem] = {}
+    try:
+        with connect_deliveries_db() as conn:
+            queue = OwnedTradeQueue(conn, owner_id)
+            for notifier_id in notifier_ids:
+                problem = queue.find_last_problem(notifier_id)
+                if problem is not None:
+                    problems[notifier_id] = NotifierProblem(
+                        message=(
+                            _DEPLOYMENT_PROBLEM if problem.is_of_deployment else problem.message
+                        ),
+                        at=to_iso(problem.at),
+                    )
+    except (sqlite3.Error, OSError, SchemaVersionError, StoredValueError):
+        log.exception("Console: cannot read what went wrong from the deliveries db")
+    return problems
+
+
+async def _to_current_view(record: NotifierRecord) -> NotifierView:
+    problems = await asyncio.to_thread(_find_last_problems_sync, record.owner_id, [record])
+    return to_view(record, problems.get(record.id))
 
 
 def _reject_unknown_relays(
@@ -152,6 +209,9 @@ def _create_sync(record: NotifierRecord) -> list[NotifierRecord]:
     # committed.
     build_notifier(record)
     with connect() as conn:
+        # Commits with the insert. An error before it leaves nothing.
+        conn.execute("BEGIN IMMEDIATE")
+        check_again_in_transaction(conn, record, None)
         notifiers = OwnedNotifiers(conn, record.owner_id)
         notifiers.insert_notifier(row_from_record(record))
         return load_records(notifiers.list_notifiers())
@@ -160,10 +220,10 @@ def _create_sync(record: NotifierRecord) -> list[NotifierRecord]:
 def _update_sync(
     owner_id: OwnerId,
     notifier_id: str,
-    patch: NotifierPatch,
+    checked: CheckedPatch,
     running: frozenset[RelayId],
 ) -> tuple[NotifierRecord, list[NotifierRecord]] | None:
-    """Apply *patch* and return the updated record plus the owner's notifiers.
+    """Apply *checked* and return the updated record plus the owner's notifiers.
 
     Read-modify-write on one connection; callers hold the mutation lock, so
     no other writer interleaves. Returns None when the owner has no such
@@ -171,9 +231,13 @@ def _update_sync(
 
     Raises:
         ApiError: When the patch scopes the notifier to an unknown relay,
-            or is for another type of notifier.
+            is for another type of notifier, or was checked against something
+            that changed meanwhile.
     """
+    patch = checked.patch if isinstance(checked, CheckedSheetPatch) else checked
     with connect() as conn:
+        # Commits with the update. An error before it leaves nothing.
+        conn.execute("BEGIN IMMEDIATE")
         notifiers = OwnedNotifiers(conn, owner_id)
         row = notifiers.get_notifier(notifier_id)
         if row is None:
@@ -183,7 +247,8 @@ def _update_sync(
             _reject_unknown_relays(
                 patch.relays, running, already_in_scope=stored.relays or (),
             )
-        updated = apply_patch(stored, patch, now=now_iso())
+        updated = apply_patch(stored, checked, now=now_iso())
+        check_again_in_transaction(conn, updated, stored)
         built = build_notifier(updated)
         if not notifiers.update_notifier(row_from_record(updated)):
             return None
@@ -213,6 +278,7 @@ def _delete_sync(owner_id: OwnerId, notifier_id: str) -> list[NotifierRecord] | 
     return records
 
 
+@no_store
 @json_errors
 async def handle_list_notifiers(request: web.Request) -> web.StreamResponse:
     """GET /notifiers"""
@@ -221,13 +287,15 @@ async def handle_list_notifiers(request: web.Request) -> web.StreamResponse:
     summaries = await asyncio.to_thread(
         _summarise_deliveries_sync, owner_id, {record.id for record in records},
     )
+    problems = await asyncio.to_thread(_find_last_problems_sync, owner_id, records)
     return json_response(NotifierListResponse(
-        notifiers=[to_view(record) for record in records],
+        notifiers=[to_view(record, problems.get(record.id)) for record in records],
         deliverySummaries=summaries,
         debugOverrideActive=bool(debug_webhook_url()),
     ))
 
 
+@no_store
 @json_errors
 async def handle_create_notifier(request: web.Request) -> web.StreamResponse:
     """POST /notifiers — store a notifier and start delivering to it."""
@@ -235,8 +303,9 @@ async def handle_create_notifier(request: web.Request) -> web.StreamResponse:
     owner_id = get_signed_in_owner_id(request)
     payload = parse_create(await read_json(request))
     _reject_unknown_relays(payload.relays, state.relays_of(owner_id).keys())
+    checked = await check_create(state, owner_id, payload)
     record = record_from_create(
-        payload, notifier_id=new_notifier_id(), owner_id=owner_id, now=now_iso(),
+        checked, notifier_id=new_notifier_id(), owner_id=owner_id, now=now_iso(),
     )
     async with state.mutation_lock:
         records = await asyncio.to_thread(_create_sync, record)
@@ -245,6 +314,7 @@ async def handle_create_notifier(request: web.Request) -> web.StreamResponse:
     return json_response(to_view(record), status=201)
 
 
+@no_store
 @json_errors
 async def handle_get_notifier(request: web.Request) -> web.StreamResponse:
     """GET /notifiers/{id}"""
@@ -253,9 +323,10 @@ async def handle_get_notifier(request: web.Request) -> web.StreamResponse:
     )
     if record is None:
         raise ApiError(404, "Notifier not found")
-    return json_response(to_view(record))
+    return json_response(await _to_current_view(record))
 
 
+@no_store
 @json_errors
 async def handle_update_notifier(request: web.Request) -> web.StreamResponse:
     """PATCH /notifiers/{id} — update a notifier and apply it at once."""
@@ -263,18 +334,23 @@ async def handle_update_notifier(request: web.Request) -> web.StreamResponse:
     owner_id = get_signed_in_owner_id(request)
     notifier_id = request.match_info["notifier_id"]
     patch = parse_patch(await read_json(request))
+    stored = await asyncio.to_thread(_get_sync, owner_id, notifier_id)
+    if stored is None:
+        raise ApiError(404, "Notifier not found")
+    checked = await check_patch(state, stored, patch)
     async with state.mutation_lock:
         result = await asyncio.to_thread(
-            _update_sync, owner_id, notifier_id, patch, frozenset(state.relays_of(owner_id)),
+            _update_sync, owner_id, notifier_id, checked, frozenset(state.relays_of(owner_id)),
         )
         if result is None:
             raise ApiError(404, "Notifier not found")
         updated, records = result
         apply_notifiers(state.relays.values(), owner_id=owner_id, records=records)
     log.info("Console: notifier updated")
-    return json_response(to_view(updated))
+    return json_response(await _to_current_view(updated))
 
 
+@no_store
 @json_errors
 async def handle_delete_notifier(request: web.Request) -> web.StreamResponse:
     """DELETE /notifiers/{id} — remove a notifier and stop delivering to it."""
@@ -310,6 +386,18 @@ def _find_test_payload_relay(
     return fallback, env_relay_id(fallback)
 
 
+async def _run_test(state: ConsoleState, record: NotifierRecord) -> NotifierTestResult:
+    """Send a test with *record*, in the threads its type uses."""
+    relay = _find_test_payload_relay(state, record)
+    match record:
+        case WebhookRecord():
+            return await asyncio.to_thread(send_test, record, *relay)
+        case GoogleSheetRecord():
+            enforce_change_limit(state, record.owner_id)
+            return await run_google_call(state, record.owner_id, send_test, record, *relay)
+
+
+@no_store
 @json_errors
 async def handle_test_unsaved(request: web.Request) -> web.StreamResponse:
     """POST /notifiers/test — test the submitted values without saving them."""
@@ -318,14 +406,12 @@ async def handle_test_unsaved(request: web.Request) -> web.StreamResponse:
     payload = parse_create(await read_json(request))
     _reject_unknown_relays(payload.relays, state.relays_of(owner_id).keys())
     record = record_from_create(
-        payload, notifier_id="unsaved", owner_id=owner_id, now=now_iso(),
+        create_for_test(payload), notifier_id="unsaved", owner_id=owner_id, now=now_iso(),
     )
-    result: NotifierTestResult = await asyncio.to_thread(
-        send_test, record, *_find_test_payload_relay(state, record),
-    )
-    return json_response(result)
+    return json_response(await _run_test(state, record))
 
 
+@no_store
 @json_errors
 async def handle_test_saved(request: web.Request) -> web.StreamResponse:
     """POST /notifiers/{id}/test — test a stored notifier.
@@ -347,11 +433,8 @@ async def handle_test_saved(request: web.Request) -> web.StreamResponse:
                 patch.relays, state.relays_of(owner_id).keys(),
                 already_in_scope=record.relays or (),
             )
-        record = apply_patch(record, patch, now=record.updated_at)
-    result: NotifierTestResult = await asyncio.to_thread(
-        send_test, record, *_find_test_payload_relay(state, record),
-    )
-    return json_response(result)
+        record = apply_patch(record, patch_for_test(record, patch), now=record.updated_at)
+    return json_response(await _run_test(state, record))
 
 
 def register_notifier_routes(router: web.UrlDispatcher) -> None:

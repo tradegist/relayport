@@ -2,9 +2,10 @@
 
     POST /relays/{relay_id}/fake-fill   — authenticated (Bearer API_TOKEN)
 
-Sends one made-up fill through the listener's real dispatch path (dedup,
-notify, delivery recording, mark), so a developer can watch how notifiers
-behave without a broker producing a trade.
+Sends made-up fills through the listener's real dispatch path (dedup, notify,
+delivery recording, mark), so a developer can watch how notifiers behave
+without a broker producing a trade. One by default; with ``count``, that many
+trades in one payload.
 
 The route is registered on the local stack, where the fill goes to the
 notifiers' own destinations, and on any stack while ``DEBUG_WEBHOOK_PATH``
@@ -15,7 +16,7 @@ does not exist (``relay_core.made_up_fills`` holds the rule).
 import asyncio
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
 from aiohttp import web
@@ -49,6 +50,8 @@ _REAL_TIME_SOURCE: dict[RelayName, Source] = {
     "kraken": "ws_execution",
 }
 
+MAX_FAKE_FILLS = 100
+
 _Identifier = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64),
 ]
@@ -68,12 +71,20 @@ class FakeFillRequest(BaseModel):
     price: float = Field(default=100.0, gt=0)
     # Omit both for a new trade each time. Repeat an execId to send the same
     # fill again: it is dropped by dedup once it has been marked processed.
+    # With a count above 1, each trade gets its number at the end of both.
     execId: _Identifier | None = None
     orderId: _Identifier | None = None
+    # How many trades, of one fill each, in one payload.
+    count: int = Field(default=1, ge=1, le=MAX_FAKE_FILLS)
 
 
-def build_fake_fill(broker: RelayName, request: FakeFillRequest) -> Fill:
-    """Build the fill a fake-fill request describes.
+def _number_suffix(request: FakeFillRequest, number: int) -> str:
+    """What tells the ids of trade *number* from the others: nothing for a single trade."""
+    return "" if request.count == 1 else f"-{number}"
+
+
+def build_fake_fills(broker: RelayName, request: FakeFillRequest) -> list[Fill]:
+    """Build the fills a fake-fill request describes, a second apart, the last one now.
 
     Unsigned magnitudes are passed for volume and cost: the ``Fill`` model
     signs them from ``side``, as it does for every adapter.
@@ -84,23 +95,37 @@ def build_fake_fill(broker: RelayName, request: FakeFillRequest) -> Fill:
     source = _REAL_TIME_SOURCE.get(broker)
     if source is None:
         raise RuntimeError(f"No fake-fill source is defined for broker {broker!r}")
+    now = datetime.now(UTC)
+    return [
+        Fill(
+            execId=f"{request.execId}{_number_suffix(request, number)}",
+            orderId=f"{request.orderId}{_number_suffix(request, number)}",
+            symbol=request.symbol,
+            assetClass="equity",
+            side=request.side,
+            orderType="market",
+            price=request.price,
+            volume=request.volume,
+            cost=request.price * request.volume,
+            fee=0.0,
+            timestamp=(now - timedelta(seconds=request.count - number)).strftime(
+                _TIMESTAMP_FORMAT,
+            ),
+            source=source,
+            currency="USD",
+            raw={"fakeFill": True},
+        )
+        for number in range(1, request.count + 1)
+    ]
+
+
+def with_ids(request: FakeFillRequest) -> FakeFillRequest:
+    """*request* with a new id for each one it leaves out."""
     suffix = uuid.uuid4().hex[:12]
-    return Fill(
-        execId=request.execId or f"FAKE-EXEC-{suffix}",
-        orderId=request.orderId or f"FAKE-ORDER-{suffix}",
-        symbol=request.symbol,
-        assetClass="equity",
-        side=request.side,
-        orderType="market",
-        price=request.price,
-        volume=request.volume,
-        cost=request.price * request.volume,
-        fee=0.0,
-        timestamp=datetime.now(UTC).strftime(_TIMESTAMP_FORMAT),
-        source=source,
-        currency="USD",
-        raw={"fakeFill": True},
-    )
+    return request.model_copy(update={
+        "execId": request.execId or f"FAKE-EXEC-{suffix}",
+        "orderId": request.orderId or f"FAKE-ORDER-{suffix}",
+    })
 
 
 def _describe_validation_error(exc: ValidationError) -> str:
@@ -111,7 +136,7 @@ def _describe_validation_error(exc: ValidationError) -> str:
 
 
 async def handle_fake_fill(request: web.Request) -> web.Response:
-    """POST /relays/{relay_id}/fake-fill — dispatch one made-up fill."""
+    """POST /relays/{relay_id}/fake-fill — dispatch made-up fills."""
     relay_id = RelayId(request.match_info["relay_id"])
     relay = request.app[_RELAYS_KEY].get(relay_id)
     if relay is None:
@@ -127,26 +152,33 @@ async def handle_fake_fill(request: web.Request) -> web.Response:
             {"error": "Request body must be valid JSON"}, status=400,
         )
     try:
-        fake_fill_request = FakeFillRequest.model_validate(body)
+        fake_fill_request = with_ids(FakeFillRequest.model_validate(body))
     except ValidationError as exc:
         return web.json_response(
             {"error": f"Invalid fake fill — {_describe_validation_error(exc)}"}, status=400,
         )
 
     try:
-        fill = build_fake_fill(relay.broker, fake_fill_request)
+        fills = build_fake_fills(relay.broker, fake_fill_request)
     except Exception:
         log.exception("Fake fill for relay %s could not be built", relay_id)
         return web.json_response({"error": "Internal server error"}, status=500)
 
-    ids = {"relay": relay.id, "execId": fill.execId, "orderId": fill.orderId}
+    # Sent again with the same count, they give the same fills.
+    ids: dict[str, object] = {
+        "relay": relay.id, "execId": fake_fill_request.execId,
+        "orderId": fake_fill_request.orderId,
+    }
+    if fake_fill_request.count > 1:
+        ids["count"] = fake_fill_request.count
     log.warning(
-        "Fake fill for relay %s: %s %s execId=%s",
-        relay.id, fill.side.value, fill.symbol, fill.execId,
+        "Fake fill for relay %s: %d x %s %s execId=%s",
+        relay.id, len(fills), fake_fill_request.side.value, fake_fill_request.symbol,
+        fake_fill_request.execId,
     )
     try:
         # Dedup, notify and mark run in one worker thread, as for a real fill.
-        await asyncio.to_thread(send_made_up_fills_and_mark, relay.id, [fill])
+        await asyncio.to_thread(send_made_up_fills_and_mark, relay.id, fills)
     except NotificationError:
         # notify() already logged each notifier's failure.
         return web.json_response({

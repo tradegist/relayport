@@ -11,6 +11,7 @@ import sqlite3
 TRADE_QUEUE_TABLES = frozenset({
     "trade_queue_parts",
     "trade_queue_seen_trades",
+    "trade_queue_direct_sends",
     "trade_queue_notifiers",
     "trade_queue_emails",
     "user_code_runs",
@@ -56,6 +57,21 @@ def create_trade_queue_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS trade_queue_seen_trades_by_time"
         " ON trade_queue_seen_trades (seen_at)"
+    )
+    # The direct sends in a row of one trade that got no answer, the one that
+    # may be going on included. By trade and not by delivery: an engine often
+    # sends the same trade again under another delivery id. An answer deletes
+    # the row; it stays when the trade was given up.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS trade_queue_direct_sends ("
+        "  owner_id TEXT NOT NULL,"
+        "  relay_id TEXT NOT NULL,"
+        "  notifier_id TEXT NOT NULL,"
+        "  trade_hash TEXT NOT NULL,"
+        "  unanswered_send_count INTEGER NOT NULL,"
+        "  last_sent_at INTEGER NOT NULL,"
+        "  PRIMARY KEY (owner_id, relay_id, notifier_id, trade_hash)"
+        ")"
     )
     # What the queue knows about a notifier as a whole.
     #   try_round  — goes up when the owner saves the notifier: a failure of

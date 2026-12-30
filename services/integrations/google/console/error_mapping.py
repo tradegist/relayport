@@ -20,8 +20,15 @@ from integrations.google.errors import (
     SignInOverlapsDisconnectError,
     WrongAccountError,
 )
+from integrations.google.user_messages import (
+    ACCESS_ENDED,
+    CLIENT_REFUSED,
+    GOOGLE_NOT_SET_UP,
+    GOOGLE_UNAVAILABLE,
+)
 from relay_core.console.api import ApiError
 from relay_core.console.call_queue import CallQueueFullError
+from relay_core.console.google_calls import QUEUE_FULL_MESSAGE, QUEUE_RETRY_AFTER_S
 from relay_core.console_db.google_connections import (
     OwnerNotFoundError,
     TooManyGoogleConnectionsError,
@@ -33,9 +40,6 @@ log = logging.getLogger("console.google")
 # else's, for a code Google refuses, and for a sign-in that a disconnect
 # overlapped: the disconnect can be another user's, which no answer may tell.
 SIGN_IN_NOT_VALID = "This Google sign-in is no longer valid. Start it again"
-
-# Sent with a 429 when every place is taken: a call lasts a few seconds.
-_QUEUE_RETRY_AFTER_S = 5
 
 
 @contextlib.contextmanager
@@ -71,24 +75,19 @@ def google_errors_as_api_errors() -> Iterator[None]:
     except SignInOverlapsDisconnectError:
         raise ApiError(400, SIGN_IN_NOT_VALID) from None
     except ConnectionEndedError:
-        raise ApiError(
-            409, "RelayPort no longer has access to this Google account. Reconnect it",
-        ) from None
+        raise ApiError(409, ACCESS_ENDED) from None
     except GoogleNotConfiguredError:
-        raise ApiError(409, "Google is not set up on this RelayPort") from None
+        raise ApiError(409, GOOGLE_NOT_SET_UP) from None
     except OwnerNotFoundError:
         raise ApiError(401, "Not signed in") from None
     except GoogleClientRefusedError:
         # Logged, and the host told, where it was found.
-        raise ApiError(
-            502, "Google refuses this RelayPort. Its administrator was told",
-        ) from None
+        raise ApiError(502, CLIENT_REFUSED) from None
     except GoogleUnavailableError as exc:
         log.warning("Google could not be used: %s", exc)
-        raise ApiError(502, "Google did not answer as expected. Try again later") from None
+        raise ApiError(502, GOOGLE_UNAVAILABLE) from None
     except CallQueueFullError:
         log.warning("Request refused: too many calls to Google in progress")
         raise ApiError(
-            429, "Too many requests at the moment. Try again in a few seconds",
-            headers={"Retry-After": str(_QUEUE_RETRY_AFTER_S)},
+            429, QUEUE_FULL_MESSAGE, headers={"Retry-After": str(QUEUE_RETRY_AFTER_S)},
         ) from None

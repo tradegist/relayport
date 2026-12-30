@@ -55,6 +55,7 @@ def main() -> None:
     p.add_argument("--price", type=float, help="Unit price (default: 100)")
     p.add_argument("--exec-id", help="Execution id (default: generated) — repeat one to send the same fill again")
     p.add_argument("--order-id", help="Order id (default: generated)")
+    p.add_argument("--count", type=int, help="How many trades, in one payload (default: 1, at most 100)")
     p.add_argument("--env", default="local", choices=["local", "prod"],
                    help="Stack to send to (default: local; DEFAULT_CLI_ENV is ignored)")
 

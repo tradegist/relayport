@@ -10,9 +10,10 @@ from env by each backend's ``from_env()``.
 
 What is common to every type is here and in ``base_record.py``. What is
 specific to one type is in its own package (``webhook/record.py``). Adding a
-type means its package with a record class, joined into the
-``NotifierRecord`` union, and a branch for it in ``record_from_row`` and
-``build_notifier``.
+type means its name in ``base_record.NotifierType``, its package with a
+record class, joined into the ``NotifierRecord`` union, and a branch for it
+in ``record_from_row`` and ``build_notifier``: mypy fails where one is
+missing.
 """
 
 import uuid
@@ -23,10 +24,16 @@ from pydantic import ValidationError
 from relay_core.console_db.notifiers import NotifierRow, StoreCorruptError
 
 from .base import BaseNotifier
+from .base_record import find_notifier_type
+from .google_sheet.record import (
+    GoogleSheetRecord,
+    build_google_sheet_notifier,
+    google_sheet_record_from_row,
+)
 from .webhook.record import WebhookRecord, build_webhook_notifier, webhook_record_from_row
 
 # Union alias — grows as notifier backends are added.
-NotifierRecord = WebhookRecord
+NotifierRecord = WebhookRecord | GoogleSheetRecord
 
 
 def now_iso() -> str:
@@ -45,15 +52,20 @@ def record_from_row(row: NotifierRow) -> NotifierRecord:
             never includes stored values, and the Pydantic error is not
             chained — its text echoes the input, which holds secrets.
     """
+    notifier_type = find_notifier_type(row.type)
+    if notifier_type is None:
+        raise StoreCorruptError(f"Notifier {row.id}: unknown type {row.type!r}")
     try:
-        if row.type == WebhookRecord.type:
-            return webhook_record_from_row(row)
+        match notifier_type:
+            case "webhook":
+                return webhook_record_from_row(row)
+            case "google_sheet":
+                return google_sheet_record_from_row(row)
     except ValidationError as exc:
         raise StoreCorruptError(
             f"Notifier {row.id}: stored configuration is invalid "
             f"({exc.error_count()} validation error(s))"
         ) from None
-    raise StoreCorruptError(f"Notifier {row.id}: unknown type {row.type!r}")
 
 
 def row_from_record(record: NotifierRecord) -> NotifierRow:
@@ -79,3 +91,5 @@ def build_notifier(record: NotifierRecord) -> BaseNotifier:
     match record:
         case WebhookRecord():
             return build_webhook_notifier(record)
+        case GoogleSheetRecord():
+            return build_google_sheet_notifier(record)

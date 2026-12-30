@@ -83,7 +83,7 @@ def _record_from_env_config(
     *,
     now: str,
     owner_id: OwnerId,
-) -> NotifierRecord:
+) -> WebhookRecord:
     scope = "all relays" if relay_names is None else ", ".join(relay_names)
     try:
         # An env config may omit the target while DEBUG_WEBHOOK_PATH is set.
@@ -121,7 +121,7 @@ def _record_from_env_config(
 
 def records_from_env(
     relay_names: list[RelayName], *, now: str, owner_id: OwnerId,
-) -> list[NotifierRecord]:
+) -> list[WebhookRecord]:
     """Translate the env notifier configuration into *owner_id*'s store records.
 
     Mirrors the registry's resolution (relay prefix, then the generic

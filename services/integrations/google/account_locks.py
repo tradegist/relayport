@@ -9,6 +9,8 @@ import contextlib
 import threading
 from collections.abc import Iterator
 
+from .errors import GoogleUnavailableError
+
 
 class AccountLocks:
     """Locks named by the keyed hash of a Google account id.
@@ -22,14 +24,22 @@ class AccountLocks:
         self._locks: dict[str, tuple[threading.Lock, int]] = {}
 
     @contextlib.contextmanager
-    def hold(self, account_hash: str) -> Iterator[None]:
-        """Hold the lock of one account. Blocks until it is free."""
+    def hold(self, account_hash: str, *, wait_limit_s: float | None = None) -> Iterator[None]:
+        """Hold the lock of one account. Blocks until it is free.
+
+        Raises:
+            GoogleUnavailableError: When it is not within *wait_limit_s*.
+        """
         with self._guard:
             lock, user_count = self._locks.get(account_hash, (threading.Lock(), 0))
             self._locks[account_hash] = (lock, user_count + 1)
         try:
-            with lock:
+            if not lock.acquire(timeout=-1 if wait_limit_s is None else wait_limit_s):
+                raise GoogleUnavailableError("another operation on the account takes too long")
+            try:
                 yield
+            finally:
+                lock.release()
         finally:
             with self._guard:
                 lock, user_count = self._locks[account_hash]

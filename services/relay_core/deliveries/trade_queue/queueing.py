@@ -26,7 +26,7 @@ from shared import RelayName, Trade
 
 from ..store import DeliveryKey, init_db
 from .limits import MAX_WAITING_BYTES, MAX_WAITING_TRADES
-from .store import OwnedTradeQueue, TradesToQueue
+from .store import OwnedTradeQueue, SendEnd, TradesToQueue
 
 log = logging.getLogger("deliveries.trade_queue")
 
@@ -115,7 +115,7 @@ class TradeQueueDispatch:
 
         None when the delivery is already handled for that notifier (its
         trades wait in the queue or were written, or the relay gave up on
-        it): nothing is to be sent, and its row must be left as it is. All
+        them): nothing is to be sent, and its row must be left as it is. All
         the trades for a replay.
         """
         if self._dispatched.replay_id:
@@ -129,7 +129,71 @@ class TradeQueueDispatch:
         except sqlite3.Error as exc:
             raise self._not_queued("read the trade queue", exc) from exc
 
-    def remember_trades_sent_directly(self, notifier_id: str, trades: Sequence[Trade]) -> None:
+    def give_up_unanswered_trades(
+        self, notifier_id: str, notifier_name: str, trades: Sequence[Trade],
+    ) -> list[Trade]:
+        """Record as lost those of *trades* that were sent too often without an answer.
+
+        Returns the others. All of them for a replay: its sends are not
+        counted, because its trades may be sent again any number of times.
+
+        Raises:
+            TradesNotQueuedError: The counts could not be read. Nothing may
+                be sent.
+        """
+        if self._dispatched.replay_id:
+            return list(trades)
+        if self._queue is None:
+            raise self._not_queued("write the trade queue", None)
+        try:
+            return self._queue.give_up_unanswered_trades(
+                self._key(notifier_id), self._dispatched.broker, trades,
+                notifier_name=notifier_name, now=int(self._clock()),
+            )
+        except sqlite3.Error as exc:
+            raise self._not_queued("write the trade queue", exc) from exc
+
+    def begin_direct_send(self, notifier_id: str, trades: Sequence[Trade]) -> None:
+        """Commit that *trades* are about to be sent directly.
+
+        Raises:
+            TradesNotQueuedError: It could not be committed. Nothing may be
+                sent: it would not be counted.
+        """
+        if self._dispatched.replay_id:
+            return
+        if self._queue is None:
+            raise self._not_queued("write the trade queue", None)
+        try:
+            self._queue.begin_direct_send(
+                self._key(notifier_id), self._dispatched.broker, trades, now=int(self._clock()),
+            )
+        except sqlite3.Error as exc:
+            raise self._not_queued("write the trade queue", exc) from exc
+
+    def end_direct_send(
+        self, notifier_id: str, notifier_name: str, trades: Sequence[Trade], end: SendEnd,
+    ) -> int:
+        """Record how a direct send that did not write *trades* ended.
+
+        Returns how many of them are given up. Logs when it cannot: the send
+        then stays counted as one without an answer.
+        """
+        if self._dispatched.replay_id or self._queue is None:
+            return 0
+        try:
+            return self._queue.end_direct_send(
+                self._key(notifier_id), self._dispatched.broker, trades, end,
+                notifier_name=notifier_name, now=int(self._clock()),
+            )
+        except sqlite3.Error as exc:
+            log.error(
+                "Delivery %s: how a direct send of notifier %s ended could not be recorded (%s)",
+                self._dispatched.delivery_id, notifier_id, type(exc).__name__,
+            )
+            return 0
+
+    def record_trades_sent_directly(self, notifier_id: str, trades: Sequence[Trade]) -> None:
         """Record that a direct send wrote *trades*. Logs when it cannot.
 
         Not for a replay, whose trades may be sent again any number of times.
@@ -139,7 +203,7 @@ class TradeQueueDispatch:
         try:
             if self._queue is None:
                 raise self._not_queued("write the trade queue", None)
-            self._queue.remember_trades_sent_directly(
+            self._queue.record_trades_sent_directly(
                 self._key(notifier_id), self._dispatched.broker, trades, now=int(self._clock()),
             )
         except (sqlite3.Error, TradesNotQueuedError) as exc:

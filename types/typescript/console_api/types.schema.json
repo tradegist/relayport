@@ -1,10 +1,91 @@
 {
   "$defs": {
+    "GoogleSheetChoice": {
+      "additionalProperties": false,
+      "description": "What the user chooses. The browser sends it, so nothing in it is trusted.",
+      "properties": {
+        "connectionId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "fileId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tabId": {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sandboxCode": {
+          "type": "string"
+        },
+        "keepUnsentDays": {
+          "maximum": 30,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "connectionId",
+        "fileId",
+        "tabId",
+        "sandboxCode",
+        "keepUnsentDays"
+      ],
+      "title": "GoogleSheetChoice",
+      "type": "object"
+    },
+    "GoogleSheetNotifierCreate": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "google_sheet",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "relays": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settings": {
+          "$ref": "#/$defs/GoogleSheetChoice"
+        }
+      },
+      "required": [
+        "type",
+        "name",
+        "enabled",
+        "relays",
+        "settings"
+      ],
+      "title": "GoogleSheetNotifierCreate",
+      "type": "object"
+    },
     "WebhookNotifierCreate": {
       "additionalProperties": false,
       "properties": {
         "type": {
-          "$ref": "#/$defs/NotifierType"
+          "const": "webhook",
+          "type": "string"
         },
         "name": {
           "maxLength": 80,
@@ -100,6 +181,7 @@
     "NotifierCreate": {
       "discriminator": {
         "mapping": {
+          "google_sheet": "#/$defs/GoogleSheetNotifierCreate",
           "webhook": "#/$defs/WebhookNotifierCreate"
         },
         "propertyName": "type"
@@ -107,15 +189,59 @@
       "oneOf": [
         {
           "$ref": "#/$defs/WebhookNotifierCreate"
+        },
+        {
+          "$ref": "#/$defs/GoogleSheetNotifierCreate"
         }
       ]
+    },
+    "GoogleSheetNotifierPatch": {
+      "additionalProperties": false,
+      "description": "Partial update. Omitted fields keep their stored value.\n\n``settings`` replaces the whole choice when present. Only what changed in\nit is checked again.",
+      "properties": {
+        "type": {
+          "const": "google_sheet",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 80,
+          "minLength": 1,
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "relays": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "settings": {
+          "$ref": "#/$defs/GoogleSheetChoice"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "GoogleSheetNotifierPatch",
+      "type": "object"
     },
     "WebhookNotifierPatch": {
       "additionalProperties": false,
       "description": "Partial update. Omitted fields keep their stored value.\n\n``type`` is required and must be the stored one. ``relays``\ndistinguishes omitted (keep) from explicit ``null`` (every relay).\n``settings`` replaces the whole settings object when present.",
       "properties": {
         "type": {
-          "$ref": "#/$defs/NotifierType"
+          "const": "webhook",
+          "type": "string"
         },
         "name": {
           "maxLength": 80,
@@ -179,6 +305,7 @@
     "NotifierPatch": {
       "discriminator": {
         "mapping": {
+          "google_sheet": "#/$defs/GoogleSheetNotifierPatch",
           "webhook": "#/$defs/WebhookNotifierPatch"
         },
         "propertyName": "type"
@@ -186,8 +313,138 @@
       "oneOf": [
         {
           "$ref": "#/$defs/WebhookNotifierPatch"
+        },
+        {
+          "$ref": "#/$defs/GoogleSheetNotifierPatch"
         }
       ]
+    },
+    "GoogleSheetNotifierView": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "google_sheet",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "relays": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settings": {
+          "$ref": "#/$defs/GoogleSheetSettings"
+        },
+        "lastProblem": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifierProblem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "updatedAt": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "name",
+        "enabled",
+        "relays",
+        "settings",
+        "lastProblem",
+        "createdAt",
+        "updatedAt"
+      ],
+      "title": "GoogleSheetNotifierView",
+      "type": "object"
+    },
+    "GoogleSheetSettings": {
+      "additionalProperties": false,
+      "description": "The user's choice, with the names Google gave when it was checked.",
+      "properties": {
+        "connectionId": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "fileId": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "tabId": {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sandboxCode": {
+          "type": "string"
+        },
+        "keepUnsentDays": {
+          "maximum": 30,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "fileName": {
+          "type": "string"
+        },
+        "tabName": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "connectionId",
+        "fileId",
+        "tabId",
+        "sandboxCode",
+        "keepUnsentDays",
+        "fileName",
+        "tabName"
+      ],
+      "title": "GoogleSheetSettings",
+      "type": "object"
+    },
+    "NotifierProblem": {
+      "additionalProperties": false,
+      "description": "Why a notifier's trades are not all written, in words for its owner.",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "message",
+        "at"
+      ],
+      "title": "NotifierProblem",
+      "type": "object"
     },
     "SecretStatus": {
       "additionalProperties": false,
@@ -221,7 +478,8 @@
           "type": "string"
         },
         "type": {
-          "$ref": "#/$defs/NotifierType"
+          "const": "webhook",
+          "type": "string"
         },
         "name": {
           "type": "string"
@@ -289,6 +547,7 @@
     "NotifierView": {
       "discriminator": {
         "mapping": {
+          "google_sheet": "#/$defs/GoogleSheetNotifierView",
           "webhook": "#/$defs/WebhookNotifierView"
         },
         "propertyName": "type"
@@ -296,6 +555,9 @@
       "oneOf": [
         {
           "$ref": "#/$defs/WebhookNotifierView"
+        },
+        {
+          "$ref": "#/$defs/GoogleSheetNotifierView"
         }
       ]
     },
@@ -351,6 +613,7 @@
           "items": {
             "discriminator": {
               "mapping": {
+                "google_sheet": "#/$defs/GoogleSheetNotifierView",
                 "webhook": "#/$defs/WebhookNotifierView"
               },
               "propertyName": "type"
@@ -358,6 +621,9 @@
             "oneOf": [
               {
                 "$ref": "#/$defs/WebhookNotifierView"
+              },
+              {
+                "$ref": "#/$defs/GoogleSheetNotifierView"
               }
             ]
           },
@@ -1249,6 +1515,13 @@
       "title": "ConsoleErrorResponse",
       "type": "object"
     },
+    "NotifierType": {
+      "enum": [
+        "google_sheet",
+        "webhook"
+      ],
+      "type": "string"
+    },
     "RelayName": {
       "enum": [
         "ibkr",
@@ -1263,12 +1536,6 @@
         "flex",
         "rest_poll",
         "ws_execution"
-      ],
-      "type": "string"
-    },
-    "NotifierType": {
-      "enum": [
-        "webhook"
       ],
       "type": "string"
     },
@@ -1307,6 +1574,15 @@
     },
     {
       "$ref": "#/$defs/WebhookNotifierView"
+    },
+    {
+      "$ref": "#/$defs/GoogleSheetNotifierCreate"
+    },
+    {
+      "$ref": "#/$defs/GoogleSheetNotifierPatch"
+    },
+    {
+      "$ref": "#/$defs/GoogleSheetNotifierView"
     },
     {
       "$ref": "#/$defs/NotifierListResponse"

@@ -35,6 +35,7 @@ def build_request_body(args: argparse.Namespace) -> dict[str, object]:
         ("price", "price"),
         ("exec_id", "execId"),
         ("order_id", "orderId"),
+        ("count", "count"),
     ):
         value = getattr(args, option, None)
         if value is not None:
@@ -46,7 +47,8 @@ def run(args: argparse.Namespace) -> None:
     # The stack comes from --env alone (default local): DEFAULT_CLI_ENV=prod
     # must not turn a bare `make fake-fill` into a made-up trade on the droplet.
     load_env_of_stack(args.env)
-    print(f"Sending a fake {args.side} fill to relay {args.relay} [{args.env}]...")
+    fills = "fill" if args.count in (None, 1) else f"fills ({args.count})"
+    print(f"Sending fake {args.side} {fills} to relay {args.relay} [{args.env}]...")
 
     data = call_relayport_api(
         f"/relays/{args.relay}/fake-fill",

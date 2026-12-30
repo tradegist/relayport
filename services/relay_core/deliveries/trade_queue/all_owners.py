@@ -195,14 +195,19 @@ def prune_trade_queue_of_all_owners(
 ) -> None:
     """Delete what the queue no longer needs, for every owner. Commits.
 
-    The hashes of the trades it saw, after *seen_trade_days*: an engine
-    sends a trade again within hours, not weeks. The numbers of the runs of
+    The hashes of the trades it saw and the counts of their direct sends,
+    after *seen_trade_days*: an engine sends a trade again within hours, not
+    weeks. The numbers of the runs of
     users' code, after *code_run_days* and beyond ``MAX_CODE_RUNS_PER_OWNER``
     per owner.
     """
     with write_transaction(conn):
         conn.execute(
             "DELETE FROM trade_queue_seen_trades WHERE seen_at < ?",
+            (now - seen_trade_days * 86400,),
+        )
+        conn.execute(
+            "DELETE FROM trade_queue_direct_sends WHERE last_sent_at < ?",
             (now - seen_trade_days * 86400,),
         )
         conn.execute(

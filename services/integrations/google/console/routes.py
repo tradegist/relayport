@@ -38,7 +38,7 @@ from relay_core.console.api import (
 )
 from relay_core.console.attempt_limit import AttemptLimit
 from relay_core.console.auth.middleware import SESSION_REQUEST_KEY, get_signed_in_owner_id
-from relay_core.console.call_queue import CallQueue
+from relay_core.console.google_calls import FILE_CHECK_LIMIT_MESSAGE
 from relay_core.console.models import (
     GoogleConnectionListResponse,
     GoogleConnectionView,
@@ -51,6 +51,7 @@ from relay_core.console.models import (
     GoogleTabsRequest,
     GoogleTabsResponse,
 )
+from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.console_db.google_connections import GoogleConnectionRow
 
 from .error_mapping import SIGN_IN_NOT_VALID, google_errors_as_api_errors
@@ -67,12 +68,6 @@ log = logging.getLogger("console.google.routes")
 _GOOGLE_PATH = f"{CONSOLE_API_PREFIX}/google"
 
 MAX_SIGN_INS_PER_HOUR = 10
-MAX_TAB_LISTS_PER_MINUTE = 5
-
-# The calls to Google. Per owner, those that run and those that wait together.
-MAX_CONCURRENT_CALLS = 4
-MAX_WAITING_CALLS = 8
-MAX_CALLS_PER_OWNER = 3
 
 
 @dataclass(frozen=True, slots=True)
@@ -83,10 +78,8 @@ class _GoogleState:
     # None when this deployment has no Google client.
     settings: GoogleSignInSettings | None
     pending_sign_ins: PendingSignIns
-    calls: CallQueue
-    # Both by owner.
+    # By owner.
     sign_in_limit: AttemptLimit
-    tab_list_limit: AttemptLimit
 
 
 _GOOGLE_STATE_KEY: web.AppKey[_GoogleState] = web.AppKey("console_google")
@@ -178,7 +171,7 @@ async def handle_sign_in_complete(request: web.Request) -> web.StreamResponse:
 
     # No ``await`` from here to the start of the call: the ``state`` is used
     # up only when the call has its place, and by one request only.
-    state.calls.refuse_if_full(owner_id)
+    request.app[CONSOLE_STATE_KEY].google_calls.refuse_if_full(owner_id)
     pending = state.pending_sign_ins.take(body.state, requester, now=time.monotonic())
     if pending is None:
         raise ApiError(400, SIGN_IN_NOT_VALID)
@@ -187,14 +180,14 @@ async def handle_sign_in_complete(request: web.Request) -> web.StreamResponse:
         return_address=settings.return_address, began_at=pending.began_at,
     )
     if pending.reconnected_id is not None:
-        row = await state.calls.start(
+        row = await request.app[CONSOLE_STATE_KEY].google_calls.start(
             owner_id, state.connections.reconnect_account, owner_id, code,
             connection_id=pending.reconnected_id,
         )
         return json_response(GoogleSignInResult(connection=_to_view(row), spreadsheet=None))
     if body.fileId is None:
         raise FileRefusedError("No Google Sheet was chosen. Start again and choose one")
-    row, spreadsheet = await state.calls.start(
+    row, spreadsheet = await request.app[CONSOLE_STATE_KEY].google_calls.start(
         owner_id, state.connections.connect_account, owner_id, code, file_id=body.fileId,
     )
     return json_response(GoogleSignInResult(
@@ -231,7 +224,7 @@ async def handle_disconnect(request: web.Request) -> web.StreamResponse:
     owner_id = get_signed_in_owner_id(request)
     loop = asyncio.get_running_loop()
     deleted: asyncio.Future[None] = loop.create_future()
-    call = state.calls.start(
+    call = request.app[CONSOLE_STATE_KEY].google_calls.start(
         owner_id, state.connections.disconnect, owner_id, request.match_info["connection_id"],
         on_deleted=lambda: loop.call_soon_threadsafe(deleted.set_result, None),
     )
@@ -253,8 +246,10 @@ async def handle_get_tabs(request: web.Request) -> web.StreamResponse:
     state = request.app[_GOOGLE_STATE_KEY]
     owner_id = get_signed_in_owner_id(request)
     body = parse_model(GoogleTabsRequest, await read_json(request))
-    enforce_limit(state.tab_list_limit, owner_id, "Too many requests — try again in a minute")
-    spreadsheet, tabs = await state.calls.start(
+    enforce_limit(
+        request.app[CONSOLE_STATE_KEY].google_file_check_limit, owner_id, FILE_CHECK_LIMIT_MESSAGE,
+    )
+    spreadsheet, tabs = await request.app[CONSOLE_STATE_KEY].google_calls.start(
         owner_id, state.connections.get_spreadsheet_tabs,
         owner_id, request.match_info["connection_id"], body.fileId,
     )
@@ -279,23 +274,12 @@ def register_google_routes(
     They exist without a Google client too: accounts connected earlier can
     still be listed and disconnected.
     """
-    calls = CallQueue(
-        max_concurrent=MAX_CONCURRENT_CALLS, max_waiting=MAX_WAITING_CALLS,
-        max_per_owner=MAX_CALLS_PER_OWNER, thread_name_prefix="google",
-    )
     app[_GOOGLE_STATE_KEY] = _GoogleState(
         connections=connections,
         settings=settings,
         pending_sign_ins=PendingSignIns(),
-        calls=calls,
         sign_in_limit=AttemptLimit(MAX_SIGN_INS_PER_HOUR, 3600),
-        tab_list_limit=AttemptLimit(MAX_TAB_LISTS_PER_MINUTE, 60),
     )
-
-    async def close_calls(_: web.Application) -> None:
-        calls.close()
-
-    app.on_cleanup.append(close_calls)
     app.router.add_post(f"{_GOOGLE_PATH}/sign-in", handle_sign_in)
     app.router.add_post(f"{_GOOGLE_PATH}/sign-in/complete", handle_sign_in_complete)
     app.router.add_get(f"{_GOOGLE_PATH}/connections", handle_list_connections)

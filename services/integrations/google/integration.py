@@ -1,4 +1,4 @@
-"""What Google adds to the relay process: its endpoints and the weekly refresh."""
+"""What Google adds to the relay process: its endpoints, the weekly refresh, writing to sheets."""
 
 import functools
 
@@ -7,16 +7,18 @@ from relay_core.integration import Integration
 from .connections import GoogleConnections
 from .console.routes import register_google_routes
 from .console.settings import get_google_sign_in_settings
+from .sheet_access import GoogleSheetAccess
 from .weekly_refresh import run_weekly_refresh
 
 
 def build_google_integration() -> Integration:
     """Read the settings and build what the process runs.
 
-    The endpoints and the weekly refresh share one ``GoogleConnections``,
-    because its locks and access tokens are in memory. Without a Google
-    client nothing is refreshed, and the endpoints can still list and
-    disconnect accounts connected earlier.
+    The endpoints, the weekly refresh and the notifiers share one
+    ``GoogleConnections``, because its locks and access tokens are in memory.
+    Without a Google client nothing is refreshed, the endpoints can still
+    list and disconnect accounts connected earlier, and a notifier that is
+    stored says that Google is not set up.
 
     Raises:
         SystemExit: When the Google settings are incomplete or invalid.
@@ -31,4 +33,5 @@ def build_google_integration() -> Integration:
         background_jobs=(
             () if settings is None else (functools.partial(run_weekly_refresh, connections),)
         ),
+        sheet_access=GoogleSheetAccess(connections),
     )

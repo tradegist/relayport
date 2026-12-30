@@ -21,6 +21,13 @@ from pydantic import (
 )
 from pydantic.config import JsonDict
 
+from relay_core.notifier.base_record import NotifierType
+from relay_core.notifier.google_sheet.settings import (
+    GoogleConnectionId,
+    GoogleFileId,
+    GoogleSheetChoice,
+    GoogleSheetSettings,
+)
 from relay_core.notifier.webhook.settings import (
     SigningSecret,
     WebhookSecrets,
@@ -32,11 +39,6 @@ from relay_core.user_code_sandbox.reply import Cell
 from shared import RelayName, Source, Trade
 
 from .auth.settings import MAX_PASSWORD_LENGTH
-
-# Grows as notifier backends are added. Each backend's models pin their own
-# single-value ``Literal`` so the per-type models can form a discriminated
-# union on ``type``.
-NotifierType = Literal["webhook"]
 
 _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 
@@ -99,7 +101,8 @@ class SecretStatus(BaseModel):
 
 # ── What every notifier type shares ──────────────────────────────────
 #
-# Each type subclasses these with its own ``type``, ``settings`` and
+# Each type subclasses these with its own ``type`` (a single-value ``Literal``,
+# which tells the members of the unions below apart), ``settings`` and
 # ``secrets``. They are not exported: a generated type lists every field.
 
 
@@ -217,12 +220,66 @@ class WebhookNotifierView(_NotifierViewBase):
     updatedAt: str
 
 
+# ── Google Sheet notifier ────────────────────────────────────────────
+
+
+class NotifierProblem(BaseModel):
+    """Why a notifier's trades are not all written, in words for its owner."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Can quote the user's code or a trade.
+    message: str = Field(repr=False)
+    # ISO-8601 UTC.
+    at: str
+
+
+class GoogleSheetNotifierCreate(_NotifierCreateBase):
+    # No validation error may quote the code or an id.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    type: Literal["google_sheet"]
+    # The relay checks all of it: the account, the file, the tab and the code.
+    settings: GoogleSheetChoice
+
+
+class GoogleSheetNotifierPatch(_NotifierPatchBase):
+    """Partial update. Omitted fields keep their stored value.
+
+    ``settings`` replaces the whole choice when present. Only what changed in
+    it is checked again.
+    """
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    type: Literal["google_sheet"]
+    settings: GoogleSheetChoice | None = Field(
+        default=None, json_schema_extra=_non_null_json_schema,
+    )
+
+
+class GoogleSheetNotifierView(_NotifierViewBase):
+    type: Literal["google_sheet"]
+    settings: GoogleSheetSettings
+    # What last went wrong. Null when nothing did since the last success, and
+    # when the deliveries db cannot be read.
+    lastProblem: NotifierProblem | None
+    createdAt: str
+    updatedAt: str
+
+
 # Unions told apart by ``type`` — they grow as notifier backends are added.
 # Parse one with ``notifiers.parsing``, which keeps the field paths of its
 # errors free of the union's own.
-NotifierCreate = Annotated[WebhookNotifierCreate, Field(discriminator="type")]
-NotifierPatch = Annotated[WebhookNotifierPatch, Field(discriminator="type")]
-NotifierView = Annotated[WebhookNotifierView, Field(discriminator="type")]
+NotifierCreate = Annotated[
+    WebhookNotifierCreate | GoogleSheetNotifierCreate, Field(discriminator="type"),
+]
+NotifierPatch = Annotated[
+    WebhookNotifierPatch | GoogleSheetNotifierPatch, Field(discriminator="type"),
+]
+NotifierView = Annotated[
+    WebhookNotifierView | GoogleSheetNotifierView, Field(discriminator="type"),
+]
 
 
 # ── Notifier endpoints ───────────────────────────────────────────────
@@ -456,11 +513,6 @@ class SandboxCodePreviewResponse(BaseModel):
 # account if it is not yet. ``reconnect``: repair a connection that ended.
 GoogleSignInPurpose = Literal["choose_spreadsheet", "reconnect"]
 
-_ConnectionId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
-
-# From the browser, where Google put it. The relay checks the file itself.
-_GoogleFileId = Annotated[str, StringConstraints(min_length=1, max_length=200)]
-
 
 class GoogleSignInRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -468,7 +520,7 @@ class GoogleSignInRequest(BaseModel):
     purpose: GoogleSignInPurpose
     # The connection to reconnect: required then. With ``choose_spreadsheet``,
     # the account Google's page proposes first.
-    connectionId: _ConnectionId | None = None
+    connectionId: GoogleConnectionId | None = None
 
     @model_validator(mode="after")
     def _require_connection_to_reconnect(self) -> Self:
@@ -494,7 +546,7 @@ class GoogleSignInComplete(BaseModel):
     state: Annotated[str, StringConstraints(min_length=1, max_length=200)] = Field(repr=False)
     code: Annotated[str, StringConstraints(min_length=1, max_length=2048)] = Field(repr=False)
     # The picked file. Absent when none was picked, and when reconnecting.
-    fileId: _GoogleFileId | None = Field(default=None, repr=False)
+    fileId: GoogleFileId | None = Field(default=None, repr=False)
 
 
 class GoogleConnectionView(BaseModel):
@@ -537,7 +589,8 @@ class GoogleSignInResult(BaseModel):
 class GoogleTabsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    fileId: _GoogleFileId = Field(repr=False)
+    # From the browser, where Google put it. The relay checks the file itself.
+    fileId: GoogleFileId = Field(repr=False)
 
 
 class GoogleTab(BaseModel):

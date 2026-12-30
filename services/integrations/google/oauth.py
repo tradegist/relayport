@@ -18,7 +18,7 @@ from .errors import (
     GrantRefusedError,
     ScopeNotGrantedError,
 )
-from .http_client import GoogleAnswer, GoogleModel, parse_answer, send_to_google
+from .http_client import DEADLINE_S, GoogleAnswer, GoogleModel, parse_answer, send_to_google
 from .settings import GoogleClient
 
 AUTHORIZATION_URL = "https://accounts.google.com/o/oauth2/v2/auth"
@@ -145,7 +145,9 @@ def exchange_code(
     )
 
 
-def refresh_access_token(client: GoogleClient, refresh_token: str) -> AccessToken:
+def refresh_access_token(
+    client: GoogleClient, refresh_token: str, *, deadline_s: float = DEADLINE_S,
+) -> AccessToken:
     """Get a new access token.
 
     Raises:
@@ -157,7 +159,7 @@ def refresh_access_token(client: GoogleClient, refresh_token: str) -> AccessToke
         "client_secret": client.client_secret,
         "refresh_token": refresh_token,
         "grant_type": "refresh_token",
-    })
+    }, deadline_s=deadline_s)
     if not answer.is_success:
         raise _token_error(answer)
     token = parse_answer(_TokenAnswer, answer)

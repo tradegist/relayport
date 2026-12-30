@@ -9,8 +9,9 @@ that sent it, the payload's ``deliveryId`` and the notifier's store id.
 The relay is part of the key because ``deliveryId`` is not: two relays on
 one broker account send the same trades under the same ``deliveryId``,
 and each has its own row. The last part of the key, ``replay_id``, is empty
-except for the rows a replay adds to the trade queue: each replay has its
-own, so its rows never meet those of the delivery it repeats. A row says
+except for two kinds of rows, which never meet that of the delivery itself:
+those a replay adds to the trade queue, and those of the trades that direct
+sends gave up. A row says
 what happened to that payload for that notifier:
 
     delivered — the notifier accepted it.
@@ -78,7 +79,7 @@ SentDeliveryState = Literal["delivered", "retrying", "failed"]
 _STATES: tuple[DeliveryState, ...] = get_args(DeliveryState)
 _SENT_STATES: tuple[SentDeliveryState, ...] = get_args(SentDeliveryState)
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 FILE_DESCRIPTION = "The deliveries db"
 
@@ -101,7 +102,8 @@ class DeliveryKey:
     relay_id: RelayId
     delivery_id: str
     notifier_id: str
-    # Empty, except for the rows a replay added to the trade queue.
+    # Empty, except for the rows a replay added to the trade queue and those of
+    # the trades that direct sends gave up.
     replay_id: str = ""
 
 
@@ -170,9 +172,6 @@ def create_schema(conn: sqlite3.Connection) -> None:
         "  queued_at INTEGER,"
         "  keep_until INTEGER,"
         "  failure_count INTEGER NOT NULL DEFAULT 0,"
-        # Consecutive direct sends of the delivery that got no answer. Nothing
-        # counts them yet: see "Open questions" in docs/console-plan.md.
-        "  unanswered_send_count INTEGER NOT NULL DEFAULT 0,"
         "  is_loss_reported INTEGER NOT NULL DEFAULT 0,"
         "  error_detail TEXT,"
         "  PRIMARY KEY (owner_id, relay_id, delivery_id, notifier_id, replay_id)"
@@ -246,7 +245,7 @@ class OwnedDeliveries:
     ) -> dict[str, DeliveryState]:
         """Return ``{notifier_id: state}`` for every row of one relay's delivery.
 
-        Without the rows a replay added.
+        Without the rows that have a ``replay_id``.
         """
         cursor = self._conn.execute(
             "SELECT notifier_id, state FROM deliveries"

@@ -14,7 +14,7 @@ from unittest.mock import patch
 from relay_core.console.api import CONSOLE_API_PREFIX
 from relay_core.console.models import SandboxCodeError, SandboxCodePreviewResult
 from relay_core.console.sandbox_code import preview
-from relay_core.console.sandbox_code.routes import MAX_CONCURRENT_PREVIEWS
+from relay_core.console.sandbox_code.code_runs import MAX_CONCURRENT_CODE_RUNS
 from relay_core.console.test_support import ConsoleTestCase
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import connect as connect_deliveries_db
@@ -329,7 +329,7 @@ class TestLimits(SandboxCodeTestCase):
     async def test_previews_of_many_users_leave_the_shared_threads_free(self) -> None:
         may_answer, has_started = self._start_sandbox_that_waits()
         users = []
-        for number in range(MAX_CONCURRENT_PREVIEWS + 1):
+        for number in range(MAX_CONCURRENT_CODE_RUNS + 1):
             name, password = f"user{number}@example.com", f"long-password-of-{number}"
             self.add_user(name, password)
             users.append(await self._login(password, name))
@@ -340,7 +340,7 @@ class TestLimits(SandboxCodeTestCase):
             self.assertTrue(await asyncio.to_thread(has_started.acquire, True, 5))
         names = {thread.name for thread in threading.enumerate()}
         self.assertEqual(
-            sum(name.startswith("preview") for name in names), MAX_CONCURRENT_PREVIEWS,
+            sum(name.startswith("preview") for name in names), MAX_CONCURRENT_CODE_RUNS,
         )
         # One user more: every place is taken, by others.
         with self.assertLogs("console.sandbox_code", level="WARNING"):

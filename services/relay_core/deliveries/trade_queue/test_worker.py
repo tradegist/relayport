@@ -13,7 +13,7 @@ from relay_core.deliveries.trade_queue.limits import (
     NOT_SENDABLE_RETRY_DELAY_S,
 )
 from relay_core.deliveries.trade_queue.notifier_lookup import StoredNotifier
-from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, SendEnd
+from relay_core.deliveries.trade_queue.store import NO_ANSWER_ERROR, OwnedTradeQueue, SendEnd
 from relay_core.deliveries.trade_queue.test_support import (
     DAY_S,
     IBKR,
@@ -30,10 +30,13 @@ from relay_core.deliveries.trade_queue.test_support import (
 )
 from relay_core.deliveries.trade_queue.worker import (
     DEBUG_INBOX_OFF_ERROR,
-    NO_ANSWER_ERROR,
     NOT_QUEUED_NOTIFIER_ERROR,
 )
-from relay_core.notifier.queued_notifier import PartMustWaitError, QueuedTrade
+from relay_core.notifier.queued_notifier import (
+    PartMustWaitError,
+    QueuedSendError,
+    QueuedTrade,
+)
 from relay_core.notifier.webhook.notifier import WebhookConfig, WebhookNotifier
 from relay_core.owner_id import OwnerId
 
@@ -289,6 +292,58 @@ class TestFailures(_WorkerTestCase):
         self.assertEqual(self.delivery(key)["failure_count"], 1)
         self.assertEqual(self.notifier.write_attempts, [])
 
+    def test_failure_that_can_be_tried_at_once_is_once(self) -> None:
+        ended = QueuedSendError(
+            "token ended", reason="HTTP 401", outcome="refused", cause="destination",
+            can_retry_now=True,
+        )
+        counts: list[object] = []
+        key = self.queue(self.notifier, make_trades(2))
+        self.notifier.before_write = lambda _part: counts.append(
+            self.parts(key)[0]["unanswered_send_count"],
+        )
+        self.notifier.write_errors = [ended, ended]
+        self.worker.work_once()
+        self.assertEqual(len(self.notifier.write_attempts), 2)
+        self.assertEqual(self.delivery(key)["failure_count"], 1)
+        # "About to send" was committed before each of them.
+        self.assertEqual(counts, [1, 1])
+        self.clock.advance(60)
+        self.notifier.write_errors = [ended]
+        self.worker.work_once()
+        self.assertEqual(self.delivery(key)["state"], "delivered")
+
+    def test_part_without_an_answer_is_never_tried_at_once(self) -> None:
+        self.notifier.write_errors = [QueuedSendError(
+            "x", reason="x", outcome="no_answer", cause="destination", can_retry_now=True,
+        )]
+        self.queue(self.notifier, make_trades(2))
+        self.worker.work_once()
+        self.assertEqual(len(self.notifier.write_attempts), 1)
+
+    def test_part_is_released_once_whatever_happens(self) -> None:
+        errors: list[Exception] = [
+            send_failure("refused"), send_failure("no_answer"), RuntimeError("bug"),
+        ]
+        key = self.queue(self.notifier, make_trades(2))
+        for error in errors:
+            self.notifier.write_errors = [error]
+            self.worker.work_once()
+            self.assertEqual(self.notifier.held_part_count, 0)
+            self.clock.advance(DAY_S // 4)
+        self.worker.work_once()
+        self.assertEqual(self.delivery(key)["state"], "delivered")
+        self.assertEqual(self.notifier.held_part_count, 0)
+
+    def test_failure_the_notifier_reported_itself_is_not_emailed_again(self) -> None:
+        self.notifier.prepare_errors = [QueuedSendError(
+            "x", reason="Google: HTTP 401", outcome="not_sent", cause="deployment",
+            is_reported=True,
+        )]
+        self.queue(self.notifier, make_trades(2))
+        self.worker.work_once()
+        self.assertEqual(self.emails, [])
+
     def test_part_that_must_wait_is_not_a_failure(self) -> None:
         self.notifier.prepare_errors = [PartMustWaitError(12.5)]
         key = self.queue(self.notifier, make_trades(2))
@@ -471,12 +526,14 @@ class TestNotifierThatChanged(_WorkerTestCase):
         key = self.queue(self.notifier, make_trades(2))
 
         class _OvertakenNotifier(RecordingQueuedNotifier):
-            def prepare_part(self, trades: Sequence[QueuedTrade]) -> list[QueuedTrade]:
+            def prepare_part(
+                self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+            ) -> list[QueuedTrade]:
                 with connect() as conn:
                     OwnedTradeQueue(conn, OWNER).begin_send(
                         key, 0, seen_unanswered_send_count=0, now=NOW,
                     )
-                return super().prepare_part(trades)
+                return super().prepare_part(trades, limit_s=limit_s)
 
         overtaken = self.stored.save(_OvertakenNotifier("q1"))
         self.worker.work_once()
@@ -754,9 +811,11 @@ class TestThreads(_WorkerTestCase):
         worker = self.make_worker()
 
         class _StoppedWhilePreparing(RecordingQueuedNotifier):
-            def prepare_part(self, trades: Sequence[QueuedTrade]) -> list[QueuedTrade]:
+            def prepare_part(
+                self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+            ) -> list[QueuedTrade]:
                 worker.stop(0)
-                return super().prepare_part(trades)
+                return super().prepare_part(trades, limit_s=limit_s)
 
         stopped = self.stored.save(_StoppedWhilePreparing("q1"))
         key = self.queue(stopped, make_trades(2))

@@ -32,6 +32,7 @@ from .health import OutageAlert, OutageTracker, format_duration
 from .integration import Integration
 from .listener_engine import start_listener
 from .notifier import NotificationError
+from .notifier.google_sheet.sheet_access import register_sheet_access
 from .poller_engine import (
     FetchConfigError,
     FetchError,
@@ -160,6 +161,13 @@ def hide_request_urls_in_logs() -> None:
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
+def register_integrations_with_notifiers(integrations: Sequence[Integration]) -> None:
+    """Give the notifiers of the core what they write through."""
+    for integration in integrations:
+        if integration.sheet_access is not None:
+            register_sheet_access(integration.sheet_access)
+
+
 async def amain(*, is_local_stack: bool) -> None:
     """Load all relays, start API server, pollers, and listeners."""
     configure_logging()
@@ -169,6 +177,8 @@ async def amain(*, is_local_stack: bool) -> None:
         hide_request_urls_in_logs()
         # First: a missing setting stops the start before anything is written.
         integrations = [build_google_integration()]
+        # Before the relays load: their notifiers may write at once.
+        register_integrations_with_notifiers(integrations)
         # The admin owns every relay defined in env.
         env_relays_owner_id = prepare_console_dbs(now=int(time.time()))
     relays = load_relays(env_relays_owner_id, is_local_stack=is_local_stack)

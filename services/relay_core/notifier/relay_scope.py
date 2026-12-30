@@ -7,7 +7,7 @@ at startup, the API after every change (``apply_notifiers``, live reload)
 and the delivery retry worker before each retry.
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING
 
 from relay_core.deliveries.recorder import PausedNotifier
@@ -77,7 +77,7 @@ def apply_notifiers(
     relays: Iterable["BrokerRelay"],
     *,
     owner_id: OwnerId,
-    records: list[NotifierRecord],
+    records: Sequence[NotifierRecord],
 ) -> None:
     """Swap the notifier lists of *owner_id*'s relays for ones built from *records*.
 

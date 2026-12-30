@@ -13,6 +13,7 @@ from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
 from relay_core.notifier.env_import import load_records_at_startup, records_from_env
 from relay_core.notifier.webhook.notifier import WebhookNotifier
+from relay_core.notifier.webhook.record import WebhookRecord
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
@@ -214,7 +215,9 @@ class TestLoadRecordsAtStartup(unittest.TestCase):
         env = {"NOTIFIERS": "webhook", "TARGET_WEBHOOK_URL": _URL, "WEBHOOK_SECRET": "s"}
         with _env(env):
             records = load_records_at_startup(["ibkr"], _OWNER, self.db_path)
-        self.assertEqual([r.settings.url for r in records], [_URL])
+        self.assertEqual(
+            [r.settings.url for r in records if isinstance(r, WebhookRecord)], [_URL],
+        )
         self.assertEqual([r.owner_id for r in records], [_OWNER])
         with connect(self.db_path) as conn:
             self.assertEqual(len(OwnedNotifiers(conn, _OWNER).list_notifiers()), 1)

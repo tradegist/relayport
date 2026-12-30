@@ -6,7 +6,6 @@ import uuid
 from collections.abc import Sequence
 from collections.abc import Set as AbstractSet
 from datetime import UTC, datetime
-from typing import Literal
 
 from pydantic import BaseModel
 
@@ -22,8 +21,6 @@ from relay_core.deliveries.recorder import (
 )
 from relay_core.deliveries.trade_queue.alerts import tell_host_trades_were_not_queued
 from relay_core.deliveries.trade_queue.queueing import (
-    OWNER_DIRECT_SENDS,
-    DirectSendTurnNotTakenError,
     DispatchedTrades,
     NotifierToQueue,
     TradeQueueDispatch,
@@ -38,14 +35,9 @@ from relay_core.relay_id import RelayId
 from .audit import log_payload
 from .base import BaseNotifier, EnvBuildableNotifier, NotifierSendError, describe_notifier
 from .debug_inbox import debug_webhook_url
+from .direct_send import send_directly
 from .models import WebhookPayloadTrades
-from .queued_notifier import (
-    DIRECT_SEND_LIMIT_S,
-    QueuedNotifier,
-    QueuedSendError,
-    QueuedTrade,
-    SendKind,
-)
+from .queued_notifier import QueuedNotifier, SendKind
 from .webhook.notifier import WebhookNotifier
 
 log = logging.getLogger("notifier")
@@ -569,69 +561,6 @@ def notify(
             )
 
 
-# What a direct send that did not fail leaves behind. ``delivered``: the
-# notifier has every trade of the payload, from this send or an earlier one.
-# ``already_handled``: nothing was sent, because the delivery has a row that
-# says what became of it (its trades wait in the queue or were written, or
-# the relay gave up on it). That row must not be written over.
-_DirectSendOutcome = Literal["delivered", "already_handled"]
-
-
-def _send_directly(
-    notifier: QueuedNotifier[object],
-    payload: WebhookPayloadTrades,
-    trade_queue: TradeQueueDispatch,
-    *,
-    owner_id: OwnerId,
-) -> _DirectSendOutcome | Exception:
-    """Write the trades of *payload* with *notifier* now. Returns the outcome, or the error.
-
-    One direct send per owner at a time. The trades the notifier was given
-    before are left out, which is checked while holding the owner's turn: a
-    second dispatch of the same trades waits, then finds them written.
-
-    Raises:
-        TradesNotQueuedError: When that check cannot be made. Nothing was
-            sent by this notifier.
-    """
-    try:
-        with OWNER_DIRECT_SENDS.take_turn(owner_id, wait_limit_s=DIRECT_SEND_LIMIT_S) as waited_s:
-            trades = trade_queue.find_trades_not_handled(notifier.instance_label)
-            if trades is None:
-                log.info(
-                    "Notifier %s: this delivery is already handled (its trades wait in the "
-                    "trade queue, or it was delivered or given up) — not sent again",
-                    describe_notifier(notifier),
-                )
-                return "already_handled"
-            if not trades:
-                log.info(
-                    "Notifier %s already has the trades of this delivery — not sent again",
-                    describe_notifier(notifier),
-                )
-                return "delivered"
-            notifier.send_directly(
-                [
-                    QueuedTrade(
-                        trade=trade, broker=payload.broker, relay_id=RelayId(payload.relayId),
-                    )
-                    for trade in trades
-                ],
-                limit_s=max(DIRECT_SEND_LIMIT_S - waited_s, 0.0),
-            )
-            trade_queue.remember_trades_sent_directly(notifier.instance_label, trades)
-    except DirectSendTurnNotTakenError as exc:
-        return QueuedSendError(
-            str(exc), reason="Another direct send was going on",
-            outcome="not_sent", cause="trade",
-        )
-    except TradesNotQueuedError:
-        raise
-    except Exception as exc:
-        return exc
-    return "delivered"
-
-
 def _send_or_queue(
     queued_notifiers: Sequence[QueuedNotifier[object]],
     payload: BaseModel,
@@ -678,18 +607,20 @@ def _send_or_queue(
                 "The trade queue of notifier %s's owner is full — sent directly, not kept",
                 describe_notifier(notifier),
             )
-        outcome = _send_directly(notifier, payload, trade_queue, owner_id=notifier.owner_id)
+        outcome = send_directly(notifier, payload, trade_queue, owner_id=notifier.owner_id)
         if isinstance(outcome, Exception):
             log.error(
                 "Notifier %s failed a direct send: %s",
                 describe_notifier(notifier), _describe_failure(notifier, outcome),
             )
             failed.append((notifier, outcome, 1))
-            _alert_failure(notifier, outcome, relay_id=relay_id, attempts=1)
+            if not outcome.is_reported:
+                _alert_failure(notifier, outcome, relay_id=relay_id, attempts=1)
             continue
         succeeded += 1
         # A delivery that is already handled keeps its row: recording
-        # ``delivered`` over trades that wait would leave them unwritten.
+        # ``delivered`` over trades that wait would leave them unwritten, and
+        # trades that were given up have a row of their own.
         if outcome == "delivered" and recorder is not None:
             recorder.record_delivered(
                 notifier.instance_label, _recorded_name(notifier), attempts=1,
