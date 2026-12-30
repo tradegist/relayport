@@ -14,6 +14,7 @@ from integrations.google.connections import (
     GoogleConnections,
     SignInCode,
 )
+from integrations.google.drive import SpreadsheetList
 from integrations.google.errors import (
     ConnectionEndedError,
     ConnectionNotFoundError,
@@ -34,6 +35,7 @@ from integrations.google.test_support import (
     FakeGoogleTestCase,
     drive_error,
 )
+from integrations.google.time_limit import TimeLimit
 from relay_core.console_db.connection import connect
 from relay_core.console_db.google_connections import (
     GoogleConnectionRow,
@@ -50,7 +52,7 @@ from relay_core.console_db.test_support import (
     insert_user,
 )
 from relay_core.notifier.google_sheet.record import GoogleSheetRecord
-from relay_core.notifier.google_sheet.test_support import FILE_NAME, TAB_NAME, make_record
+from relay_core.notifier.google_sheet.test_support import FILE_NAME, SHEET_NAME, make_record
 from relay_core.notifier.records import row_from_record
 from relay_core.owner_id import OwnerId
 
@@ -353,7 +355,7 @@ class TestEmailWhenAccessEnds(GoogleConnectionsTestCase):
         self.assertIn("Notifier s1 (s1)", body)
         self.assertNotIn("s2", body)
         for private in (
-            self.account.email, _FILE, FILE_NAME, TAB_NAME, *self.google.issued_secrets,
+            self.account.email, _FILE, FILE_NAME, SHEET_NAME, *self.google.issued_secrets,
         ):
             self.assertNotIn(private, str(self.send_alert.call_args))
 
@@ -469,23 +471,89 @@ class TestCheckFiles(GoogleConnectionsTestCase):
         self.assertEqual(self.google.calls.total(), 0)
 
 
-class TestGetSpreadsheetTabs(GoogleConnectionsTestCase):
+class TestListFiles(GoogleConnectionsTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.connection_id = self.connect_account()
+
+    def _list_files(
+        self, owner_id: OwnerId = ADMIN_OWNER_ID, limit_s: float | None = None,
+    ) -> SpreadsheetList:
+        return self.connections.list_files(owner_id, self.connection_id, limit=TimeLimit(limit_s))
+
+    def test_every_page_is_read(self) -> None:
+        for number in range(4):
+            self.account.add_file(f"more-{number}-0123456789")
+        self.account.picked |= set(self.account.files)
+        self.google.files_per_page = 2
+        listed = self._list_files()
+        self.assertEqual([file.id for file in listed.spreadsheets], list(self.account.files))
+        self.assertTrue(listed.is_complete)
+        self.assertEqual(self.google.calls["files"], 3)
+
+    def test_list_that_does_not_end_is_cut(self) -> None:
+        for number in range(9):
+            self.account.add_file(f"more-{number}-0123456789")
+        self.account.picked |= set(self.account.files)
+        self.google.files_per_page = 1
+        listed = self._list_files()
+        self.assertEqual((len(listed.spreadsheets), listed.is_complete), (5, False))
+
+    def test_file_that_is_on_two_pages_is_listed_once(self) -> None:
+        self.account.add_file("more-0123456789")
+        self.account.picked |= set(self.account.files)
+        self.google.files_per_page = 1
+        first_id = next(iter(self.account.files))
+
+        def move_last_file_first() -> None:
+            files = self.account.files
+            last_id, last_file = files.popitem()
+            others = dict(files)
+            files.clear()
+            files.update({last_id: last_file, **others})
+
+        self.google.after["files"] = move_last_file_first
+        listed = self._list_files()
+        self.assertEqual([file.id for file in listed.spreadsheets], [first_id])
+        self.assertEqual(self.google.calls["files"], 2)
+
+    def test_refused_access_token_is_refreshed_once(self) -> None:
+        self.google.access_tokens.clear()
+        self.assertEqual(len(self._list_files().spreadsheets), 1)
+        self.assertEqual(self.google.calls["refresh"], 1)
+
+    def test_nothing_is_asked_when_the_time_is_up(self) -> None:
+        with self.assertRaises(GoogleUnavailableError):
+            self._list_files(limit_s=0.0)
+        self.assertEqual(self.google.calls["files"], 0)
+        # Nor for the access token that comes first.
+        self.connections._access_tokens.clear()
+        with self.assertRaises(GoogleUnavailableError):
+            self._list_files(limit_s=0.0)
+        self.assertEqual(self.google.calls["refresh"], 0)
+
+    def test_connection_of_another_user_is_not_found(self) -> None:
+        with self.assertRaises(ConnectionNotFoundError):
+            self._list_files(USER_OWNER_ID)
+
+
+class TestGetFileSheets(GoogleConnectionsTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.connection_id = self.connect_account()
 
     def _get_titles(self, owner_id: OwnerId = ADMIN_OWNER_ID, file_id: str = _FILE) -> list[str]:
-        _, tabs = self.connections.get_spreadsheet_tabs(owner_id, self.connection_id, file_id)
-        return [tab.title for tab in tabs]
+        _, sheets = self.connections.get_file_sheets(owner_id, self.connection_id, file_id)
+        return [sheet.title for sheet in sheets]
 
-    def test_tabs(self) -> None:
+    def test_sheets(self) -> None:
         self.assertEqual(self._get_titles(), ["Sheet1"])
 
     def test_file_is_checked_again(self) -> None:
         self.account.files[_FILE].trashed = True
         with self.assertRaises(FileRefusedError):
             self._get_titles()
-        self.assertEqual(self.google.calls["tabs"], 0)
+        self.assertEqual(self.google.calls["sheets"], 0)
 
     def test_refused_access_token_is_refreshed_once(self) -> None:
         self.google.access_tokens.clear()

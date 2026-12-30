@@ -23,8 +23,8 @@ void it("gives back the memory of an engine before the next trade", async (t) =>
     WebAssembly.Memory = Memory;
   });
 
-  const trades = [1, 2, 3, 4, 5].map((n) => ({ n }));
-  await runUserCode({ kind: "preview", code: "return [n]", trades });
+  const contexts = [1, 2, 3, 4, 5].map((n) => ({ n }));
+  await runUserCode({ kind: "preview", code: "return [$context.n]", contexts });
   // The registry reports later what the collections during the run found.
   await setTimeout(20);
 
@@ -36,7 +36,7 @@ void it("gives back the memory of an engine before the next trade", async (t) =>
 
 describe("a request that is not valid", () => {
   const request = (fields: object): string =>
-    `delivery ${JSON.stringify({ code: "return [1]", trades: [], ...fields })}`;
+    `delivery ${JSON.stringify({ code: "return [1]", contexts: [], ...fields })}`;
   for (const [name, text, message] of [
     ["text that is not JSON", "delivery nonsense", /not JSON/],
     ["no object", "delivery null", /not an object/],
@@ -49,8 +49,8 @@ describe("a request that is not valid", () => {
       /longer than 10240/,
     ],
     ["code with a NUL character", request({ code: "a\0b" }), /NUL/],
-    ["too many trades", request({ trades: Array(26).fill({}) }), /at most 25/],
-    ["a trade that is not an object", request({ trades: [1] }), /objects/],
+    ["too many contexts", request({ contexts: Array(26).fill({}) }), /at most 25/],
+    ["a context that is not an object", request({ contexts: [1] }), /objects/],
   ] as const) {
     it(`is refused: ${name}`, async () => {
       const reply = await answerRequest(Buffer.from(text));

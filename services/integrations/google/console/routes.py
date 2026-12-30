@@ -4,7 +4,8 @@
     POST   /google/sign-in/complete                     — finish it with what Google returned
     GET    /google/connections                          — the caller's Google accounts and their notifiers
     DELETE /google/connections/{id}                     — disconnect one
-    POST   /google/connections/{id}/sheets/get-tabs     — check a spreadsheet and list its tabs
+    GET    /google/files                                — the files the caller's accounts gave RelayPort
+    POST   /google/connections/{id}/files/get-sheets    — check a spreadsheet and list its sheets
 
 Every route acts for the signed-in user only: another user's connection
 answers ``404``, like an id that does not exist. An answer can hold an email
@@ -42,15 +43,15 @@ from relay_core.console.api import (
 )
 from relay_core.console.attempt_limit import AttemptLimit
 from relay_core.console.auth.middleware import SESSION_REQUEST_KEY, get_signed_in_owner_id
-from relay_core.console.google_calls import FILE_CHECK_LIMIT_MESSAGE
+from relay_core.console.google_calls import FILE_CHECK_LIMIT_MESSAGE, MAX_FILE_LISTS_PER_MINUTE
 from relay_core.console.models import (
     GoogleConnectionListResponse,
+    GoogleFileSheet,
+    GoogleFileSheetsRequest,
+    GoogleFileSheetsResponse,
     GoogleSignInComplete,
     GoogleSignInRequest,
     GoogleSignInStarted,
-    GoogleTab,
-    GoogleTabsRequest,
-    GoogleTabsResponse,
 )
 from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.owner_id import OwnerId
@@ -62,6 +63,7 @@ from .completed_sign_ins import (
     to_spreadsheet_view,
 )
 from .error_mapping import SIGN_IN_NOT_VALID, google_errors_as_api_errors
+from .file_list import list_files_of_accounts
 from .pending_sign_ins import (
     SIGN_IN_LIFETIME_S,
     PendingSignIns,
@@ -85,8 +87,9 @@ class _GoogleState:
     # None when this deployment has no Google client.
     settings: GoogleSignInSettings | None
     pending_sign_ins: PendingSignIns
-    # By owner.
+    # Both by owner.
     sign_in_limit: AttemptLimit
+    file_list_limit: AttemptLimit
 
 
 _GOOGLE_STATE_KEY: web.AppKey[_GoogleState] = web.AppKey("console_google")
@@ -257,28 +260,40 @@ async def handle_disconnect(request: web.Request) -> web.StreamResponse:
 
 
 @_google_handler
-async def handle_get_tabs(request: web.Request) -> web.StreamResponse:
-    """POST /google/connections/{id}/sheets/get-tabs — the tabs of a spreadsheet.
+async def handle_list_files(request: web.Request) -> web.StreamResponse:
+    """GET /google/files — the files the caller's accounts gave RelayPort, by account."""
+    state = request.app[_GOOGLE_STATE_KEY]
+    owner_id = get_signed_in_owner_id(request)
+    enforce_limit(state.file_list_limit, owner_id, FILE_CHECK_LIMIT_MESSAGE)
+    return json_response(await request.app[CONSOLE_STATE_KEY].google_calls.start(
+        owner_id, list_files_of_accounts, state.connections, owner_id,
+    ))
+
+
+@_google_handler
+async def handle_get_sheets(request: web.Request) -> web.StreamResponse:
+    """POST /google/connections/{id}/files/get-sheets — the sheets of a spreadsheet.
 
     The file id is in the body: an address ends up in logs.
     """
     state = request.app[_GOOGLE_STATE_KEY]
     owner_id = get_signed_in_owner_id(request)
-    body = parse_model(GoogleTabsRequest, await read_json(request))
+    body = parse_model(GoogleFileSheetsRequest, await read_json(request))
     enforce_limit(
         request.app[CONSOLE_STATE_KEY].google_file_check_limit, owner_id, FILE_CHECK_LIMIT_MESSAGE,
     )
-    spreadsheet, tabs = await request.app[CONSOLE_STATE_KEY].google_calls.start(
-        owner_id, state.connections.get_spreadsheet_tabs,
+    spreadsheet, sheets = await request.app[CONSOLE_STATE_KEY].google_calls.start(
+        owner_id, state.connections.get_file_sheets,
         owner_id, request.match_info["connection_id"], body.fileId,
     )
-    return json_response(GoogleTabsResponse(
+    return json_response(GoogleFileSheetsResponse(
         spreadsheet=to_spreadsheet_view(spreadsheet),
-        tabs=[
-            GoogleTab(
-                id=tab.id, title=tab.title, isHidden=tab.is_hidden, isProtected=tab.is_protected,
+        sheets=[
+            GoogleFileSheet(
+                id=sheet.id, title=sheet.title,
+                isHidden=sheet.is_hidden, isProtected=sheet.is_protected,
             )
-            for tab in tabs
+            for sheet in sheets
         ],
     ))
 
@@ -298,11 +313,13 @@ def register_google_routes(
         settings=settings,
         pending_sign_ins=PendingSignIns(),
         sign_in_limit=AttemptLimit(MAX_SIGN_INS_PER_HOUR, 3600),
+        file_list_limit=AttemptLimit(MAX_FILE_LISTS_PER_MINUTE, 60),
     )
     app.router.add_post(f"{_GOOGLE_PATH}/sign-in", handle_sign_in)
     app.router.add_post(f"{_GOOGLE_PATH}/sign-in/complete", handle_sign_in_complete)
     app.router.add_get(f"{_GOOGLE_PATH}/connections", handle_list_connections)
+    app.router.add_get(f"{_GOOGLE_PATH}/files", handle_list_files)
     app.router.add_delete(f"{_GOOGLE_PATH}/connections/{{connection_id}}", handle_disconnect)
     app.router.add_post(
-        f"{_GOOGLE_PATH}/connections/{{connection_id}}/sheets/get-tabs", handle_get_tabs,
+        f"{_GOOGLE_PATH}/connections/{{connection_id}}/files/get-sheets", handle_get_sheets,
     )

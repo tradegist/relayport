@@ -1,6 +1,6 @@
 """What a user reads when Google cannot be used, wherever they meet it.
 
-Of a file or a tab that cannot be used, ``FileRefusedError`` says why itself.
+Of a file or a sheet that cannot be used, ``FileRefusedError`` says why itself.
 """
 
 ACCOUNT_DISCONNECTED = "This Google account is not connected. Choose the Google Sheet again"

@@ -35,8 +35,8 @@ async function send(path: string, text: string): Promise<string> {
   return reply;
 }
 
-function request(kind = "delivery", trades: unknown[] = []): string {
-  return `${kind} ${JSON.stringify({ code: "return [1]", trades })}\n`;
+function request(kind = "delivery", contexts: unknown[] = []): string {
+  return `${kind} ${JSON.stringify({ code: "return [1]", contexts })}\n`;
 }
 
 /** A request that had its turn at once still waits a few milliseconds on a busy computer. */

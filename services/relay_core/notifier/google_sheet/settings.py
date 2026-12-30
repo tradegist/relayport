@@ -29,8 +29,8 @@ def _check_sandbox_code(code: str) -> str:
 
 GoogleConnectionId = Annotated[str, StringConstraints(min_length=1, max_length=64)]
 GoogleFileId = Annotated[str, StringConstraints(min_length=1, max_length=200)]
-# Google's id of a tab: a whole number of 32 bits, which renaming does not change.
-GoogleTabId = Annotated[int, Field(strict=True, ge=0, le=2**31 - 1)]
+# Google's id of a sheet: a whole number of 32 bits, which renaming does not change.
+GoogleSheetId = Annotated[int, Field(strict=True, ge=0, le=2**31 - 1)]
 # The body of a JavaScript function that returns the cells of one trade.
 SandboxCode = Annotated[str, AfterValidator(_check_sandbox_code)]
 KeepUnsentDays = Annotated[int, Field(strict=True, ge=0, le=MAX_KEEP_UNSENT_DAYS)]
@@ -45,7 +45,7 @@ class GoogleSheetChoice(BaseModel):
     # The connected Google account that writes.
     connectionId: GoogleConnectionId
     fileId: GoogleFileId = Field(repr=False)
-    tabId: GoogleTabId
+    sheetId: GoogleSheetId
     sandboxCode: SandboxCode = Field(repr=False)
     # How long a trade that could not be written is kept and tried again. 0:
     # it is sent once and never stored.
@@ -55,9 +55,9 @@ class GoogleSheetChoice(BaseModel):
 class GoogleSheetSettings(GoogleSheetChoice):
     """The user's choice, with the names Google gave when it was checked."""
 
-    # For display only: a file or a tab can be renamed.
+    # For display only: a file or a sheet can be renamed.
     fileName: str = Field(repr=False)
-    tabName: str = Field(repr=False)
+    sheetName: str = Field(repr=False)
 
 
 class NoSecrets(BaseModel):

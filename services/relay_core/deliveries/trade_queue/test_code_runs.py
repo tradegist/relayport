@@ -27,7 +27,7 @@ from relay_core.user_code_sandbox.client import (
 from relay_core.user_code_sandbox.reply import SheetRow, UserCodeError
 from relay_core.user_code_sandbox.test_support import FakeSandbox, Handler, reply_with
 
-_CODE = "return ['ZZ-CODE-TEXT', symbol]"
+_CODE = "return ['ZZ-CODE-TEXT', $context.trade.symbol]"
 _ERROR_TEXT = "ZZ-CODE-ERROR-TEXT"
 
 

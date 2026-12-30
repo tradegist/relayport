@@ -14,7 +14,7 @@
           "minLength": 1,
           "type": "string"
         },
-        "tabId": {
+        "sheetId": {
           "maximum": 2147483647,
           "minimum": 0,
           "type": "integer"
@@ -31,7 +31,7 @@
       "required": [
         "connectionId",
         "fileId",
-        "tabId",
+        "sheetId",
         "sandboxCode",
         "keepUnsentDays"
       ],
@@ -407,7 +407,7 @@
           "minLength": 1,
           "type": "string"
         },
-        "tabId": {
+        "sheetId": {
           "maximum": 2147483647,
           "minimum": 0,
           "type": "integer"
@@ -423,18 +423,18 @@
         "fileName": {
           "type": "string"
         },
-        "tabName": {
+        "sheetName": {
           "type": "string"
         }
       },
       "required": [
         "connectionId",
         "fileId",
-        "tabId",
+        "sheetId",
         "sandboxCode",
         "keepUnsentDays",
         "fileName",
-        "tabName"
+        "sheetName"
       ],
       "title": "GoogleSheetSettings",
       "type": "object"
@@ -847,39 +847,31 @@
         "isMadeUp": {
           "type": "boolean"
         },
-        "trade": {
-          "$ref": "#/$defs/Trade"
+        "context": {
+          "$ref": "#/$defs/UserCodeContext"
         }
       },
       "required": [
         "isMadeUp",
-        "trade"
+        "context"
       ],
       "title": "PreviewLatestTrade",
       "type": "object"
     },
     "PreviewSampleTrade": {
       "additionalProperties": false,
-      "description": "An invented trade. The code reads the fields of ``trade``, ``broker`` and ``relayId``.",
+      "description": "An invented trade, as the code reads it.",
       "properties": {
         "name": {
           "$ref": "#/$defs/SampleTradeName"
         },
-        "broker": {
-          "$ref": "#/$defs/RelayName"
-        },
-        "relayId": {
-          "type": "string"
-        },
-        "trade": {
-          "$ref": "#/$defs/Trade"
+        "context": {
+          "$ref": "#/$defs/UserCodeContext"
         }
       },
       "required": [
         "name",
-        "broker",
-        "relayId",
-        "trade"
+        "context"
       ],
       "title": "PreviewSampleTrade",
       "type": "object"
@@ -1067,6 +1059,42 @@
         "raw"
       ],
       "title": "Trade",
+      "type": "object"
+    },
+    "UserCodeContext": {
+      "additionalProperties": false,
+      "description": "``$context``, for one run of the code. The code runs once for each trade.",
+      "properties": {
+        "trade": {
+          "$ref": "#/$defs/Trade"
+        },
+        "relay": {
+          "$ref": "#/$defs/UserCodeRelay"
+        }
+      },
+      "required": [
+        "trade",
+        "relay"
+      ],
+      "title": "UserCodeContext",
+      "type": "object"
+    },
+    "UserCodeRelay": {
+      "additionalProperties": false,
+      "description": "The relay a trade came from.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "broker": {
+          "$ref": "#/$defs/RelayName"
+        }
+      },
+      "required": [
+        "id",
+        "broker"
+      ],
+      "title": "UserCodeRelay",
       "type": "object"
     },
     "PreviewTradesResponse": {
@@ -1510,7 +1538,84 @@
       "title": "GoogleConnectionListResponse",
       "type": "object"
     },
-    "GoogleTabsRequest": {
+    "GoogleAccountFiles": {
+      "additionalProperties": false,
+      "description": "The Google Sheets one account gave RelayPort, the last changed first.",
+      "properties": {
+        "connectionId": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/GoogleListedFile"
+          },
+          "type": "array"
+        },
+        "isComplete": {
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "connectionId",
+        "email",
+        "files",
+        "isComplete",
+        "error"
+      ],
+      "title": "GoogleAccountFiles",
+      "type": "object"
+    },
+    "GoogleListedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "isViewOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "isViewOnly"
+      ],
+      "title": "GoogleListedFile",
+      "type": "object"
+    },
+    "GoogleFileListResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/GoogleAccountFiles"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "accounts"
+      ],
+      "title": "GoogleFileListResponse",
+      "type": "object"
+    },
+    "GoogleFileSheetsRequest": {
       "additionalProperties": false,
       "properties": {
         "fileId": {
@@ -1522,10 +1627,10 @@
       "required": [
         "fileId"
       ],
-      "title": "GoogleTabsRequest",
+      "title": "GoogleFileSheetsRequest",
       "type": "object"
     },
-    "GoogleTab": {
+    "GoogleFileSheet": {
       "additionalProperties": false,
       "properties": {
         "id": {
@@ -1547,27 +1652,27 @@
         "isHidden",
         "isProtected"
       ],
-      "title": "GoogleTab",
+      "title": "GoogleFileSheet",
       "type": "object"
     },
-    "GoogleTabsResponse": {
+    "GoogleFileSheetsResponse": {
       "additionalProperties": false,
       "properties": {
         "spreadsheet": {
           "$ref": "#/$defs/GoogleSpreadsheet"
         },
-        "tabs": {
+        "sheets": {
           "items": {
-            "$ref": "#/$defs/GoogleTab"
+            "$ref": "#/$defs/GoogleFileSheet"
           },
           "type": "array"
         }
       },
       "required": [
         "spreadsheet",
-        "tabs"
+        "sheets"
       ],
-      "title": "GoogleTabsResponse",
+      "title": "GoogleFileSheetsResponse",
       "type": "object"
     },
     "ConsoleErrorResponse": {
@@ -1716,10 +1821,13 @@
       "$ref": "#/$defs/GoogleConnectionListResponse"
     },
     {
-      "$ref": "#/$defs/GoogleTabsRequest"
+      "$ref": "#/$defs/GoogleFileListResponse"
     },
     {
-      "$ref": "#/$defs/GoogleTabsResponse"
+      "$ref": "#/$defs/GoogleFileSheetsRequest"
+    },
+    {
+      "$ref": "#/$defs/GoogleFileSheetsResponse"
     },
     {
       "$ref": "#/$defs/ConsoleErrorResponse"

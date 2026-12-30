@@ -18,11 +18,11 @@ from relay_core.user_code_sandbox.reply import Cell
 
 @dataclass(frozen=True, slots=True)
 class SheetTarget:
-    """The tab that rows are added to, and the Google account that adds them."""
+    """The sheet that rows are added to, and the Google account that adds them."""
 
     connection_id: str
     file_id: str = field(repr=False)
-    tab_id: int
+    sheet_id: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,19 +30,19 @@ class CheckedSheet:
     """What Google calls a target that rows can be added to."""
 
     file_name: str = field(repr=False)
-    tab_name: str = field(repr=False)
+    sheet_name: str = field(repr=False)
 
 
 # Why a target cannot be used.
 #   file_refused   — the user must choose another file, or change this one.
-#   tab_refused    — the same, of the tab.
+#   sheet_refused    — the same, of the sheet.
 #   not_connected  — the user has no such Google account connected.
 #   access_ended   — the user must reconnect the account.
 #   not_set_up     — this deployment has no Google client.
 #   client_refused — Google refuses this deployment's client.
 #   unavailable    — temporary.
 SheetProblem = Literal[
-    "file_refused", "tab_refused", "not_connected", "access_ended", "not_set_up",
+    "file_refused", "sheet_refused", "not_connected", "access_ended", "not_set_up",
     "client_refused", "unavailable",
 ]
 

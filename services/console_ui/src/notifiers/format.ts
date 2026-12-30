@@ -7,6 +7,10 @@ const BROKER_LABELS: Record<RelayName, string> = {
   kraken: "Kraken",
 };
 
+export function brokerLabel(broker: RelayName): string {
+  return BROKER_LABELS[broker];
+}
+
 function isBroker(value: string): value is RelayName {
   return Object.hasOwn(BROKER_LABELS, value);
 }
@@ -72,7 +76,7 @@ export function destinationHost(url: string): string {
 
 /**
  * Where a notifier sends, as the list shows it: the host of a webhook, the file
- * and the tab of a Google Sheet. A new type fails the typecheck here until it
+ * and the sheet of a Google Sheet notifier. A new type fails the typecheck here until it
  * gets its own text.
  */
 export function destinationLabel(notifier: Notifier): string {
@@ -80,7 +84,7 @@ export function destinationLabel(notifier: Notifier): string {
     case "webhook":
       return destinationHost(notifier.settings.url);
     case "google_sheet":
-      return `${notifier.settings.fileName} › ${notifier.settings.tabName}`;
+      return `${notifier.settings.fileName} › ${notifier.settings.sheetName}`;
   }
 }
 

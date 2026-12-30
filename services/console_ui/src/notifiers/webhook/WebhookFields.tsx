@@ -1,7 +1,8 @@
-import { Divider, TextInput } from "@mantine/core";
+import { TextInput } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
 
 import type { WebhookNotifier } from "../../api/types";
+import { FormSectionTitle } from "../../components/form/FormSectionTitle";
 import { SecretField } from "../../components/form/SecretField";
 import type { WebhookFormValues } from "./webhookValues";
 
@@ -16,7 +17,7 @@ export function WebhookFields({ form, notifier }: WebhookFieldsProps) {
   const values = form.values;
   return (
     <>
-      <Divider label="Destination" labelPosition="left" />
+      <FormSectionTitle>Destination</FormSectionTitle>
 
       <TextInput
         label="URL"
@@ -45,7 +46,7 @@ export function WebhookFields({ form, notifier }: WebhookFieldsProps) {
         }}
       />
 
-      <Divider label="Custom header (optional)" labelPosition="left" />
+      <FormSectionTitle>Custom header (optional)</FormSectionTitle>
 
       <TextInput
         label="Header name"

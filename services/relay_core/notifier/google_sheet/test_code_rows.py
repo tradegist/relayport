@@ -1,5 +1,6 @@
 """Unit tests for the rows of a part: what each failure of the code or the sandbox means."""
 
+import json
 from unittest.mock import patch
 
 from relay_core.deliveries.trade_queue.code_turns import DELIVERY_CODE_TURNS
@@ -49,15 +50,16 @@ class TestBuildRows(QueueTestCase):
         self.assertEqual(self._build(3), [["ORD1", CELL], ["ORD2", CELL], ["ORD3", CELL]])
         self.assertEqual(self.code_runs.runs, [(CODE, ["ORD1", "ORD2", "ORD3"])])
 
-    def test_code_gets_every_field_of_the_trade(self) -> None:
+    def test_code_gets_the_trade_whole_and_its_relay(self) -> None:
         with patch.object(self.code_runs, "cells_by_code", {
-            CODE: lambda run: list(run.to_fields()),
+            CODE: lambda run: [run.to_context().model_dump_json()],
         }):
-            [fields] = self._build()
-        self.assertEqual(
-            set(fields), {*make_trade(1).model_dump(), "broker", "relayId"},
-        )
-        self.assertIn("raw", fields)
+            [[context_json]] = self._build()
+        assert isinstance(context_json, str)
+        self.assertEqual(json.loads(context_json), {
+            "trade": json.loads(make_trade(1).model_dump_json()),
+            "relay": {"id": IBKR, "broker": "ibkr"},
+        })
 
     def test_what_each_failure_means(self) -> None:
         cases: list[tuple[Exception, FailureCause, str, str]] = [

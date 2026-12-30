@@ -35,7 +35,10 @@ from relay_core.user_code_sandbox.reply import Cell
 
 _FILE = "file-id-0123456789"
 _ROWS: list[list[Cell]] = [["ZZ-CELL", 1.5]]
-_TABS_OF_GOOGLE = [{"properties": {"sheetId": 0, "title": "Sheet1", "sheetType": "GRID"}}]
+_SHEETS_OF_GOOGLE: list[dict[str, object]] = [{"properties": {"sheetId": 0, "title": "Sheet1", "sheetType": "GRID"}}]
+_OTHER_SHEET = [{"properties": {"sheetId": 5, "title": "Other", "sheetType": "GRID"}}]
+_PROTECTED_SHEET = [{**_SHEETS_OF_GOOGLE[0], "protectedRanges": [{"range": {}}]}]
+_RENAMED_SHEET: list[dict[str, object]] = [{"properties": {"sheetId": 0, "title": "ZZ-RENAMED", "sheetType": "GRID"}}]
 
 
 class _SheetAccessTestCase(GoogleConnectionsTestCase):
@@ -55,8 +58,8 @@ class _SheetAccessTestCase(GoogleConnectionsTestCase):
             self.connections, FileTurns(monotonic=lambda: self.now_of_turns),
         )
 
-    def target(self, tab_id: int = 0) -> SheetTarget:
-        return SheetTarget(connection_id=self.connection_id, file_id=_FILE, tab_id=tab_id)
+    def target(self, sheet_id: int = 0) -> SheetTarget:
+        return SheetTarget(connection_id=self.connection_id, file_id=_FILE, sheet_id=sheet_id)
 
     def prepare(
         self, rows: Sequence[Sequence[Cell]] = _ROWS, *, limit_s: float | None = None,
@@ -160,15 +163,29 @@ _FAILURES_BEFORE_THE_WRITE = [
              "not_sent", "destination", "in the bin", "The Google Sheet cannot be used"),
     _Failure("the file is view-only", _file_becomes(can_edit=False),
              "not_sent", "destination", "only view", "The Google Sheet cannot be used"),
+    _Failure("the sheet was deleted", _file_becomes(sheets=_OTHER_SHEET),
+             "not_sent", "destination", "This sheet is gone", "The sheet cannot be used"),
+    _Failure("the sheet is protected", _file_becomes(sheets=_PROTECTED_SHEET),
+             "not_sent", "destination", "This sheet is protected", "The sheet cannot be used"),
+    _Failure("Sheets fails", _google_answers("sheets", sheets_error(500, "INTERNAL")),
+             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 500"),
+    _Failure("the quota of Sheets",
+             _google_answers("sheets", sheets_error(429, "RESOURCE_EXHAUSTED")),
+             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 429"),
+    _Failure("Sheets gives no answer", _google_answers("sheets", httpx.ReadTimeout("ZZ-URL")),
+             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ReadTimeout)"),
 ]
 
 _FAILURES_OF_THE_WRITE = [
-    _Failure("the tab was deleted", _file_becomes(sheets=[
-        {"properties": {"sheetId": 5, "title": "Other", "sheetType": "GRID"}},
-    ]), "refused", "destination", "This tab is gone", "The tab cannot be used"),
-    _Failure("the tab is protected", _file_becomes(sheets=[
-        {**_TABS_OF_GOOGLE[0], "protectedRanges": [{"range": {}}]},
-    ]), "refused", "destination", "This tab is protected", "The tab cannot be used"),
+    _Failure("the sheet was just deleted",
+             _just_before_the_write(_file_becomes(sheets=_OTHER_SHEET)),
+             "refused", "destination", "This sheet is gone", "The sheet cannot be used"),
+    _Failure("the sheet was just protected",
+             _just_before_the_write(_file_becomes(sheets=_PROTECTED_SHEET)),
+             "refused", "destination", "This sheet is protected", "The sheet cannot be used"),
+    _Failure("the sheet was just renamed",
+             _just_before_the_write(_file_becomes(sheets=_RENAMED_SHEET)),
+             "refused", "destination", "Google refused the rows", "Google: HTTP 400"),
     _Failure("the rows are refused",
              _google_answers("append", sheets_error(400, "INVALID_ARGUMENT")),
              "refused", "destination", "Google refused the rows", "Google: HTTP 400"),
@@ -251,8 +268,11 @@ class TestFailures(_SheetAccessTestCase):
         self.assertEqual(len(self.file.rows[0]), 1)
 
     def test_why_rows_are_refused_can_stay_unknown(self) -> None:
-        self.google.answer("append", sheets_error(400, "INVALID_ARGUMENT"))
-        self.google.answer("tabs", httpx.Response(503))
+        def refuse() -> httpx.Response:
+            self.google.answer("sheets", httpx.Response(503))
+            return sheets_error(400, "INVALID_ARGUMENT")
+
+        self.google.before["append"] = refuse
         error = self.error_of_send()
         self.assertEqual((error.outcome, error.reason), ("refused", "Google: HTTP 400"))
 
@@ -268,17 +288,26 @@ class TestFailures(_SheetAccessTestCase):
 
 class TestAppend(_SheetAccessTestCase):
     def test_requests_of_a_part(self) -> None:
-        """The check of the file and the write. The token is asked for once an hour."""
+        """Two checks and the write. The token is asked for once an hour."""
         for _ in range(2):
             append = self.prepare()
             append.send(limit_s=None)
             append.release()
             self.now_of_turns += 10
         self.assertEqual(
-            {name: self.google.calls[name] for name in ("refresh", "file", "append", "tabs")},
-            {"refresh": 1, "file": 2, "append": 2, "tabs": 0},
+            {name: self.google.calls[name] for name in ("refresh", "file", "append", "sheets")},
+            {"refresh": 1, "file": 2, "append": 2, "sheets": 2},
         )
         self.assertEqual(len(self.file.rows[0]), 2)
+
+    def test_rows_follow_the_sheet_when_its_name_goes_to_another(self) -> None:
+        self.file.sheets = [
+            {"properties": {"sheetId": 9, "title": "Sheet1", "sheetType": "GRID"}},
+            *_RENAMED_SHEET,
+        ]
+        append = self.prepare()
+        append.send(limit_s=None)
+        self.assertEqual({key: len(rows) for key, rows in self.file.rows.items()}, {0: 1})
 
     def test_refused_token_is_replaced_before_the_write(self) -> None:
         self.prepare().release()
@@ -320,7 +349,7 @@ class TestFileTurn(_SheetAccessTestCase):
 
     def test_two_users_with_the_same_file_take_turns(self) -> None:
         users_connection = self.connect_account(USER_OWNER_ID)
-        users_target = SheetTarget(connection_id=users_connection, file_id=_FILE, tab_id=0)
+        users_target = SheetTarget(connection_id=users_connection, file_id=_FILE, sheet_id=0)
         append = self.prepare()
         with self.assertRaises(PartMustWaitError) as raised:
             self.access.prepare_append(USER_OWNER_ID, users_target, _ROWS, limit_s=None)
@@ -352,7 +381,7 @@ class TestTimeLimits(_SheetAccessTestCase):
         given: dict[str, float] = {}
         for module, function in (
             ("connections", "refresh_access_token"), ("connections", "check_spreadsheet"),
-            ("sheet_access", "append_rows"), ("sheet_access", "check_tab"),
+            ("connections", "check_sheet"), ("sheet_access", "append_rows"),
         ):
             name = f"integrations.google.{module}.{function}"
             original = getattr(importlib.import_module(f"integrations.google.{module}"), function)
@@ -372,10 +401,10 @@ class TestTimeLimits(_SheetAccessTestCase):
         with self.assertRaises(QueuedSendError):
             append.send(limit_s=6.0)
         self.assertEqual(sorted(given), [
-            "append_rows", "check_spreadsheet", "check_tab", "refresh_access_token",
+            "append_rows", "check_sheet", "check_spreadsheet", "refresh_access_token",
         ])
         self.assertLessEqual(max(given["refresh_access_token"], given["check_spreadsheet"]), 4.0)
-        self.assertLessEqual(max(given["append_rows"], given["check_tab"]), 6.0)
+        self.assertLessEqual(max(given["append_rows"], given["check_sheet"]), 6.0)
 
     def test_wait_for_the_file_is_limited(self) -> None:
         for limit_s, longest_wait_s in ((0.5, 0.5), (60.0, 2.0), (None, 2.0)):
@@ -410,8 +439,8 @@ class TestCheckTarget(_SheetAccessTestCase):
     def test_names_come_from_google(self) -> None:
         self.file.name = "Journal"
         checked = self.access.check_target(ADMIN_OWNER_ID, self.target())
-        self.assertEqual((checked.file_name, checked.tab_name), ("Journal", "Sheet1"))
-        self.assertEqual((self.google.calls["file"], self.google.calls["tabs"]), (1, 1))
+        self.assertEqual((checked.file_name, checked.sheet_name), ("Journal", "Sheet1"))
+        self.assertEqual((self.google.calls["file"], self.google.calls["sheets"]), (1, 1))
 
     def test_what_each_refusal_means(self) -> None:
         cases: list[tuple[Callable[[_SheetAccessTestCase], None], SheetProblem, str]] = [
@@ -421,10 +450,10 @@ class TestCheckTarget(_SheetAccessTestCase):
             (lambda test: test.connections.disconnect(ADMIN_OWNER_ID, test.connection_id),
              "not_connected", "not connected"),
             (_file_becomes(trashed=True), "file_refused", "in the bin"),
-            (_file_becomes(sheets=[]), "tab_refused", "This tab is gone"),
-            (_file_becomes(sheets=[{**_TABS_OF_GOOGLE[0], "protectedRanges": [{"range": {}}]}]),
-             "tab_refused", "This tab is protected"),
-            (_google_answers("tabs", httpx.Response(503)), "unavailable", _UNAVAILABLE),
+            (_file_becomes(sheets=[]), "sheet_refused", "This sheet is gone"),
+            (_file_becomes(sheets=[{**_SHEETS_OF_GOOGLE[0], "protectedRanges": [{"range": {}}]}]),
+             "sheet_refused", "This sheet is protected"),
+            (_google_answers("sheets", httpx.Response(503)), "unavailable", _UNAVAILABLE),
             (_google_answers("file", httpx.ReadTimeout("x")), "unavailable", _UNAVAILABLE),
         ]
         for cause_it, problem, user_reads in cases:

@@ -35,8 +35,9 @@ from relay_core.notifier.webhook.settings import (
     check_header_value,
 )
 from relay_core.relay_id import RelayId
+from relay_core.user_code_sandbox.context import UserCodeContext
 from relay_core.user_code_sandbox.reply import Cell
-from shared import RelayName, Source, Trade
+from shared import RelayName, Source
 
 from .auth.settings import MAX_PASSWORD_LENGTH
 
@@ -239,7 +240,7 @@ class GoogleSheetNotifierCreate(_NotifierCreateBase):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     type: Literal["google_sheet"]
-    # The relay checks all of it: the account, the file, the tab and the code.
+    # The relay checks all of it: the account, the file, the sheet and the code.
     settings: GoogleSheetChoice
 
 
@@ -417,14 +418,12 @@ SampleTradeName = Literal["stock_buy", "stock_sell", "option", "crypto"]
 
 
 class PreviewSampleTrade(BaseModel):
-    """An invented trade. The code reads the fields of ``trade``, ``broker`` and ``relayId``."""
+    """An invented trade, as the code reads it."""
 
     model_config = _SANDBOX_CODE_CONFIG
 
     name: SampleTradeName
-    broker: RelayName
-    relayId: RelayId
-    trade: Trade = Field(repr=False)
+    context: UserCodeContext = Field(repr=False)
 
 
 class PreviewLatestTrade(BaseModel):
@@ -434,8 +433,9 @@ class PreviewLatestTrade(BaseModel):
 
     # Development only: sent with the fake-fill route.
     isMadeUp: bool
-    # ``raw`` is the first fill's, while the amounts cover ``fillCount`` fills.
-    trade: Trade = Field(repr=False)
+    # What the code reads. The trade's ``raw`` is the first fill's, while the
+    # amounts cover ``fillCount`` fills.
+    context: UserCodeContext = Field(repr=False)
 
 
 class RelayPreviewTrades(BaseModel):
@@ -622,29 +622,59 @@ class GoogleSignInResult(BaseModel):
     fileProblems: list[GoogleFileProblem]
 
 
-class GoogleTabsRequest(BaseModel):
+class GoogleListedFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(repr=False)
+    name: str = Field(repr=False)
+    # Rows cannot be added to it with this Google account.
+    isViewOnly: bool
+
+
+class GoogleAccountFiles(BaseModel):
+    """The Google Sheets one account gave RelayPort, the last changed first."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    connectionId: str
+    email: str = Field(repr=False)
+    files: list[GoogleListedFile]
+    # False when some files are missing from the list.
+    isComplete: bool
+    # Why Google could not be asked. Null when it answered.
+    error: str | None
+
+
+class GoogleFileListResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Without the accounts whose access ended.
+    accounts: list[GoogleAccountFiles]
+
+
+class GoogleFileSheetsRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     # From the browser, where Google put it. The relay checks the file itself.
     fileId: GoogleFileId = Field(repr=False)
 
 
-class GoogleTab(BaseModel):
+class GoogleFileSheet(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    # Google's id of the tab, which renaming does not change.
+    # Google's id of the sheet, which renaming does not change.
     id: int
     title: str = Field(repr=False)
     isHidden: bool
-    # The whole tab is protected against this Google account.
+    # The whole sheet is protected against this Google account.
     isProtected: bool
 
 
-class GoogleTabsResponse(BaseModel):
+class GoogleFileSheetsResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     spreadsheet: GoogleSpreadsheet
-    tabs: list[GoogleTab]
+    sheets: list[GoogleFileSheet]
 
 
 # ── Errors ───────────────────────────────────────────────────────────

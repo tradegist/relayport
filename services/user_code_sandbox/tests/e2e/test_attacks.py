@@ -34,7 +34,10 @@ def _error(reply: dict[str, Any]) -> str:
 
 
 def test_ordinary_code_for_a_full_part(sandbox: UserCodeSandbox) -> None:
-    reply = sandbox.run("return [raw.n, relayId, new Date(2026, 0, 1).toISOString()]", trades=25)
+    reply = sandbox.run(
+        "return [$context.trade.raw.n, $context.relay.id, new Date(2026, 0, 1).toISOString()]",
+        trades=25,
+    )
     assert reply["results"] == [
         {"cells": [n, "ibkr", "2026-01-01T00:00:00.000Z"]} for n in range(25)
     ]
@@ -111,7 +114,9 @@ def test_full_queue_of_large_requests(sandbox: UserCodeSandbox) -> None:
     running = sandbox.start(_ENDLESS, trades=10)
     time.sleep(0.5)
     waiting = [
-        sandbox.start("return [raw.n]", trades=25, kind=kind, raw_fields=2_600, deadline_s=60)
+        sandbox.start("return [$context.trade.raw.n]", trades=25, kind=kind, raw_fields=2_600,
+            deadline_s=60,
+        )
         for kind in ["delivery"] * 8 + ["preview"] * 4
     ]
     for run in waiting:

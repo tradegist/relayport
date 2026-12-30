@@ -14,6 +14,7 @@ from integrations.google.console.test_routes import (
     CONNECTIONS_PATH,
     EMAIL,
     FILE_ID,
+    GOOGLE_PATH,
     SIGN_IN_PATH,
     GoogleRoutesTestCase,
 )
@@ -28,7 +29,8 @@ from relay_core.routes import create_app
 from relay_core.test_layers import find_modules_importing
 
 _CONNECTION_PATH = f"{CONNECTIONS_PATH}/{{connection_id}}"
-_GET_TABS_PATH = f"{_CONNECTION_PATH}/sheets/get-tabs"
+_LIST_FILES_PATH = f"{GOOGLE_PATH}/files"
+_GET_SHEETS_PATH = f"{_CONNECTION_PATH}/files/get-sheets"
 
 _TRIED = RoutesTriedWithTwoUsers()
 
@@ -93,10 +95,24 @@ class TestGoogleConnectionsOfAnotherUser(GoogleRoutesTestCase):
         self.assertEqual(len(await self.list_connections(self.admin)), 1)
         self.assertEqual(self.google.calls["revoke"], 0)
 
-    @_TRIED.covers("POST", _GET_TABS_PATH)
+    @_TRIED.covers("GET", _LIST_FILES_PATH)
+    async def test_its_files_are_not_listed(self) -> None:
+        resp = await self.client.get(_LIST_FILES_PATH, headers=self.user)
+        self.assertEqual((resp.status, await resp.json()), (200, {"accounts": []}))
+        users = self.google.add_account("user@example.com")
+        users.add_file(FILE_ID)
+        users_id = await self.connect_account(self.user, users)
+        for auth, connection_id in ((self.user, users_id), (self.admin, self.admins_id)):
+            resp = await self.client.get(_LIST_FILES_PATH, headers=auth)
+            self.assertEqual(
+                [account["connectionId"] for account in (await resp.json())["accounts"]],
+                [connection_id],
+            )
+
+    @_TRIED.covers("POST", _GET_SHEETS_PATH)
     async def test_its_files_cannot_be_read(self) -> None:
         calls = self.google.calls["file"]
-        await self._assert_answers_like_a_missing_one("POST", _GET_TABS_PATH, {"fileId": FILE_ID})
+        await self._assert_answers_like_a_missing_one("POST", _GET_SHEETS_PATH, {"fileId": FILE_ID})
         self.assertEqual(self.google.calls["file"], calls)
 
 

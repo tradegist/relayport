@@ -1,0 +1,100 @@
+import { describe, expect, it } from "vitest";
+
+import { countBytes, MAX_CODE_BYTES } from "../../components/codeEditor/codeSize";
+import { findUnknownFields, parseCode } from "../../components/codeEditor/contextReferences";
+import { makeGoogleSheetNotifier } from "../../test/fakeApi";
+import type { GoogleSheetFormValues } from "./googleSheetValues";
+import {
+  emptyGoogleSheetValues,
+  googleSheetValuesFromNotifier,
+  readKeepUnsentDays,
+  STARTING_CODE,
+  toGoogleSheetCreatePayload,
+  toGoogleSheetPatchPayload,
+  validateGoogleSheetValues,
+} from "./googleSheetValues";
+
+function makeValues(overrides: Partial<GoogleSheetFormValues> = {}): GoogleSheetFormValues {
+  return {
+    ...emptyGoogleSheetValues(),
+    name: "Journal",
+    connectionId: "connection-1",
+    fileId: "file-9",
+    fileName: "Trades 2026",
+    sheetId: 0,
+    sheetName: "Journal sheet",
+    ...overrides,
+  };
+}
+
+describe("the values of the sheet form", () => {
+  it("are accepted when they are complete, the first sheet (0) included", () => {
+    expect(validateGoogleSheetValues(makeValues())).toEqual({});
+  });
+
+  it.each([
+    [{ fileId: "", sheetId: null }, { fileId: "Choose a Google Sheet" }],
+    [{ sheetId: null }, { sheetId: "Choose a sheet" }],
+    [{ sandboxCode: " \n" }, { sandboxCode: "Write the code that returns the cells of a trade" }],
+    [
+      { sandboxCode: "é".repeat(MAX_CODE_BYTES / 2 + 1) },
+      { sandboxCode: "The code is longer than 10,240 bytes" },
+    ],
+    [{ keepUnsentDays: "" }, { keepUnsentDays: "Enter a number of days from 0 to 30" }],
+    [{ keepUnsentDays: 31 }, { keepUnsentDays: "Enter a number of days from 0 to 30" }],
+  ])("%j is refused", (overrides, errors) => {
+    expect(validateGoogleSheetValues(makeValues(overrides))).toEqual(errors);
+  });
+
+  it("allow code of exactly the largest size, counted in bytes", () => {
+    const sandboxCode = "é".repeat(MAX_CODE_BYTES / 2);
+    expect(countBytes(sandboxCode)).toBe(MAX_CODE_BYTES);
+    expect(validateGoogleSheetValues(makeValues({ sandboxCode }))).toEqual({});
+  });
+
+  it.each([
+    [0, 0],
+    ["7", 7],
+    [30, 30],
+    ["", null],
+    [" ", null],
+    ["x", null],
+    [1.5, null],
+    [-1, null],
+    [31, null],
+  ])("read the days %j as %j", (typed, days) => {
+    expect(readKeepUnsentDays(typed)).toBe(days);
+  });
+});
+
+describe("what the sheet form sends", () => {
+  it("is the choice, without the names of the file and the sheet", () => {
+    expect(toGoogleSheetCreatePayload(makeValues({ keepUnsentDays: "3" })).settings).toEqual({
+      connectionId: "connection-1",
+      fileId: "file-9",
+      sheetId: 0,
+      sandboxCode: emptyGoogleSheetValues().sandboxCode,
+      keepUnsentDays: 3,
+    });
+  });
+
+  it("is only what changed, and the whole choice when a part of it did", () => {
+    const notifier = makeGoogleSheetNotifier();
+    const values = googleSheetValuesFromNotifier(notifier);
+
+    expect(toGoogleSheetPatchPayload(notifier, values)).toEqual({ type: "google_sheet" });
+    expect(toGoogleSheetPatchPayload(notifier, { ...values, name: "Other" })).toEqual({
+      type: "google_sheet",
+      name: "Other",
+    });
+    const { connectionId, fileId, sheetId, sandboxCode } = notifier.settings;
+    expect(toGoogleSheetPatchPayload(notifier, { ...values, keepUnsentDays: 0 })).toEqual({
+      type: "google_sheet",
+      settings: { connectionId, fileId, sheetId, sandboxCode, keepUnsentDays: 0 },
+    });
+  });
+});
+
+it("start with code that reads only what $context has", () => {
+  expect(findUnknownFields(parseCode(STARTING_CODE), STARTING_CODE)).toEqual([]);
+});

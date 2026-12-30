@@ -41,7 +41,7 @@ class PreparedRows:
 
 
 class GoogleSheetNotifier(QueuedNotifier[PreparedRows]):
-    """Adds the trades of its owner's relays to a tab of a Google Sheet.
+    """Adds the trades of its owner's relays to a sheet of a Google Sheets file.
 
     Building one copies values and does nothing else: it happens at every
     start and every change, for paused notifiers too.

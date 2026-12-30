@@ -66,7 +66,7 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    // One bundle, loaded once by one operator: splitting it buys nothing.
+    // One bundle, except for the code editor, which only one form needs.
     chunkSizeWarningLimit: 800,
   },
   test: {
@@ -74,5 +74,7 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     restoreMocks: true,
     unstubGlobals: true,
+    // The tests of a whole form go through many steps.
+    testTimeout: 15_000,
   },
 });

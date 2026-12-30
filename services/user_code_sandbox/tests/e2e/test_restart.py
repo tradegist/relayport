@@ -20,6 +20,6 @@ def test_works_after_a_restart(sandbox: UserCodeSandbox) -> None:
         ["docker", "restart", "-t", "0", sandbox.container_id], check=True, capture_output=True,
     )
     ends_at = time.monotonic() + 10
-    while "raised" in (reply := sandbox.run("return [symbol]")) and time.monotonic() < ends_at:
+    while "raised" in (reply := sandbox.run("return [$context.trade.symbol]")) and time.monotonic() < ends_at:
         time.sleep(0.25)
     assert reply.get("results") == [{"cells": ["AAPL"]}], reply

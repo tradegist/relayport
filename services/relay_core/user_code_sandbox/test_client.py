@@ -51,9 +51,9 @@ def _input(**raw: object) -> UserCodeInput:
     return UserCodeInput(trade=trade, broker="ibkr", relay_id=RelayId("my-relay"))
 
 
-def test_sends_the_trade_as_a_webhook_names_it(start_sandbox: StartSandbox) -> None:
+def test_sends_the_context_with_the_trade_as_a_webhook_names_it(start_sandbox: StartSandbox) -> None:
     sandbox = start_sandbox(reply_with({"results": [{"cells": ["AAPL", -3]}]}))
-    code = "return [symbol,\nvolume] // é"
+    code = "return [$context.trade.symbol,\n$context.trade.volume] // é"
     rows = run_user_code(
         code, [_input(accountId="UXXXXXXX")], kind="delivery", socket_path=sandbox.path,
     )
@@ -63,12 +63,14 @@ def test_sends_the_trade_as_a_webhook_names_it(start_sandbox: StartSandbox) -> N
     kind, _, content = line.partition(b" ")
     request = json.loads(content)
     assert (kind, request["code"]) == (b"delivery", code)
-    [trade] = request["trades"]
+    [context] = request["contexts"]
+    assert set(context) == {"trade", "relay"}
+    trade = context["trade"]
     assert trade["volume"] == -3
     assert trade["cost"] == 30
     assert trade["raw"] == {"accountId": "UXXXXXXX"}
-    assert (trade["broker"], trade["relayId"]) == ("ibkr", "my-relay")
-    assert set(trade) == {*Trade.model_fields, "broker", "relayId"}
+    assert set(trade) == set(Trade.model_fields)
+    assert context["relay"] == {"id": "my-relay", "broker": "ibkr"}
 
 
 class TestMeasurement:

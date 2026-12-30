@@ -15,8 +15,11 @@ export interface RunRequest {
   kind: RunKind;
   /** The body of a function that returns the cells of one row. */
   code: string;
-  /** The fields the code can read, for each trade. Empty: only check that the code parses. */
-  trades: Record<string, unknown>[];
+  /**
+   * What the code reads as `$context`, one for each trade it runs for. Empty: only check that
+   * the code parses.
+   */
+  contexts: Record<string, unknown>[];
 }
 
 export type Cell = string | number | boolean | null;
@@ -41,7 +44,7 @@ export interface RunError extends CodeError {
   code: RunErrorCode;
 }
 
-/** `results` is in the order of the trades. A delivery stops at its first error. */
+/** `results` is in the order of the contexts. A delivery stops at its first error. */
 export type RunReply = { results: TradeResult[] } | { error: RunError };
 
 export function runError(
@@ -72,17 +75,17 @@ export function parseRequest(line: Buffer): RunRequest {
   if (typeof request !== "object" || request === null) {
     throw new InvalidRequestError("The request is not an object");
   }
-  const { code, trades } = request as Record<string, unknown>;
+  const { code, contexts } = request as Record<string, unknown>;
   if (typeof code !== "string") throw new InvalidRequestError("code must be text");
   if (Buffer.byteLength(code) > MAX_CODE_BYTES) {
     throw new InvalidRequestError(`code is longer than ${MAX_CODE_BYTES} bytes`);
   }
   // The engine's text functions stop at this character: the rest of the code would be ignored.
   if (code.includes("\0")) throw new InvalidRequestError("code contains a NUL character");
-  if (!Array.isArray(trades) || trades.length > MAX_TRADES || !trades.every(isPlainObject)) {
-    throw new InvalidRequestError(`trades must be a list of at most ${MAX_TRADES} objects`);
+  if (!Array.isArray(contexts) || contexts.length > MAX_TRADES || !contexts.every(isPlainObject)) {
+    throw new InvalidRequestError(`contexts must be a list of at most ${MAX_TRADES} objects`);
   }
-  return { kind, code, trades };
+  return { kind, code, contexts };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

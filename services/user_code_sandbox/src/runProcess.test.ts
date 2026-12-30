@@ -36,7 +36,7 @@ async function runScript(source: string, options: RunProcessOptions = {}, signal
 
 describe("runInOwnProcess", () => {
   it("runs the user's code of a request", async () => {
-    const request = `preview ${JSON.stringify({ code: "return [a]", trades: [{ a: 1 }] })}`;
+    const request = `preview ${JSON.stringify({ code: "return [$context.a]", contexts: [{ a: 1 }] })}`;
     const line = await runInOwnProcess(
       Buffer.from(request),
       new AbortController().signal,

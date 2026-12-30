@@ -221,4 +221,4 @@ def _container_survives(sandbox: UserCodeSandbox) -> Iterator[None]:
     state = sandbox.inspect()["State"]
     assert state["Running"], state
     assert state["StartedAt"] == before, "the container was started again"
-    assert sandbox.run("return [symbol, volume]")["results"] == [{"cells": ["AAPL", -3]}]
+    assert sandbox.run("return [$context.trade.symbol, $context.trade.volume]")["results"] == [{"cells": ["AAPL", -3]}]

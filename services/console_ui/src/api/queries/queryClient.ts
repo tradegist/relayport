@@ -11,7 +11,9 @@ export const REFRESH_INTERVAL_MS = 20_000;
  *
  * A 401 from any call other than the session check means the session ended
  * (expired, signed out elsewhere, password changed). Marking the session as
- * gone is all that is needed: `RequireSession` then shows the login.
+ * gone is all that is needed: `RequireSession` then shows the login. What was
+ * read stays, for a form that waits behind it; a sign-in as another user, or
+ * signing out, drops it (`session.ts`).
  */
 export function createQueryClient(options: { retry?: boolean } = {}): QueryClient {
   const retry = options.retry ?? true;
@@ -29,6 +31,9 @@ export function createQueryClient(options: { retry?: boolean } = {}): QueryClien
         // state, which is when the dashboard says its data is stale.
         retry: retry ? 1 : false,
         staleTime: 5_000,
+        // Data nothing shows is kept: a form can wait behind the sign-in for
+        // hours, and it needs its data to be shown again.
+        gcTime: Infinity,
       },
       // A change is never repeated behind the operator's back.
       mutations: { retry: false },

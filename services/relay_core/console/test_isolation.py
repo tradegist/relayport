@@ -277,7 +277,7 @@ class TestLatestTradesOfAnotherUser(_TwoUsersTestCase):
         [relay] = body["relays"]
         self.assertEqual(relay["relayId"], _USERS_RELAY)
         [latest] = relay["latestTrades"]
-        self.assertEqual(latest["trade"]["orderId"], "users-order")
+        self.assertEqual(latest["context"]["trade"]["orderId"], "users-order")
         self.assertNotIn("admins-order", json.dumps(body))
 
     async def test_trade_stored_for_a_relay_of_another_user_is_not_shown(self) -> None:

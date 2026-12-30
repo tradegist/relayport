@@ -42,7 +42,13 @@ from relay_core.versioned_db import SchemaVersionError
 
 from .account_locks import AccountLocks
 from .account_notifiers import list_notifiers_of_connection
-from .drive import Spreadsheet, check_spreadsheet, get_account
+from .drive import (
+    Spreadsheet,
+    SpreadsheetList,
+    check_spreadsheet,
+    get_account,
+    list_spreadsheets,
+)
 from .errors import (
     AccessTokenRefusedError,
     ConnectionEndedError,
@@ -58,7 +64,7 @@ from .errors import (
 )
 from .oauth import AccessToken, SignInTokens, exchange_code, refresh_access_token, revoke_grant
 from .settings import GoogleClient
-from .sheets import SheetTab, check_tab, list_tabs
+from .sheets import FileSheet, check_sheet, list_sheets
 from .time_limit import TimeLimit
 
 log = logging.getLogger("google.connections")
@@ -91,6 +97,16 @@ class SignInCode:
     return_address: str
     # ``time.monotonic()`` when the user was sent to Google.
     began_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class SheetToWrite:
+    """A sheet that rows can be added to, as Google describes it now."""
+
+    spreadsheet: Spreadsheet
+    sheet: FileSheet
+    # The one that Google accepted for the checks.
+    access_token: str = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -457,46 +473,68 @@ class GoogleConnections:
         with _new_token_is_accepted():
             return call(access_token)
 
-    def get_spreadsheet_tabs(
+    def list_files(
+        self, owner_id: OwnerId, connection_id: str, *, limit: TimeLimit,
+    ) -> SpreadsheetList:
+        """Return the spreadsheets the user gave RelayPort with this account.
+
+        Raises as ``get_access_token``.
+        """
+        with self._telling_who_can_fix_it(owner_id):
+            return self._call_with_access_token(
+                owner_id, connection_id,
+                lambda access_token: list_spreadsheets(access_token, limit=limit), limit=limit,
+            )
+
+    def get_file_sheets(
         self, owner_id: OwnerId, connection_id: str, file_id: str,
-    ) -> tuple[Spreadsheet, list[SheetTab]]:
-        """Check a spreadsheet and return its tabs.
+    ) -> tuple[Spreadsheet, list[FileSheet]]:
+        """Check a spreadsheet and return its sheets.
 
         Raises:
             FileRefusedError: When it cannot be written to. It tells the user why.
             Others: As ``get_access_token``.
         """
-        def check_and_list(access_token: str) -> tuple[Spreadsheet, list[SheetTab]]:
+        def check_and_list(access_token: str) -> tuple[Spreadsheet, list[FileSheet]]:
             spreadsheet = check_spreadsheet(access_token, file_id)
-            return spreadsheet, list_tabs(access_token, file_id)
+            return spreadsheet, list_sheets(access_token, file_id)
 
         with self._telling_who_can_fix_it(owner_id):
             return self._call_with_access_token(owner_id, connection_id, check_and_list)
 
-    def check_tab_to_write(
-        self, owner_id: OwnerId, connection_id: str, file_id: str, tab_id: int,
-    ) -> tuple[Spreadsheet, SheetTab]:
-        """Check that rows can be added to a tab. Raises as ``get_spreadsheet_tabs``."""
-        def check(access_token: str) -> tuple[Spreadsheet, SheetTab]:
-            spreadsheet = check_spreadsheet(access_token, file_id)
-            return spreadsheet, check_tab(access_token, file_id, tab_id)
+    def check_sheet_to_write(
+        self, owner_id: OwnerId, connection_id: str, file_id: str, sheet_id: int,
+        *, limit: TimeLimit = _NO_LIMIT,
+    ) -> SheetToWrite:
+        """Check that rows can be added to a sheet, with two requests.
 
-        with self._telling_who_can_fix_it(owner_id):
-            return self._call_with_access_token(owner_id, connection_id, check)
-
-    def check_file_to_write(
-        self, owner_id: OwnerId, connection_id: str, file_id: str, *, limit: TimeLimit,
-    ) -> str:
-        """Check a spreadsheet, and return the access token that Google accepted for it.
-
-        Raises as ``get_spreadsheet_tabs``.
+        Raises:
+            SheetRefusedError: When the sheet is gone or protected.
+            Others: As ``get_file_sheets``.
         """
-        def check(access_token: str) -> str:
-            check_spreadsheet(access_token, file_id, deadline_s=limit.request_deadline_s())
-            return access_token
+        def check(access_token: str) -> SheetToWrite:
+            return SheetToWrite(
+                spreadsheet=check_spreadsheet(
+                    access_token, file_id, deadline_s=limit.request_deadline_s(),
+                ),
+                sheet=check_sheet(
+                    access_token, file_id, sheet_id, deadline_s=limit.request_deadline_s(),
+                ),
+                access_token=access_token,
+            )
 
         with self._telling_who_can_fix_it(owner_id):
             return self._call_with_access_token(owner_id, connection_id, check, limit=limit)
+
+    def check_file_to_write(
+        self, owner_id: OwnerId, connection_id: str, file_id: str, *, limit: TimeLimit,
+    ) -> None:
+        """Check that a spreadsheet can be written to. Raises as ``get_file_sheets``."""
+        def check(access_token: str) -> None:
+            check_spreadsheet(access_token, file_id, deadline_s=limit.request_deadline_s())
+
+        with self._telling_who_can_fix_it(owner_id):
+            self._call_with_access_token(owner_id, connection_id, check, limit=limit)
 
     def check_files(
         self, owner_id: OwnerId, connection_id: str, file_ids: Iterable[str],

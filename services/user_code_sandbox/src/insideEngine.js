@@ -8,11 +8,11 @@
  * used after it has run is taken from them first, and text is only put
  * together with `+`.
  */
-(function prepareEngine(limitsJson, tradeJson) {
+(function prepareEngine(limitsJson, contextJson) {
   "use strict";
 
   const limits = JSON.parse(limitsJson);
-  const { apply, defineProperty, ownKeys } = Reflect;
+  const { apply, defineProperty } = Reflect;
   const { isArray } = Array;
   const { isFinite } = Number;
   const { stringify } = JSON;
@@ -42,16 +42,14 @@
     });
   }
 
-  /* Global properties, not parameters: the user's code can declare a variable of the same name. */
-  const trade = JSON.parse(tradeJson);
-  for (const name of ownKeys(trade)) {
-    defineProperty(globalThis, name, {
-      value: trade[name],
-      writable: true,
-      enumerable: true,
-      configurable: true,
-    });
-  }
+  /* The one name the user's code is given. Whatever it may read later goes inside it, where it
+     cannot clash with a variable of the user's. */
+  defineProperty(globalThis, "$context", {
+    value: JSON.parse(contextJson),
+    writable: true,
+    enumerable: true,
+    configurable: true,
+  });
 
   function toErrorText(message, stack) {
     return (
@@ -85,7 +83,10 @@
 
   function toCellsText(row) {
     if (!isArray(row)) {
-      return toErrorText("The code must return an array, for example: return [symbol, volume]", "");
+      return toErrorText(
+        "The code must return an array, for example: return [$context.trade.symbol]",
+        "",
+      );
     }
     const cellCount = row.length;
     if (typeof cellCount !== "number" || !(cellCount >= 1)) {

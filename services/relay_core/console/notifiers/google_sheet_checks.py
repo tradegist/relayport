@@ -1,7 +1,7 @@
 """What a save of a Google Sheet notifier checks before anything is stored.
 
 The sandbox parses the code, and Google says whether rows can be added to the
-tab with the user's own account. Both can take seconds, so this runs before
+sheet with the user's own account. Both can take seconds, so this runs before
 the lock that guards changes. Only what changed is asked about: a new name, a
 pause or other relays need neither. When one of the two does not answer,
 nothing is stored.
@@ -53,7 +53,7 @@ _ACCOUNT_NOT_CONNECTED = "This Google account is not connected. Connect it, or c
 
 _STATUS_BY_PROBLEM: dict[SheetProblem, int] = {
     "file_refused": 400,
-    "tab_refused": 400,
+    "sheet_refused": 400,
     "not_connected": 400,
     "access_ended": 409,
     "not_set_up": 409,
@@ -64,7 +64,7 @@ _STATUS_BY_PROBLEM: dict[SheetProblem, int] = {
 # The setting the user has to change, or to repair. Null when it is none of them.
 _FIELD_BY_PROBLEM: dict[SheetProblem, str | None] = {
     "file_refused": "settings.fileId",
-    "tab_refused": "settings.tabId",
+    "sheet_refused": "settings.sheetId",
     "not_connected": "settings.connectionId",
     "access_ended": "settings.connectionId",
     "not_set_up": None,
@@ -73,7 +73,7 @@ _FIELD_BY_PROBLEM: dict[SheetProblem, str | None] = {
 }
 
 # A test row takes the names from nowhere: they are only displayed.
-_NOT_CHECKED = CheckedSheet(file_name="", tab_name="")
+_NOT_CHECKED = CheckedSheet(file_name="", sheet_name="")
 
 _Params = ParamSpec("_Params")
 _ResultT = TypeVar("_ResultT")
@@ -165,7 +165,7 @@ async def check_sheet_patch(
     if choice is None:
         return CheckedSheetPatch(patch, settings=None)
     replaced = stored.settings
-    sheet = CheckedSheet(file_name=replaced.fileName, tab_name=replaced.tabName)
+    sheet = CheckedSheet(file_name=replaced.fileName, sheet_name=replaced.sheetName)
     if choice.sandboxCode != replaced.sandboxCode:
         await _check_code(state, owner_id, choice)
     if to_sheet_target(choice) != to_sheet_target(replaced):

@@ -57,7 +57,8 @@ How each package works is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 The Google Sheet notifier lets users write a little JavaScript that turns a trade into the row of a sheet. It runs for every delivery, and the console's API can run it on their latest trades, as a preview:
 
 ```js
-return [symbol, volume, price];
+const { trade } = $context;
+return [trade.symbol, trade.volume, trade.price];
 ```
 
 That code comes from people we do not know, so it is treated as hostile. It runs in `services/user_code_sandbox/` and nowhere else, inside three layers:
@@ -83,7 +84,8 @@ That code comes from people we do not know, so it is treated as hostile. It runs
 │  │  │  16 MB of memory · 300 ms                      │  │  │
 │  │  │                                                │  │  │
 │  │  │  the user's code:                              │  │  │
-│  │  │  return [symbol, volume]  ──►  ["AAPL", -3]    │  │  │
+│  │  │  const { trade } = $context;                   │  │  │
+│  │  │  return [trade.symbol]  ──►  ["AAPL"]          │  │  │
 │  │  └────────────────────────────────────────────────┘  │  │
 │  └──────────────────────────────────────────────────────┘  │
 └────────────────────────────────────────────────────────────┘
@@ -93,7 +95,7 @@ That code comes from people we do not know, so it is treated as hostile. It runs
 | -------------- | --------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
 | Container      | An isolated Linux environment                       | If all else fails, there is no secret to steal and no network to send it over                                            |
 | Node process   | A temporary process that serves one request         | Can be killed from outside: the engine's own time limit is not exact. Its system user keeps it away from every other run |
-| QuickJS engine | A small JavaScript interpreter, inside that process | Has plain JavaScript and the trade's fields. No files, network or timers                                                 |
+| QuickJS engine | A small JavaScript interpreter, inside that process | Has plain JavaScript and `$context`, which holds the trade. No files, network or timers                                  |
 
 **The path of a request:**
 
@@ -624,7 +626,7 @@ The directories and what they are for. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 │   │   ├── user_code_sandbox/     # Client of the user code sandbox
 │   │   └── tests/e2e/             # E2E tests of the relays
 │   ├── relays/                    # Broker adapters: ibkr/ and kraken/
-│   ├── integrations/              # Other external services: google/ (sign-in, connected accounts, files and tabs, adding rows)
+│   ├── integrations/              # Other external services: google/ (sign-in, connected accounts, files and sheets, adding rows)
 │   ├── shared/                    # Models that all services use: Fill, Trade, … (no container)
 │   ├── market_data/               # The dividend API
 │   ├── console_ui/                # Web console pages (React, Mantine, Vite)

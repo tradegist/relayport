@@ -51,8 +51,8 @@ const OUT_OF_MEMORY: CodeError = {
 export type EngineResult = TradeResult | { syntaxError: CodeError };
 
 /**
- * Run `code` for the trade in `tradeJson`. With `null`, only check that the
- * code parses.
+ * Run `code` with `contextJson` as its `$context`, for one trade. With `null`,
+ * only check that the code parses.
  *
  * Nothing here reads a property of a value of the user's: insideEngine.js
  * turns the row, or what the code threw, into one text. The one error read
@@ -60,7 +60,7 @@ export type EngineResult = TradeResult | { syntaxError: CodeError };
  */
 export async function runInFreshEngine(
   code: string,
-  tradeJson: string | null,
+  contextJson: string | null,
 ): Promise<EngineResult | null> {
   const clock = { isOverTime: false };
   try {
@@ -82,7 +82,7 @@ export async function runInFreshEngine(
     });
     // The engine is never disposed: it is dropped as a whole, and disposing
     // one that ran out of memory can fail.
-    return runInContext(context, code, tradeJson, clock);
+    return runInContext(context, code, contextJson, clock);
   } catch {
     // The engine itself failed, which code that fills the memory can cause.
     return { error: clock.isOverTime ? TOO_SLOW : OUT_OF_MEMORY };
@@ -92,7 +92,7 @@ export async function runInFreshEngine(
 function runInContext(
   context: QuickJSContext,
   code: string,
-  tradeJson: string | null,
+  contextJson: string | null,
   clock: { isOverTime: boolean },
 ): EngineResult | null {
   const stopped = (): TradeResult => ({ error: clock.isOverTime ? TOO_SLOW : OUT_OF_MEMORY });
@@ -103,7 +103,7 @@ function runInContext(
     prepareEngine.value,
     context.undefined,
     context.newString(limitsJson),
-    context.newString(tradeJson ?? "{}"),
+    context.newString(contextJson ?? "{}"),
   );
   if (buildRow.error) return stopped();
 
@@ -118,7 +118,7 @@ function runInContext(
     });
     return { syntaxError: describeSyntaxError(message ?? "", stack ?? "", code) };
   }
-  if (tradeJson === null) return null;
+  if (contextJson === null) return null;
 
   // Code that closes the function it is put in runs here, before buildRow calls
   // anything. What it throws is a value of the user's: insideEngine.js reads it.

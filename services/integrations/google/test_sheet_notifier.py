@@ -57,7 +57,7 @@ from relay_core.notifier.google_sheet.test_support import (
     CELL,
     CODE,
     FILE_NAME,
-    TAB_NAME,
+    SHEET_NAME,
     FakeCodeRuns,
     make_record,
 )
@@ -123,10 +123,27 @@ class _SheetNotifierTestCase(QueueTestCase):
         return row.id
 
     def reconnect(self) -> GoogleSignInResult:
-        return complete_reconnection(
+        result = complete_reconnection(
             self.connections, OWNER, self.sign_in(self.account),
             connection_id=self.connection_id,
         )
+        self.catch_up_with_real_time()
+        return result
+
+    def choose_file(self) -> None:
+        complete_spreadsheet_choice(
+            self.connections, OWNER, self.sign_in(self.account), file_id=_FILE,
+        )
+        self.catch_up_with_real_time()
+
+    def catch_up_with_real_time(self) -> None:
+        """Bring the worker's clock up to the real second.
+
+        The relay reads the real time for what it queues and for what it makes
+        due, which can be a second later than the worker's clock: the worker
+        would not find it due yet.
+        """
+        self.clock.now = max(self.clock.now, int(time.time()))
 
     def sign_in(self, account: FakeAccount) -> SignInCode:
         return SignInCode(
@@ -136,12 +153,12 @@ class _SheetNotifierTestCase(QueueTestCase):
 
     def save(
         self, notifier_id: str = "s1", *, owner_id: OwnerId = OWNER, connection_id: str = "",
-        code: str = CODE, tab_id: int = 0, keep_unsent_days: int = 7,
+        code: str = CODE, sheet_id: int = 0, keep_unsent_days: int = 7,
     ) -> GoogleSheetRecord:
         """Store a notifier, in place of the one with the same id."""
         record = make_record(
             notifier_id, owner_id=owner_id, connection_id=connection_id or self.connection_id,
-            code=code, tab_id=tab_id, keep_unsent_days=keep_unsent_days,
+            code=code, sheet_id=sheet_id, keep_unsent_days=keep_unsent_days,
         )
         with connect_console_db() as conn:
             notifiers = OwnedNotifiers(conn, owner_id)
@@ -162,17 +179,15 @@ class _SheetNotifierTestCase(QueueTestCase):
             relay_id=IBKR, owner_id=record.owner_id,
             record_deliveries=send_kind == "regular", send_kind=send_kind,
         )
-        # notify() reads the real time, which can be a second later than the
-        # start of the test: what it queued would not be due yet.
-        self.clock.now = max(self.clock.now, int(time.time()))
+        self.catch_up_with_real_time()
 
     def work(self) -> None:
         self.work_until_idle(self.worker)
 
-    def rows(self, tab_id: int = 0) -> list[object]:
+    def rows(self, sheet_id: int = 0) -> list[object]:
         """The first cell of each row in the sheet."""
         return [
-            next(iter(row[0].values()), None) if row else None for row in self.file.rows[tab_id]
+            next(iter(row[0].values()), None) if row else None for row in self.file.rows[sheet_id]
         ]
 
     def states(self) -> list[str]:
@@ -203,7 +218,7 @@ class TestWhatReachesTheSheet(_SheetNotifierTestCase):
         self.work()
         self.assertEqual(self.file.rows[0], [[
             {"stringValue": "=1+1"}, {"stringValue": "x" * 1000}, {"numberValue": TRADE_PRICE},
-            {"boolValue": True}, {}, {"stringValue": ""}, {"stringValue": "+49 30"},
+            {"boolValue": True}, {}, {}, {"stringValue": "+49 30"},
             {"stringValue": "007"},
         ]])
 
@@ -277,7 +292,7 @@ class TestTradesThatWait(_SheetNotifierTestCase):
         )
         result = self.reconnect()
         self.assertEqual(result.fileProblems, [])
-        # At once: the clock stands still.
+        # At once: no wait for the next try on schedule.
         self.work()
         self.assertEqual((self.rows(), self.states()), (_order_ids(2), ["delivered"]))
 
@@ -286,9 +301,7 @@ class TestTradesThatWait(_SheetNotifierTestCase):
         self.start_relay()
         self.dispatch(self.record, make_trades(2))
         self.work()
-        complete_spreadsheet_choice(
-            self.connections, OWNER, self.sign_in(self.account), file_id=_FILE,
-        )
+        self.choose_file()
         self.work()
         self.assertEqual(self.rows(), _order_ids(2))
 
@@ -497,11 +510,11 @@ class TestNothingPrivateIsSaid(_SheetNotifierTestCase):
             UserCodeError("ZZ-ERROR-MESSAGE", 1, "crashed"),
             SandboxUnreachableError("ZZ-ERROR-MESSAGE"),
         ]
-        causes = ("code", "sandbox", "bin", "tab", "rows", "answer", "network", "access")
+        causes = ("code", "sandbox", "bin", "sheet", "rows", "answer", "network", "access")
         for number, cause in enumerate(causes, start=1):
             if cause == "bin":
                 self.file.trashed = True
-            elif cause == "tab":
+            elif cause == "sheet":
                 self.file.trashed, self.file.sheets = False, []
             elif cause == "rows":
                 self.google.answer("append", sheets_error(400, "INVALID_ARGUMENT"))
@@ -525,7 +538,7 @@ class TestNothingPrivateIsSaid(_SheetNotifierTestCase):
         self.assertGreater(len(self.emails), 2)
         self.assertGreater(len(said), 20)
         private = (
-            *SECRET_TEXTS, CODE, "ZZ-CODE", CELL, FILE_NAME, TAB_NAME, _FILE, _EMAIL,
+            *SECRET_TEXTS, CODE, "ZZ-CODE", CELL, FILE_NAME, SHEET_NAME, _FILE, _EMAIL,
             CLIENT.client_secret, *self.google.issued_secrets,
         )
         for text in said:

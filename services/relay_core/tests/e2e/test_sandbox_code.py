@@ -104,7 +104,7 @@ def test_latest_trade_is_stored_encrypted_and_deleted_when_turned_off(
 ) -> None:
     [latest] = _get_relay(console_api)["latestTrades"]
     assert latest["isMadeUp"] is False
-    assert latest["trade"]["raw"] == {"accountId": latest_trade}
+    assert latest["context"]["trade"]["raw"] == {"accountId": latest_trade}
     assert run_in_relays("python", "-c", _IS_READABLE, latest_trade) == "False"
 
     _keep_latest_trade(console_api, False)
@@ -118,7 +118,10 @@ def test_latest_trade_is_stored_encrypted_and_deleted_when_turned_off(
 def test_code_runs_on_the_samples_and_the_latest_trade(
     console_api: httpx.Client, latest_trade: str,
 ) -> None:
-    code = "return [symbol, broker, relayId, volume, raw.accountId ?? null]"
+    code = (
+        "const { trade, relay } = $context;\n"
+        "return [trade.symbol, relay.broker, relay.id, trade.volume, trade.raw.accountId]"
+    )
     body = _run_preview(console_api, code)
     assert (body["error"], body["leftOutTradeCount"]) == (None, 0)
     *samples, latest = body["results"]
@@ -143,7 +146,7 @@ def test_code_that_fails_and_no_trade_code_or_error_text_in_the_logs(
     # It fails on one sample only: the others have their row.
     body = _run_preview(
         console_api,
-        f"if (assetClass === 'crypto') throw new Error('{marker}');\nreturn ['{marker}']",
+        f"if ($context.trade.assetClass === 'crypto') throw new Error('{marker}');\nreturn ['{marker}']",
     )
     errors = {r["trade"]["sampleName"]: r["error"] for r in body["results"]}
     crypto_error = errors.pop("crypto")

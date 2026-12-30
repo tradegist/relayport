@@ -8,10 +8,14 @@ import type {
   NotifierListResponse,
   NotifierPatch,
   NotifierTestResult,
+  PreviewTradesResponse,
   RelayId,
   RelayName,
   RelaySummary,
+  SandboxCodePreviewRequest,
+  SandboxCodePreviewResponse,
   SecretStatus,
+  UserCodeContext,
   WebhookNotifier,
 } from "../api/types";
 import { FakeGoogle } from "./fakeGoogle";
@@ -73,8 +77,8 @@ export function makeGoogleSheetNotifier(
       connectionId: "connection-1",
       fileId: "file-1",
       fileName: "Trades 2026",
-      tabId: 0,
-      tabName: "Journal tab",
+      sheetId: 0,
+      sheetName: "Journal sheet",
       sandboxCode: "return [[trade.symbol]];",
       keepUnsentDays: 30,
     },
@@ -84,6 +88,56 @@ export function makeGoogleSheetNotifier(
     updatedAt: "2026-01-01T00:00:00Z",
     ...overrides,
   };
+}
+
+/** What the code reads for one trade. */
+export function makeContext(
+  trade: Partial<UserCodeContext["trade"]> = {},
+  relay: UserCodeContext["relay"] = { id: "ibkr", broker: "ibkr" },
+): UserCodeContext {
+  return {
+    trade: {
+      orderId: "order-1",
+      symbol: "ACME",
+      assetClass: "equity",
+      side: "buy",
+      orderType: "limit",
+      price: 100.5,
+      volume: 10,
+      cost: -1005,
+      fee: 1,
+      fillCount: 1,
+      execIds: ["exec-1"],
+      timestamp: "2026-01-05T10:30:00",
+      source: "flex",
+      currency: "USD",
+      option: null,
+      fxRate: null,
+      fxRateBase: null,
+      fxRateSource: null,
+      raw: { accountId: "UXXXXXXX" },
+      ...trade,
+    },
+    relay,
+  };
+}
+
+function makeSamples(): PreviewTradesResponse["samples"] {
+  return [
+    { name: "stock_buy", context: makeContext() },
+    {
+      name: "crypto",
+      context: makeContext(
+        {
+          symbol: "BTC/EUR",
+          assetClass: "crypto",
+          source: "ws_execution",
+          raw: { ordertype: "x" },
+        },
+        { id: "kraken", broker: "kraken" },
+      ),
+    },
+  ];
 }
 
 function json(status: number, body: unknown, headers: Record<string, string> = {}): Response {
@@ -113,6 +167,13 @@ export class FakeApi {
   debugOverrideActive = false;
   readonly google = new FakeGoogle();
   signedIn: boolean;
+  userId = "user-1";
+  /** By relay id: what is kept of its trades. A relay that is not here keeps none yet. */
+  latestTrades: Record<string, PreviewTradesResponse["relays"][number]["latestTrades"]> = {};
+  relaysKeepingNone = new Set<RelayId>();
+  samples = makeSamples();
+  /** What a preview answers. By default one row with the symbol for each trade. */
+  runCode: (code: string) => Partial<SandboxCodePreviewResponse> | null = () => null;
   /** When true every request fails at the network level. */
   offline = false;
   testResult: NotifierTestResult = {
@@ -122,6 +183,7 @@ export class FakeApi {
   };
   readonly calls: Call[] = [];
   private readonly canned = new Map<string, Canned>();
+  private readonly held = new Map<string, Promise<void>>();
   private nextId = 100;
 
   constructor(
@@ -139,6 +201,16 @@ export class FakeApi {
   /** Answer the next matching request (e.g. "POST /notifiers") with this instead. */
   respondOnce(route: string, canned: Canned): void {
     this.canned.set(route, canned);
+  }
+
+  /** Keep the next matching request waiting until the returned function is called. */
+  holdOnce(route: string): () => void {
+    let release = (): void => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.held.set(route, released);
+    return release;
   }
 
   /** Requests made so far to one route, e.g. "PATCH /notifiers/n1". */
@@ -159,6 +231,9 @@ export class FakeApi {
     this.calls.push({ method, path, body, headers });
 
     const route = `${method} ${path}`;
+    const held = this.held.get(route);
+    this.held.delete(route);
+    await held;
     const canned = this.canned.get(route);
     if (canned !== undefined) {
       this.canned.delete(route);
@@ -199,6 +274,23 @@ export class FakeApi {
       return googleAnswer.body === undefined
         ? new Response(null, { status: googleAnswer.status })
         : json(googleAnswer.status, googleAnswer.body);
+    }
+    if (method === "GET" && path === "/sandbox-code/preview-trades") {
+      return json(200, this.previewTrades());
+    }
+    if (method === "POST" && path === "/sandbox-code/preview") {
+      return json(200, this.preview(body as SandboxCodePreviewRequest));
+    }
+    const relayId = /^\/relays\/([^/]+)$/.exec(path)?.[1];
+    if (method === "PATCH" && relayId !== undefined) {
+      const { keepsLatestTrade } = body as { keepsLatestTrade: boolean };
+      if (keepsLatestTrade) {
+        this.relaysKeepingNone.delete(relayId);
+      } else {
+        this.relaysKeepingNone.add(relayId);
+        this.latestTrades[relayId] = [];
+      }
+      return json(200, { id: relayId, keepsLatestTrade });
     }
     if (path === "/notifiers") {
       if (method === "GET") {
@@ -266,15 +358,88 @@ export class FakeApi {
   private session(): Response {
     return json(200, {
       authenticated: true,
-      userId: "user-1",
+      userId: this.userId,
       expiresAt: "2099-01-01T00:00:00Z",
     });
   }
 
+  private previewTrades(): PreviewTradesResponse {
+    return {
+      relays: this.relays.map((relay) => ({
+        relayId: relay.id,
+        broker: relay.broker,
+        keepsLatestTrade: !this.relaysKeepingNone.has(relay.id),
+        latestTrades: this.latestTrades[relay.id] ?? [],
+      })),
+      samples: this.samples,
+    };
+  }
+
+  private preview({ sandboxCode, relays }: SandboxCodePreviewRequest): SandboxCodePreviewResponse {
+    const describe = ({ trade, relay }: UserCodeContext) => ({
+      relayId: relay.id,
+      broker: relay.broker,
+      source: trade.source,
+      symbol: trade.symbol,
+      timestamp: trade.timestamp,
+      fillCount: trade.fillCount,
+    });
+    const chosen = this.previewTrades().relays.filter(
+      (relay) => relays === null || relays.includes(relay.relayId),
+    );
+    const answer: SandboxCodePreviewResponse = {
+      // As the real API: the samples first.
+      results: [
+        ...this.samples.map(({ name, context }) => ({
+          trade: { ...describe(context), sampleName: name, isMadeUp: false },
+          cells: [context.trade.symbol],
+          error: null,
+        })),
+        ...chosen
+          .flatMap((relay) => relay.latestTrades)
+          .map(({ context, isMadeUp }) => ({
+            trade: { ...describe(context), sampleName: null, isMadeUp },
+            cells: [context.trade.symbol],
+            error: null,
+          })),
+      ],
+      error: null,
+      leftOutTradeCount: 0,
+    };
+    return { ...answer, ...this.runCode(sandboxCode) };
+  }
+
+  /** As the real API: the names of the file and the sheet are Google's, never the browser's. */
+  private toSheetSettings(
+    choice: GoogleSheetNotifier["settings"],
+  ): GoogleSheetNotifier["settings"] {
+    const { connectionId, fileId, sheetId, sandboxCode, keepUnsentDays, ...unknown } = choice;
+    if (Object.keys(unknown).length > 0) throw new Error("The API refuses fields it does not know");
+    const sheetName = this.google.sheets.find((sheet) => sheet.id === sheetId)?.title ?? "";
+    return {
+      connectionId,
+      fileId,
+      sheetId,
+      sandboxCode,
+      keepUnsentDays,
+      fileName: "Trades 2026",
+      sheetName,
+    };
+  }
+
   private create(payload: NotifierCreate): Notifier {
-    if (payload.type !== "webhook") throw new Error("The console only adds webhooks");
     const id = `n${this.nextId}`;
     this.nextId += 1;
+    if (payload.type === "google_sheet") {
+      return {
+        ...makeGoogleSheetNotifier(),
+        id,
+        name: payload.name,
+        enabled: payload.enabled,
+        relays: payload.relays,
+        settings: this.toSheetSettings(payload.settings as GoogleSheetNotifier["settings"]),
+      };
+    }
     return {
       id,
       type: payload.type,
@@ -299,8 +464,11 @@ export class FakeApi {
       updatedAt: "2026-03-03T00:00:00Z",
     };
     if (existing.type === "google_sheet") {
-      if (patch.settings !== undefined) throw new Error("The console does not edit a Google Sheet");
-      return { ...existing, ...shared };
+      const settings =
+        patch.type === "google_sheet" && patch.settings !== undefined
+          ? this.toSheetSettings(patch.settings as GoogleSheetNotifier["settings"])
+          : existing.settings;
+      return { ...existing, ...shared, settings };
     }
     if (patch.type !== "webhook") throw new Error("The type of a notifier never changes");
     const secrets = { ...existing.secrets };

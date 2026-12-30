@@ -82,7 +82,7 @@ class _SheetRoutesTestCase(GoogleRoutesTestCase):
 
     def settings(self, **changes: Any) -> dict[str, Any]:
         return {
-            "connectionId": self.connection_id, "fileId": FILE_ID, "tabId": 0,
+            "connectionId": self.connection_id, "fileId": FILE_ID, "sheetId": 0,
             "sandboxCode": CODE, "keepUnsentDays": 7, **changes,
         }
 
@@ -148,7 +148,7 @@ class TestSave(_SheetRoutesTestCase):
         view = await resp.json()
         # The names are Google's.
         self.assertEqual(view["settings"], self.settings(
-            fileName="Trades of the year", tabName="Sheet1",
+            fileName="Trades of the year", sheetName="Sheet1",
         ))
         self.assertEqual((view["type"], view["lastProblem"]), ("google_sheet", None))
         self.assertEqual(view["waitingTradeCount"], 0)
@@ -156,8 +156,8 @@ class TestSave(_SheetRoutesTestCase):
         # The code is parsed and not run: no trade is sent with it.
         self.assertEqual(self.code_runs.runs, [(CODE, [])])
         self.assertEqual(
-            {name: self.google.calls[name] for name in ("file", "tabs", "append")},
-            {"file": 1, "tabs": 1, "append": 0},
+            {name: self.google.calls[name] for name in ("file", "sheets", "append")},
+            {"file": 1, "sheets": 1, "append": 0},
         )
         [live] = self.relays["ibkr"].notifiers
         self.assertEqual(live.instance_label, view["id"])
@@ -182,14 +182,14 @@ class TestSave(_SheetRoutesTestCase):
         self.assertEqual(self.stored_settings(created["id"])["fileName"], "Trades 2026")
         self.assertEqual(self.stored_settings(created["id"])["sandboxCode"], _OTHER_CODE)
 
-    async def test_another_tab_and_another_file_are_checked(self) -> None:
+    async def test_another_sheet_and_another_file_are_checked(self) -> None:
         created = await self.create_sheet()
         self.file.sheets.append(
             {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
         )
-        resp = await self.patch(created["id"], settings=self.settings(tabId=7))
+        resp = await self.patch(created["id"], settings=self.settings(sheetId=7))
         self.assertEqual(resp.status, 200, await resp.text())
-        self.assertEqual((await resp.json())["settings"]["tabName"], "Second")
+        self.assertEqual((await resp.json())["settings"]["sheetName"], "Second")
         self.assertEqual(self.code_runs.runs, [])
         self.account.add_file(_OTHER_FILE)
         resp = await self.patch(created["id"], settings=self.settings(fileId=_OTHER_FILE))
@@ -208,7 +208,7 @@ class TestSave(_SheetRoutesTestCase):
             ({"sandboxCode": " "}, "settings.sandboxCode"),
             ({"sandboxCode": "x" * 10_241}, "settings.sandboxCode"),
             ({"keepUnsentDays": 31}, "settings.keepUnsentDays"),
-            ({"tabId": -1}, "settings.tabId"),
+            ({"sheetId": -1}, "settings.sheetId"),
             ({"fileName": "mine"}, "settings.fileName"),
         ):
             with self.subTest(field):
@@ -220,7 +220,7 @@ class TestSave(_SheetRoutesTestCase):
         for change, field, message in (
             ({"trashed": True}, "settings.fileId", "in the bin"),
             ({"trashed": False, "can_edit": False}, "settings.fileId", "only view"),
-            ({"can_edit": True, "sheets": []}, "settings.tabId", "This tab is gone"),
+            ({"can_edit": True, "sheets": []}, "settings.sheetId", "This sheet is gone"),
         ):
             for name, value in change.items():
                 setattr(self.file, name, value)
@@ -237,9 +237,9 @@ class TestSave(_SheetRoutesTestCase):
             (drive_error(403, "accessNotConfigured"), 502),
         ):
             self.google.answer("file", answer)
-            resp = await self.patch(created["id"], settings=self.settings(tabId=3))
+            resp = await self.patch(created["id"], settings=self.settings(sheetId=3))
             await self.assert_refused(resp, status, "Google")
-        self.assertEqual(self.stored_settings(created["id"])["tabId"], 0)
+        self.assertEqual(self.stored_settings(created["id"])["sheetId"], 0)
         # What needs neither of the two still saves.
         self.assertEqual((await self.patch(created["id"], enabled=False)).status, 200)
 
@@ -334,7 +334,7 @@ class TestSaveThatIsHeldUp(_SheetRoutesTestCase):
             reached.set()
             release.wait(5)
 
-        self.google.before["tabs"] = wait
+        self.google.before["sheets"] = wait
         task = asyncio.get_running_loop().create_task(
             self.post(self.body(settings=settings)) if notifier_id is None
             else self.patch(notifier_id, settings=settings),
@@ -355,11 +355,11 @@ class TestSaveThatIsHeldUp(_SheetRoutesTestCase):
             self.assertEqual(resp.status, 200, await resp.text())
 
         resp = await self._change_during_the_check(
-            created["id"], save_other_code, self.settings(tabId=7),
+            created["id"], save_other_code, self.settings(sheetId=7),
         )
         await self.assert_refused(resp, 409, "changed meanwhile")
         stored = self.stored_settings(created["id"])
-        self.assertEqual((stored["sandboxCode"], stored["tabId"]), (_OTHER_CODE, 0))
+        self.assertEqual((stored["sandboxCode"], stored["sheetId"]), (_OTHER_CODE, 0))
 
     async def test_account_disconnected_meanwhile_is_not_stored(self) -> None:
         created = await self.create_sheet()
@@ -374,10 +374,10 @@ class TestSaveThatIsHeldUp(_SheetRoutesTestCase):
                 conn.commit()
 
         resp = await self._change_during_the_check(
-            created["id"], disconnect, self.settings(tabId=7),
+            created["id"], disconnect, self.settings(sheetId=7),
         )
         await self.assert_field_error(resp, "settings.connectionId", "not connected")
-        self.assertEqual(self.stored_settings(created["id"])["tabId"], 0)
+        self.assertEqual(self.stored_settings(created["id"])["sheetId"], 0)
 
     async def test_account_disconnected_while_a_new_notifier_is_checked(self) -> None:
         async def disconnect() -> None:
@@ -398,7 +398,7 @@ class TestSaveThatIsHeldUp(_SheetRoutesTestCase):
         async def delete() -> None:
             await self.client.delete(f"{NOTIFIERS_PATH}/{created['id']}", headers=self.auth)
 
-        resp = await self._change_during_the_check(created["id"], delete, self.settings(tabId=7))
+        resp = await self._change_during_the_check(created["id"], delete, self.settings(sheetId=7))
         self.assertEqual((resp.status, self._stored_count()), (404, 0))
 
 
@@ -415,7 +415,7 @@ class TestDisconnectedAccount(_SheetRoutesTestCase):
         ):
             resp = await self.patch(created["id"], **changes)
             self.assertEqual(resp.status, 200, await resp.text())
-        resp = await self.patch(created["id"], settings=self.settings(tabId=1))
+        resp = await self.patch(created["id"], settings=self.settings(sheetId=1))
         await self.assert_field_error(resp, "settings.connectionId", "not connected")
         resp = await self.post(self.body())
         await self.assert_field_error(resp, "settings.connectionId", "not connected")
@@ -550,7 +550,7 @@ class TestReconnectedAccount(_SheetRoutesTestCase):
             # A new relay process: no token is in memory.
             self.app[google_routes._GOOGLE_STATE_KEY].connections._access_tokens.clear()
             resp = await self.client.post(
-                f"{CONNECTIONS_PATH}/{self.connection_id}/sheets/get-tabs",
+                f"{CONNECTIONS_PATH}/{self.connection_id}/files/get-sheets",
                 json={"fileId": FILE_ID}, headers=self.auth,
             )
             self.assertEqual(resp.status, 409)
@@ -570,8 +570,8 @@ class TestReconnectedAccount(_SheetRoutesTestCase):
 
 
 class TestLimits(_SheetRoutesTestCase):
-    async def test_file_checks_share_their_limit_with_the_lists_of_tabs(self) -> None:
-        path = f"{CONNECTIONS_PATH}/{self.connection_id}/sheets/get-tabs"
+    async def test_file_checks_share_their_limit_with_the_lists_of_sheets(self) -> None:
+        path = f"{CONNECTIONS_PATH}/{self.connection_id}/files/get-sheets"
         for _ in range(MAX_FILE_CHECKS_PER_MINUTE - 1):
             self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 200)
         self.assertEqual((await self.post(self.body())).status, 201)
@@ -674,10 +674,10 @@ class TestTestRow(_SheetRoutesTestCase):
             {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
         )
         await self._send(f"{NOTIFIERS_PATH}/{created['id']}/test", {
-            "type": "google_sheet", "settings": self.settings(tabId=7),
+            "type": "google_sheet", "settings": self.settings(sheetId=7),
         })
         self.assertEqual(len(self.file.rows[7]), 1)
-        self.assertEqual(self.stored_settings(created["id"])["tabId"], 0)
+        self.assertEqual(self.stored_settings(created["id"])["sheetId"], 0)
 
     async def test_failures_say_what_to_do(self) -> None:
         created = await self.create_sheet()
@@ -690,7 +690,7 @@ class TestTestRow(_SheetRoutesTestCase):
         self.file.sheets = []
         with unittest.mock.patch("integrations.google.file_turns.MIN_GAP_S", 0.0):
             result = await self._send(path)
-        self.assertIn("This tab is gone", result["detail"])
+        self.assertIn("This sheet is gone", result["detail"])
 
 
 class TestLastProblem(_SheetRoutesTestCase):
@@ -884,7 +884,7 @@ class TestNothingPrivateIsLogged(_SheetRoutesTestCase):
         with self.assertLogs(level="DEBUG") as logs:
             self.code_runs.errors = [UserCodeError("ZZ-TEXT", 1, "syntax_error")]
             await self.post(self.body())
-            self.google.answer("tabs", httpx.ReadTimeout("ZZ-TEXT"))
+            self.google.answer("sheets", httpx.ReadTimeout("ZZ-TEXT"))
             await self.post(self.body())
             self.google.before.clear()
             created = await self.create_sheet()

@@ -2,10 +2,13 @@ import { vi } from "vitest";
 
 import type {
   GoogleAccount,
+  GoogleFileListResponse,
   GoogleFileProblem,
+  GoogleListedFile,
   GoogleSignInComplete,
   GoogleSignInRequest,
   GoogleSignInResult,
+  GoogleFileSheet,
   Notifier,
 } from "../api/types";
 import { GOOGLE_RETURN_PATH, takeGoogleReturn } from "../googleAccounts/signIn/googleReturn";
@@ -15,6 +18,7 @@ import { startReturnVisit } from "../googleAccounts/signIn/returnVisit";
 /** In every `code` and `state` of the fake: none may be shown, sent on or kept. */
 export const SECRET_MARK = "SECRET";
 
+export const ACCESS_ENDED = "RelayPort no longer has access to this Google account. Reconnect it";
 const SIGN_IN_NOT_VALID = "This Google sign-in is no longer valid. Start it again";
 
 export function makeGoogleAccount(overrides: Partial<GoogleAccount> = {}): GoogleAccount {
@@ -42,6 +46,15 @@ export class FakeGoogle {
   /** What the next reconnection finds about the files of the account. */
   fileProblems: GoogleFileProblem[] = [];
   isSetUp = true;
+  /** What Google lists for each account, by connection id. A picked file is added. */
+  files: Record<string, GoogleListedFile[]> = {};
+  /** The sheets of a file, by its id, when they are not `sheets`. */
+  sheetsOfFile: Record<string, GoogleFileSheet[]> = {};
+  /** The sheets of every other file. */
+  sheets: GoogleFileSheet[] = [
+    { id: 0, title: "Journal sheet", isHidden: false, isProtected: false },
+    { id: 7, title: "Fills", isHidden: false, isProtected: false },
+  ];
   private readonly pending = new Map<string, GoogleSignInRequest>();
   private attemptCount = 0;
 
@@ -58,11 +71,40 @@ export class FakeGoogle {
         body: { connections: this.accounts.map((item) => this.withNotifiers(item, notifiers)) },
       };
     }
+    if (method === "GET" && path === "/google/files") {
+      const listed: GoogleFileListResponse = {
+        accounts: this.accounts
+          .filter((item) => item.endedAt === null)
+          .map(({ id, email }) => ({
+            connectionId: id,
+            email,
+            files: this.files[id] ?? [],
+            isComplete: true,
+            error: null,
+          })),
+      };
+      return { status: 200, body: listed };
+    }
     if (method === "POST" && path === "/google/sign-in") {
       return this.start(body as GoogleSignInRequest);
     }
     if (method === "POST" && path === "/google/sign-in/complete") {
       return this.complete(body as GoogleSignInComplete, notifiers);
+    }
+    const sheetsOf = /^\/google\/connections\/([^/]+)\/files\/get-sheets$/.exec(path)?.[1];
+    if (method === "POST" && sheetsOf !== undefined) {
+      const account = this.accounts.find((item) => item.id === sheetsOf);
+      if (account === undefined)
+        return { status: 404, body: { error: "Google account not found" } };
+      if (account.endedAt !== null) return { status: 409, body: { error: ACCESS_ENDED } };
+      const { fileId } = body as { fileId: string };
+      return {
+        status: 200,
+        body: {
+          spreadsheet: { id: fileId, name: "Trades 2026" },
+          sheets: this.sheetsOfFile[fileId] ?? this.sheets,
+        },
+      };
     }
     const connectionId = /^\/google\/connections\/([^/]+)$/.exec(path)?.[1];
     if (method === "DELETE" && connectionId !== undefined) {
@@ -140,6 +182,13 @@ export class FakeGoogle {
       endedAt: null,
     };
     this.accounts = [...this.accounts.filter((item) => item.id !== connected.id), connected];
+    if (request.purpose !== "reconnect") {
+      const others = (this.files[connected.id] ?? []).filter((item) => item.id !== fileId);
+      this.files[connected.id] = [
+        { id: fileId ?? "", name: "Trades 2026", isViewOnly: false },
+        ...others,
+      ];
+    }
     const result: GoogleSignInResult = {
       connection: this.withNotifiers(connected, notifiers),
       spreadsheet:

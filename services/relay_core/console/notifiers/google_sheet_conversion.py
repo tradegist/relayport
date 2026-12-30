@@ -67,11 +67,11 @@ def to_settings(choice: GoogleSheetChoice, sheet: CheckedSheet) -> GoogleSheetSe
     return GoogleSheetSettings(
         connectionId=choice.connectionId,
         fileId=choice.fileId,
-        tabId=choice.tabId,
+        sheetId=choice.sheetId,
         sandboxCode=choice.sandboxCode,
         keepUnsentDays=choice.keepUnsentDays,
         fileName=sheet.file_name,
-        tabName=sheet.tab_name,
+        sheetName=sheet.sheet_name,
     )
 
 

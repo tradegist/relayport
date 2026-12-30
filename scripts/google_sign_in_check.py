@@ -6,6 +6,8 @@ it. Why each question matters is in docs/console-plan.md.
 
     .venv/bin/python scripts/google_sign_in_check.py
     .venv/bin/python scripts/google_sign_in_check.py --only-refused-files
+    .venv/bin/python scripts/google_sign_in_check.py --only-free-row
+    .venv/bin/python scripts/google_sign_in_check.py --only-kept-cells
 
 It answers:
 
@@ -13,19 +15,25 @@ It answers:
    verifier refused?
 2. Can the token append a row to a picked file?
 3. After a revoke and a new sign-in, are the earlier files still reachable?
-4. What does Google answer for a deleted tab, a protected tab and a file it
+4. What does Google answer for a deleted sheet, a protected sheet and a file it
    refuses?
-5. Where does a row land in a tab that holds a table?
+5. Where does a row land in a sheet that holds a table?
+6. Where does it land when the empty rows hold dropdowns, or an ARRAYFORMULA
+   that shows nothing there? Only with ``--only-free-row``.
+7. Can new rows replace what the sheet holds already? Only with
+   ``--only-kept-cells``.
 
 **Its output is safe to share.** Everything goes through ``SafeOutput``, which
 withholds a line that holds a credential, the account or a file id. Google's
 messages are printed with their ids, addresses, names and quoted parts blanked. It
 stores nothing, and asks for the client's id and secret with hidden prompts.
 
-What it changes: tabs whose name starts with ``relayport check`` in the file
+What it changes: sheets whose name starts with ``relayport check`` in the file
 you pick, and one spreadsheet of its own. It deletes both. It ends by revoking
 the access it was given, which also ends every other grant of that Google
-account to the same Google Cloud project.
+account to the same Google Cloud project. ``--only-free-row`` and
+``--only-kept-cells`` are the exceptions: they ask for no file, use a
+spreadsheet of their own only, and revoke nothing.
 """
 
 import argparse
@@ -48,7 +56,7 @@ import traceback
 import urllib.parse
 import warnings
 import webbrowser
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -59,6 +67,8 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"
 REVOCATION_URL = "https://oauth2.googleapis.com/revoke"
 DRIVE_URL = "https://www.googleapis.com/drive/v3"
 SHEETS_URL = "https://sheets.googleapis.com/v4/spreadsheets"
+
+CellValue = str | float | bool | None
 
 SCOPE = "https://www.googleapis.com/auth/drive.file"
 SPREADSHEET_MIME_TYPE = "application/vnd.google-apps.spreadsheet"
@@ -78,16 +88,16 @@ REVOCATION_WATCH_S = 40
 FILE_FIELDS = (
     "id,mimeType,trashed,ownedByMe,capabilities(canEdit,canModifyContent),owners(displayName)"
 )
-TAB_FIELDS = (
+SHEET_FIELDS = (
     "sheets(properties(sheetId,title,sheetType,hidden),"
     "protectedRanges(range,warningOnly,requestingUserCanEdit))"
 )
 
-TAB_PREFIX = "relayport check"
-PROTECTED_TAB_NAME = "protected"
+SHEET_PREFIX = "relayport check"
+PROTECTED_SHEET_NAME = "protected"
 
 _HOW_TO_CLEAN_UP = (
-    f"If you had signed in: delete any tab named '{TAB_PREFIX} …', and remove the app's "
+    f"If you had signed in: delete any sheet named '{SHEET_PREFIX} …', and remove the app's "
     "access at https://myaccount.google.com/connections"
 )
 
@@ -441,7 +451,7 @@ class Google:
     def create_spreadsheet(self, access_token: str) -> httpx.Response:
         return self._http.post(
             f"{DRIVE_URL}/files", headers=self._headers(access_token), params={"fields": "id"},
-            json={"name": f"{TAB_PREFIX} (delete me)", "mimeType": SPREADSHEET_MIME_TYPE},
+            json={"name": f"{SHEET_PREFIX} (delete me)", "mimeType": SPREADSHEET_MIME_TYPE},
         )
 
     def put_in_bin(self, access_token: str, file_id: str) -> httpx.Response:
@@ -471,16 +481,28 @@ class Google:
             json={"requests": requests},
         )
 
+    def append_values(
+        self, access_token: str, file_id: str, a1_range: str,
+        rows: Sequence[Sequence[CellValue]], *, insert_data_option: str,
+    ) -> httpx.Response:
+        """Append rows with ``values.append``. A None leaves its cell alone."""
+        return self._http.post(
+            f"{SHEETS_URL}/{file_id}/values/{urllib.parse.quote(a1_range, safe='')}:append",
+            headers=self._headers(access_token),
+            params={"valueInputOption": "RAW", "insertDataOption": insert_data_option},
+            json={"values": rows},
+        )
+
     def append_row(
-        self, access_token: str, file_id: str, tab_id: int, text: str,
+        self, access_token: str, file_id: str, sheet_id: int, text: str,
         *, table_id: str | None = None,
     ) -> httpx.Response:
-        """Append one row, as the notifier will: by tab id, or by table id."""
+        """Append one row, as the notifier will: by sheet id, or by table id."""
         request: dict[str, Any] = {
             "rows": [_to_row([text, "second cell"])], "fields": "userEnteredValue",
         }
         if table_id is None:
-            request["sheetId"] = tab_id
+            request["sheetId"] = sheet_id
         else:
             request["tableId"] = table_id
         return self.update_spreadsheet(access_token, file_id, [{"appendCells": request}])
@@ -523,7 +545,7 @@ def _describe_file(response: httpx.Response) -> str:
 
 @dataclass(frozen=True, slots=True)
 class TableLayout:
-    """A tab with one table. Rows and columns count from 0."""
+    """A sheet with one table. Rows and columns count from 0."""
 
     description: str
     first_column: int
@@ -541,17 +563,17 @@ _TABLE_LAYOUTS = (
 )
 
 
-def _new_tab_id() -> int:
+def _new_sheet_id() -> int:
     return secrets.randbelow(2**30) + 1
 
 
-def _build_table_tab(
-    layout: TableLayout, tab_id: int, number: int,
+def _build_table_sheet(
+    layout: TableLayout, sheet_id: int, number: int,
 ) -> list[dict[str, Any]]:
-    """Return the requests that make one tab with its table."""
+    """Return the requests that make one sheet with its table."""
     def write(row: int, column: int, rows: list[dict[str, Any]]) -> dict[str, Any]:
         return {"updateCells": {
-            "start": {"sheetId": tab_id, "rowIndex": row, "columnIndex": column},
+            "start": {"sheetId": sheet_id, "rowIndex": row, "columnIndex": column},
             "rows": rows, "fields": "userEnteredValue",
         }}
 
@@ -560,13 +582,13 @@ def _build_table_tab(
     rows += [_to_row([f"old {row}", "old"]) for row in range(1, filled_count)]
     requests = [
         {"addSheet": {"properties": {
-            "sheetId": tab_id, "title": f"{TAB_PREFIX} table {number}",
+            "sheetId": sheet_id, "title": f"{SHEET_PREFIX} table {number}",
         }}},
         write(0, layout.first_column, rows),
         {"addTable": {"table": {
             "name": f"RelayportCheck{number}",
             "range": {
-                "sheetId": tab_id, "startRowIndex": 0, "endRowIndex": layout.row_count,
+                "sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": layout.row_count,
                 "startColumnIndex": layout.first_column,
                 "endColumnIndex": layout.first_column + 2,
             },
@@ -595,32 +617,32 @@ def _find_cell(sheet: dict[str, Any], text: str) -> tuple[int, int] | None:
 
 
 def check_tables(google: Google, access_token: str, file_id: str) -> list[int]:
-    """Append to tabs that hold a table. Returns the ids of the tabs it made."""
-    OUTPUT.title("Where a row lands in a tab that holds a table")
+    """Append to sheets that hold a table. Returns the ids of the sheets it made."""
+    OUTPUT.title("Where a row lands in a sheet that holds a table")
     cases = [
-        (layout, uses_table_id, _new_tab_id())
+        (layout, uses_table_id, _new_sheet_id())
         for layout in _TABLE_LAYOUTS for uses_table_id in (False, True)
     ]
     requests = [
         request
-        for number, (layout, _, tab_id) in enumerate(cases, start=1)
-        for request in _build_table_tab(layout, tab_id, number)
+        for number, (layout, _, sheet_id) in enumerate(cases, start=1)
+        for request in _build_table_sheet(layout, sheet_id, number)
     ]
     made = google.update_spreadsheet(access_token, file_id, requests)
     if not made.is_success:
         OUTPUT.result("Making the tables", describe_answer(made))
         return []
-    tab_ids = [tab_id for _, _, tab_id in cases]
+    sheet_ids = [sheet_id for _, _, sheet_id in cases]
     table_ids = {
         reply["addTable"]["table"]["range"]["sheetId"]: reply["addTable"]["table"]["tableId"]
         for reply in _read_object(made).get("replies", []) if "addTable" in reply
     }
     appended = {
-        tab_id: google.append_row(
-            access_token, file_id, tab_id, "NEW ROW",
-            table_id=table_ids.get(tab_id) if uses_table_id else None,
+        sheet_id: google.append_row(
+            access_token, file_id, sheet_id, "NEW ROW",
+            table_id=table_ids.get(sheet_id) if uses_table_id else None,
         )
-        for _, uses_table_id, tab_id in cases
+        for _, uses_table_id, sheet_id in cases
     }
     read = google.get_spreadsheet(
         access_token, file_id,
@@ -631,12 +653,12 @@ def check_tables(google: Google, access_token: str, file_id: str) -> list[int]:
         sheet["properties"].get("sheetId", 0): sheet
         for sheet in _read_object(read).get("sheets", [])
     }
-    for layout, uses_table_id, tab_id in cases:
-        name = f"{layout.description}, by {'table' if uses_table_id else 'tab'} id"
-        if not appended[tab_id].is_success:
-            OUTPUT.result(name, describe_answer(appended[tab_id]))
+    for layout, uses_table_id, sheet_id in cases:
+        name = f"{layout.description}, by {'table' if uses_table_id else 'sheet'} id"
+        if not appended[sheet_id].is_success:
+            OUTPUT.result(name, describe_answer(appended[sheet_id]))
             continue
-        sheet = sheets.get(tab_id, {})
+        sheet = sheets.get(sheet_id, {})
         cell = _find_cell(sheet, "NEW ROW")
         tables = sheet.get("tables", [])
         last_row = tables[0]["range"].get("endRowIndex") if tables else "?"
@@ -646,7 +668,398 @@ def check_tables(google: Google, access_token: str, file_id: str) -> list[int]:
             f"row {layout.row_count} and now ends at row {last_row}"
             + (f"; the note went from row {(layout.note_row or 0) + 1} to {note[0]}" if note else "")
         ))
-    return tab_ids
+    return sheet_ids
+
+
+# ── Where a row lands when the empty rows are prepared ───────────────
+
+
+_GRID_ROW_COUNT = 302
+# The header is row 1, and the filled rows follow it.
+_FILLED_ROW_COUNT = 5
+_DROPDOWN_COLUMN = 1
+_FORMULA_COLUMN = 3
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedLayout:
+    """A sheet with a header, some filled rows and many that look empty."""
+
+    description: str
+    has_dropdowns: bool = False
+    has_array_formula: bool = False
+    # The last filled row has nothing in column A.
+    has_gap_in_first_column: bool = False
+    filled_row_count: int = _FILLED_ROW_COUNT
+
+
+_PREPARED_LAYOUTS = (
+    PreparedLayout("nothing prepared"),
+    PreparedLayout("dropdowns", has_dropdowns=True),
+    PreparedLayout("ARRAYFORMULA", has_array_formula=True),
+    PreparedLayout("dropdowns and ARRAYFORMULA", has_dropdowns=True, has_array_formula=True),
+    PreparedLayout(
+        "both, and column A empty in the last row", has_dropdowns=True, has_array_formula=True,
+        has_gap_in_first_column=True,
+    ),
+    PreparedLayout("both, with a header only", has_dropdowns=True, has_array_formula=True,
+                   filled_row_count=0),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AppendMethod:
+    description: str
+    # What follows the sheet's name in the range. None for ``appendCells``.
+    range_suffix: str | None
+    insert_data_option: str = ""
+
+
+_APPEND_METHODS = (
+    AppendMethod("appendCells (today)", None),
+    AppendMethod("values.append on A:A, INSERT_ROWS", "!A:A", "INSERT_ROWS"),
+    AppendMethod("values.append on A:A, OVERWRITE", "!A:A", "OVERWRITE"),
+    AppendMethod("values.append on the sheet, INSERT_ROWS", "", "INSERT_ROWS"),
+)
+
+
+def _build_prepared_sheet(
+    layout: PreparedLayout, sheet_id: int, title: str,
+) -> list[dict[str, Any]]:
+    """Return the requests that make one sheet."""
+    rows = [_to_row(["When", "Op", "Ticker", "Rate", "Text"])]
+    for number in range(1, layout.filled_row_count + 1):
+        is_gap = layout.has_gap_in_first_column and number == layout.filled_row_count
+        rows.append(_to_row([f"old {number}", "buy", "ACME"]))
+        if is_gap:
+            rows[-1]["values"][0] = {}
+    requests: list[dict[str, Any]] = [
+        {"addSheet": {"properties": {
+            "sheetId": sheet_id, "title": title,
+            "gridProperties": {"rowCount": _GRID_ROW_COUNT, "columnCount": 8},
+        }}},
+        {"updateCells": {
+            "start": {"sheetId": sheet_id, "rowIndex": 0, "columnIndex": 0},
+            "rows": rows, "fields": "userEnteredValue",
+        }},
+    ]
+    if layout.has_dropdowns:
+        requests.append({"setDataValidation": {
+            "range": {
+                "sheetId": sheet_id, "startRowIndex": 1, "endRowIndex": _GRID_ROW_COUNT,
+                "startColumnIndex": _DROPDOWN_COLUMN, "endColumnIndex": _DROPDOWN_COLUMN + 1,
+            },
+            "rule": {"condition": {"type": "ONE_OF_LIST", "values": [
+                {"userEnteredValue": "buy"}, {"userEnteredValue": "sell"},
+            ]}, "showCustomUi": True},
+        }})
+    if layout.has_array_formula:
+        formula = '=ARRAYFORMULA(IF(C2:C="","",1))'
+        requests.append({"updateCells": {
+            "start": {"sheetId": sheet_id, "rowIndex": 1, "columnIndex": _FORMULA_COLUMN},
+            "rows": [{"values": [{"userEnteredValue": {"formulaValue": formula}}]}],
+            "fields": "userEnteredValue",
+        }})
+    return requests
+
+
+def _append_new_row(
+    google: Google, access_token: str, file_id: str, method: AppendMethod,
+    *, sheet_id: int, title: str, first_cell: str,
+) -> httpx.Response:
+    # Nothing for the column of the formula, and a text that looks like one.
+    row = [first_cell, "sell", "ACME", None, "=1+1"]
+    if method.range_suffix is not None:
+        return google.append_values(
+            access_token, file_id, f"'{title}'{method.range_suffix}", [row],
+            insert_data_option=method.insert_data_option,
+        )
+    cells = [{} if text is None else {"userEnteredValue": {"stringValue": text}} for text in row]
+    return google.update_spreadsheet(access_token, file_id, [{"appendCells": {
+        "sheetId": sheet_id, "rows": [{"values": cells}], "fields": "userEnteredValue",
+    }}])
+
+
+def _describe_new_rows(sheet: dict[str, Any], layout: PreparedLayout) -> str:
+    found = [_find_cell(sheet, text) for text in ("NEW ROW 1", "NEW ROW 2")]
+    parts = ["rows " + " and ".join("?" if cell is None else str(cell[0]) for cell in found)]
+    first_free_row = layout.filled_row_count + 2
+    are_right = [cell and cell[0] for cell in found] == [first_free_row, first_free_row + 1]
+    parts.append("RIGHT" if are_right else f"WRONG, row {first_free_row} was free")
+    if any(cell is not None and cell[1] != 1 for cell in found):
+        parts.append("NOT IN COLUMN A")
+    if found[0] is not None:
+        row = sheet["data"][0]["rowData"][found[0][0] - 1].get("values", [])
+        row += [{}] * (5 - len(row))
+        if layout.has_dropdowns:
+            has_dropdown = "dataValidation" in row[_DROPDOWN_COLUMN]
+            parts.append("dropdown " + ("kept" if has_dropdown else "MISSING"))
+        if layout.has_array_formula:
+            shown = row[_FORMULA_COLUMN].get("formattedValue", "")
+            parts.append("formula " + ("works" if shown == "1" else f"shows {shown!r}"))
+        is_text = "stringValue" in row[4].get("userEnteredValue", {})
+        parts.append('"=1+1" ' + ("is text" if is_text else "IS NOT TEXT"))
+    row_count = sheet.get("properties", {}).get("gridProperties", {}).get("rowCount")
+    parts.append(f"the sheet has {row_count} rows")
+    return ", ".join(parts)
+
+
+def _compare_append_methods(google: Google, access_token: str, file_id: str) -> None:
+    cases = [
+        (layout, method, _new_sheet_id(), f"{SHEET_PREFIX} {number}")
+        for number, (layout, method) in enumerate(
+            ((layout, method) for layout in _PREPARED_LAYOUTS for method in _APPEND_METHODS),
+            start=1,
+        )
+    ]
+    made = google.update_spreadsheet(access_token, file_id, [
+        request
+        for layout, _, sheet_id, title in cases
+        for request in _build_prepared_sheet(layout, sheet_id, title)
+    ])
+    if not made.is_success:
+        OUTPUT.result("Making the sheets", describe_answer(made))
+        return
+    refusals: dict[int, str] = {}
+    for _, method, sheet_id, title in cases:
+        for first_cell in ("NEW ROW 1", "NEW ROW 2"):
+            answer = _append_new_row(
+                google, access_token, file_id, method,
+                sheet_id=sheet_id, title=title, first_cell=first_cell,
+            )
+            if not answer.is_success:
+                refusals[sheet_id] = describe_answer(answer)
+    read = google.get_spreadsheet(
+        access_token, file_id,
+        "sheets(properties(sheetId,gridProperties(rowCount)),data(startRow,startColumn,"
+        "rowData(values(formattedValue,userEnteredValue,dataValidation(condition(type))))))",
+    )
+    if not read.is_success:
+        OUTPUT.result("Reading the sheets", describe_answer(read))
+        return
+    sheets = {
+        sheet["properties"].get("sheetId", 0): sheet
+        for sheet in _read_object(read).get("sheets", [])
+    }
+    for layout in _PREPARED_LAYOUTS:
+        OUTPUT.line(f"  {layout.description}:")
+        for case_layout, method, sheet_id, _ in cases:
+            if case_layout is layout:
+                OUTPUT.result(f"  {method.description}", refusals.get(sheet_id) or (
+                    _describe_new_rows(sheets.get(sheet_id, {}), layout)
+                ))
+
+
+# ── Whether new rows replace what is there ───────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class FilledLayout:
+    """A sheet by its filled cells, such as ``{"A1": "header"}``."""
+
+    description: str
+    cells: dict[str, str]
+    row_count: int = 40
+    # Follows the usual name of the sheet.
+    title_suffix: str = ""
+    is_google_table: bool = False
+
+
+def _fill(first_row: int, last_row: int, columns: str = "ABCDE") -> dict[str, str]:
+    return {
+        f"{column}{row}": f"old {column}{row}"
+        for row in range(first_row, last_row + 1) for column in columns
+    }
+
+
+_FILLED_LAYOUTS = (
+    FilledLayout("empty sheet", {}),
+    FilledLayout("column A never used", _fill(1, 4, "BCDE")),
+    FilledLayout("a note in C7, below the data", {**_fill(1, 4), "C7": "old note"}),
+    FilledLayout("a note in A7, below the data", {**_fill(1, 4), "A7": "old note"}),
+    FilledLayout("a total in C5, right below the data", {**_fill(1, 4), "C5": "old total"}),
+    FilledLayout("a note in G6, right of the data", {**_fill(1, 4), "G6": "old note"}),
+    FilledLayout("an empty row inside the data", {**_fill(1, 3), **_fill(5, 6)}),
+    FilledLayout("no empty row left", _fill(1, 4), row_count=4),
+    FilledLayout("a name with odd characters", _fill(1, 4), title_suffix=" it's / \"é\" !A1"),
+    FilledLayout("a Google table", _fill(1, 4), is_google_table=True),
+)
+_METHODS_FOR_FILLED_LAYOUTS = (
+    *_APPEND_METHODS,
+    AppendMethod("values.append on the sheet, OVERWRITE", "", "OVERWRITE"),
+)
+# Five rows: enough to reach the notes. One of them has nothing in column A.
+_NEW_ROWS: tuple[tuple[CellValue, ...], ...] = (
+    ("new 1", 12.5, True, None, "'0012"),
+    ("new 2", "x", "x", "x", "x"),
+    (None, "new 3", "x", "x", "x"),
+    ("new 4", "x", "x", "x", "x"),
+    ("new 5", "x", "x", "x", "x"),
+)
+
+
+def _to_cell(value: CellValue) -> dict[str, Any]:
+    if value is None:
+        return {}
+    # Before the numbers: a bool is an int in Python.
+    if isinstance(value, bool):
+        return {"userEnteredValue": {"boolValue": value}}
+    kind = "stringValue" if isinstance(value, str) else "numberValue"
+    return {"userEnteredValue": {kind: value}}
+
+
+def _build_filled_sheet(layout: FilledLayout, sheet_id: int, title: str) -> list[dict[str, Any]]:
+    requests: list[dict[str, Any]] = [{"addSheet": {"properties": {
+        "sheetId": sheet_id, "title": title,
+        "gridProperties": {"rowCount": layout.row_count, "columnCount": 8},
+    }}}]
+    requests += [
+        {"updateCells": {
+            "start": {
+                "sheetId": sheet_id, "rowIndex": int(address[1:]) - 1,
+                "columnIndex": ord(address[0]) - ord("A"),
+            },
+            "rows": [_to_row([text])], "fields": "userEnteredValue",
+        }}
+        for address, text in layout.cells.items()
+    ]
+    if layout.is_google_table:
+        requests.append({"addTable": {"table": {
+            "name": f"RelayportCheck{sheet_id}",
+            "range": {
+                "sheetId": sheet_id, "startRowIndex": 0, "endRowIndex": 4,
+                "startColumnIndex": 0, "endColumnIndex": 5,
+            },
+        }}})
+    return requests
+
+
+def _read_cells(sheet: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return what was entered in each filled cell, by address."""
+    return {
+        f"{chr(ord('A') + column)}{row}": cell["userEnteredValue"]
+        for block in sheet.get("data", [])
+        for row, row_data in enumerate(block.get("rowData", []), start=1)
+        for column, cell in enumerate(row_data.get("values", []))
+        if cell.get("userEnteredValue")
+    }
+
+
+def _describe_kept_cells(sheet: dict[str, Any], layout: FilledLayout) -> str:
+    cells = _read_cells(sheet)
+    address_by_text = {
+        str(value["stringValue"]): address
+        for address, value in cells.items() if "stringValue" in value
+    }
+    new = [address_by_text.get(f"new {number}", "LOST") for number in range(1, 6)]
+    lost = [address for address, text in layout.cells.items() if text not in address_by_text]
+    moved = [
+        f"{address} to {address_by_text[text]}" for address, text in layout.cells.items()
+        if text in address_by_text and address_by_text[text] != address
+    ]
+    parts = [f"new rows at {' '.join(new)}"]
+    parts.append(f"REPLACED {' '.join(lost)}" if lost else "nothing replaced")
+    if moved:
+        parts.append(f"moved {', '.join(moved)}")
+    if new[0] != "LOST":
+        column, row = ord(new[0][0]), new[0][1:]
+        kinds = [cells.get(f"{chr(column + offset)}{row}") for offset in (1, 2, 4)]
+        are_right = kinds == [
+            {"numberValue": 12.5}, {"boolValue": True}, {"stringValue": "'0012"},
+        ]
+        parts.append("values as sent" if are_right else f"VALUES CHANGED: {kinds}")
+    if layout.is_google_table:
+        tables = sheet.get("tables", [])
+        end = tables[0]["range"].get("endRowIndex") if tables else "?"
+        parts.append(f"the table ends at row {end} (was 4)")
+    return ", ".join(parts)
+
+
+def _check_kept_cells(google: Google, access_token: str, file_id: str) -> None:
+    cases = [
+        (layout, method, _new_sheet_id(), f"{SHEET_PREFIX} {number}{layout.title_suffix}")
+        for number, (layout, method) in enumerate(
+            (
+                (layout, method)
+                for layout in _FILLED_LAYOUTS for method in _METHODS_FOR_FILLED_LAYOUTS
+            ),
+            start=1,
+        )
+    ]
+    made = google.update_spreadsheet(access_token, file_id, [
+        request
+        for layout, _, sheet_id, title in cases
+        for request in _build_filled_sheet(layout, sheet_id, title)
+    ])
+    if not made.is_success:
+        OUTPUT.result("Making the sheets", describe_answer(made))
+        return
+    refusals: dict[int, str] = {}
+    for _, method, sheet_id, title in cases:
+        if method.range_suffix is None:
+            answer = google.update_spreadsheet(access_token, file_id, [{"appendCells": {
+                "sheetId": sheet_id, "fields": "userEnteredValue",
+                "rows": [{"values": [_to_cell(value) for value in row]} for row in _NEW_ROWS],
+            }}])
+        else:
+            # A quote inside the quoted name of a sheet is written twice.
+            quoted_title = title.replace("'", "''")
+            answer = google.append_values(
+                access_token, file_id, f"'{quoted_title}'{method.range_suffix}", _NEW_ROWS,
+                insert_data_option=method.insert_data_option,
+            )
+        if not answer.is_success:
+            refusals[sheet_id] = describe_answer(answer)
+    read = google.get_spreadsheet(
+        access_token, file_id,
+        "sheets(properties(sheetId),tables(range),"
+        "data(startRow,startColumn,rowData(values(userEnteredValue))))",
+    )
+    if not read.is_success:
+        OUTPUT.result("Reading the sheets", describe_answer(read))
+        return
+    sheets = {
+        sheet["properties"].get("sheetId", 0): sheet
+        for sheet in _read_object(read).get("sheets", [])
+    }
+    for layout in _FILLED_LAYOUTS:
+        OUTPUT.line(f"  {layout.description}:")
+        for case_layout, method, sheet_id, _ in cases:
+            if case_layout is layout:
+                OUTPUT.result(f"  {method.description}", refusals.get(sheet_id) or (
+                    _describe_kept_cells(sheets.get(sheet_id, {}), layout)
+                ))
+    OUTPUT.result("A sheet that does not exist", describe_answer(google.append_values(
+        access_token, file_id, "'no such sheet'!A:A", _NEW_ROWS, insert_data_option="OVERWRITE",
+    )))
+
+
+def check_in_own_spreadsheet(
+    google: Google, title: str, check: Callable[[Google, str, str], None],
+) -> None:
+    """One sign-in without a file, then *check* in a new spreadsheet that is deleted after it."""
+    OUTPUT.title(title)
+    finished = sign_in(
+        google.client, "sign in with any account (it is not asked for a file)", picker=None,
+    )
+    if finished is None:
+        return
+    exchanged = google.exchange(finished.code, finished.verifier)
+    OUTPUT.result("Exchange", describe_answer(exchanged))
+    tokens = read_tokens(exchanged)
+    if tokens is None:
+        return
+    created = google.create_spreadsheet(tokens.access_token)
+    if not created.is_success:
+        OUTPUT.result("Making a spreadsheet", describe_answer(created))
+        return
+    file_id = _read_object(created)["id"]
+    OUTPUT.keep_secret(file_id)
+    try:
+        check(google, tokens.access_token, file_id)
+    finally:
+        deleted = google.delete_file(tokens.access_token, file_id)
+        OUTPUT.result("Deleting its spreadsheet", describe_answer(deleted))
 
 
 # ── The checks ───────────────────────────────────────────────────────
@@ -655,56 +1068,58 @@ def check_tables(google: Google, access_token: str, file_id: str) -> list[int]:
 @dataclass(frozen=True, slots=True)
 class PickedFile:
     file_id: str = field(repr=False)
-    # A tab of its own that the later sign-ins append to.
-    plain_tab_id: int
+    # A sheet of its own that the later sign-ins append to.
+    plain_sheet_id: int
     email: str = field(repr=False)
 
 
-def _delete_tabs(google: Google, access_token: str, file_id: str, tab_ids: list[int]) -> None:
-    if not tab_ids:
+def _delete_sheets(google: Google, access_token: str, file_id: str, sheet_ids: list[int]) -> None:
+    if not sheet_ids:
         return
     deleted = google.update_spreadsheet(
-        access_token, file_id, [{"deleteSheet": {"sheetId": tab_id}} for tab_id in tab_ids],
+        access_token, file_id, [{"deleteSheet": {"sheetId": sheet_id}} for sheet_id in sheet_ids],
     )
     if not deleted.is_success:
-        OUTPUT.line(f"  Could not delete the tabs named '{TAB_PREFIX} …': delete them by hand")
+        OUTPUT.line(f"  Could not delete the sheets named '{SHEET_PREFIX} …': delete them by hand")
 
 
-def _add_tab(google: Google, access_token: str, file_id: str, name: str) -> tuple[int, httpx.Response]:
-    tab_id = _new_tab_id()
-    return tab_id, google.update_spreadsheet(access_token, file_id, [
-        {"addSheet": {"properties": {"sheetId": tab_id, "title": f"{TAB_PREFIX} {name}"}}},
+def _add_sheet(
+    google: Google, access_token: str, file_id: str, name: str,
+) -> tuple[int, httpx.Response]:
+    sheet_id = _new_sheet_id()
+    return sheet_id, google.update_spreadsheet(access_token, file_id, [
+        {"addSheet": {"properties": {"sheetId": sheet_id, "title": f"{SHEET_PREFIX} {name}"}}},
     ])
 
 
-def _check_deleted_tab(google: Google, access_token: str, file_id: str) -> None:
-    tab_id, added = _add_tab(google, access_token, file_id, "deleted")
+def _check_deleted_sheet(google: Google, access_token: str, file_id: str) -> None:
+    sheet_id, added = _add_sheet(google, access_token, file_id, "deleted")
     if not added.is_success:
-        OUTPUT.result("Append to a deleted tab", f"not tested: {describe_answer(added)}")
+        OUTPUT.result("Append to a deleted sheet", f"not tested: {describe_answer(added)}")
         return
-    _delete_tabs(google, access_token, file_id, [tab_id])
-    OUTPUT.result("Append to a deleted tab", describe_answer(
-        google.append_row(access_token, file_id, tab_id, "to a deleted tab"),
+    _delete_sheets(google, access_token, file_id, [sheet_id])
+    OUTPUT.result("Append to a deleted sheet", describe_answer(
+        google.append_row(access_token, file_id, sheet_id, "to a deleted sheet"),
     ))
 
 
-def _check_protected_tab(google: Google, access_token: str, file_id: str) -> None:
-    read = google.get_spreadsheet(access_token, file_id, TAB_FIELDS)
+def _check_protected_sheet(google: Google, access_token: str, file_id: str) -> None:
+    read = google.get_spreadsheet(access_token, file_id, SHEET_FIELDS)
     if not read.is_success:
-        OUTPUT.result("List of tabs", describe_answer(read))
+        OUTPUT.result("List of sheets", describe_answer(read))
         return
     sheets = _read_object(read).get("sheets", [])
-    OUTPUT.result("List of tabs", f"{len(sheets)} tab(s), sheetType "
+    OUTPUT.result("List of sheets", f"{len(sheets)} sheet(s), sheetType "
                   f"{sorted({str(s['properties'].get('sheetType')) for s in sheets})}")
     found = [
         sheet for sheet in sheets
-        if sheet["properties"].get("title", "").strip().lower() == PROTECTED_TAB_NAME
+        if sheet["properties"].get("title", "").strip().lower() == PROTECTED_SHEET_NAME
     ]
     if not found:
-        OUTPUT.result("Append to a protected tab", f"not tested: no tab named '{PROTECTED_TAB_NAME}'")
+        OUTPUT.result("Append to a protected sheet", f"not tested: no sheet named '{PROTECTED_SHEET_NAME}'")
         return
     protected_ranges = found[0].get("protectedRanges", [])
-    OUTPUT.result("What Google says of the protected tab", str([
+    OUTPUT.result("What Google says of the protected sheet", str([
         {
             "requestingUserCanEdit": item.get("requestingUserCanEdit", "absent"),
             "warningOnly": item.get("warningOnly", "absent"),
@@ -714,13 +1129,13 @@ def _check_protected_tab(google: Google, access_token: str, file_id: str) -> Non
     ]))
     if not protected_ranges or any(item.get("requestingUserCanEdit") for item in protected_ranges):
         OUTPUT.result(
-            "Append to a protected tab",
+            "Append to a protected sheet",
             "not tested: this account may edit it. Protect it as the file's owner, for the "
             "owner only",
         )
         return
-    OUTPUT.result("Append to a protected tab", describe_answer(google.append_row(
-        access_token, file_id, found[0]["properties"].get("sheetId", 0), "to a protected tab",
+    OUTPUT.result("Append to a protected sheet", describe_answer(google.append_row(
+        access_token, file_id, found[0]["properties"].get("sheetId", 0), "to a protected sheet",
     )))
 
 
@@ -748,12 +1163,12 @@ def _check_refusals(google: Google, access_token: str, tokens: Tokens) -> None:
     OUTPUT.title("What Google answers when it refuses")
     OUTPUT.result("File never picked, Drive", _describe_file(
         google.get_file(access_token, NEVER_PICKED_FILE_ID)))
-    OUTPUT.result("File never picked, list of tabs", describe_answer(
-        google.get_spreadsheet(access_token, NEVER_PICKED_FILE_ID, TAB_FIELDS)))
+    OUTPUT.result("File never picked, list of sheets", describe_answer(
+        google.get_spreadsheet(access_token, NEVER_PICKED_FILE_ID, SHEET_FIELDS)))
     OUTPUT.result("Wrong access token, Drive", _describe_file(
         google.get_file("not-a-token", NEVER_PICKED_FILE_ID)))
     OUTPUT.result("Wrong access token, Sheets", describe_answer(
-        google.get_spreadsheet("not-a-token", NEVER_PICKED_FILE_ID, TAB_FIELDS)))
+        google.get_spreadsheet("not-a-token", NEVER_PICKED_FILE_ID, SHEET_FIELDS)))
     OUTPUT.result("Wrong refresh token", describe_answer(google.refresh("1//not-a-token")))
     OUTPUT.result("Wrong client secret", describe_answer(
         google.refresh(tokens.refresh_token, client_secret="not-the-secret")))
@@ -783,16 +1198,16 @@ def check_picker_and_writing(google: Google) -> tuple[PickedFile, Tokens]:
                   f"email {'yes' if account.get('emailAddress') else 'NO'}")
     OUTPUT.result("The picked file", _describe_file(google.get_file(access_token, file_id)))
 
-    plain_tab_id, added = _add_tab(google, access_token, file_id, "plain")
-    appended = google.append_row(access_token, file_id, plain_tab_id, "first row")
-    OUTPUT.result("Add a tab", describe_answer(added))
+    plain_sheet_id, added = _add_sheet(google, access_token, file_id, "plain")
+    appended = google.append_row(access_token, file_id, plain_sheet_id, "first row")
+    OUTPUT.result("Add a sheet", describe_answer(added))
     OUTPUT.result("Append a row to a picked file", describe_answer(appended))
     if not appended.is_success:
         raise CheckStoppedError("STOP: the token cannot write to a picked file. Decide again")
 
-    _check_deleted_tab(google, access_token, file_id)
-    _check_protected_tab(google, access_token, file_id)
-    _delete_tabs(google, access_token, file_id, check_tables(google, access_token, file_id))
+    _check_deleted_sheet(google, access_token, file_id)
+    _check_protected_sheet(google, access_token, file_id)
+    _delete_sheets(google, access_token, file_id, check_tables(google, access_token, file_id))
     _check_refusals(google, access_token, tokens)
 
     # Last, because it may end the tokens.
@@ -800,7 +1215,7 @@ def check_picker_and_writing(google: Google) -> tuple[PickedFile, Tokens]:
     OUTPUT.result("Second exchange", describe_answer(
         google.exchange(finished.code, finished.verifier)))
     OUTPUT.result("Refresh afterwards", describe_answer(google.refresh(tokens.refresh_token)))
-    return PickedFile(file_id, plain_tab_id, str(account.get("emailAddress", ""))), tokens
+    return PickedFile(file_id, plain_sheet_id, str(account.get("emailAddress", ""))), tokens
 
 
 def _watch_revocation(google: Google, tokens: Tokens, file_id: str) -> None:
@@ -834,7 +1249,7 @@ def _report_reach(google: Google, tokens: Tokens, picked: PickedFile) -> None:
     OUTPUT.result("The earlier file, Drive", _describe_file(
         google.get_file(tokens.access_token, picked.file_id)))
     OUTPUT.result("The earlier file, append", describe_answer(google.append_row(
-        tokens.access_token, picked.file_id, picked.plain_tab_id, "after the revoke")))
+        tokens.access_token, picked.file_id, picked.plain_sheet_id, "after the revoke")))
 
 
 def check_reconnect(google: Google, picked: PickedFile, old_tokens: Tokens) -> Tokens | None:
@@ -916,8 +1331,8 @@ def check_refused_files(google: Google) -> Tokens | None:
         read = google.get_file(tokens.access_token, file_id)
         file = _read_object(read)
         OUTPUT.result(f"File {number}, Drive", _describe_file(read))
-        listed = google.get_spreadsheet(tokens.access_token, file_id, TAB_FIELDS)
-        OUTPUT.result(f"File {number}, list of tabs", describe_answer(listed))
+        listed = google.get_spreadsheet(tokens.access_token, file_id, SHEET_FIELDS)
+        OUTPUT.result(f"File {number}, list of sheets", describe_answer(listed))
         is_spreadsheet = file.get("mimeType") == SPREADSHEET_MIME_TYPE
         if not read.is_success:
             OUTPUT.result(f"File {number}, append", "not tested: Drive refused the file")
@@ -926,9 +1341,9 @@ def check_refused_files(google: Google) -> Tokens | None:
             OUTPUT.result(f"File {number}, append", "not tested: this account may edit it")
             continue
         sheets = _read_object(listed).get("sheets", [])
-        tab_id = sheets[0]["properties"].get("sheetId", 0) if sheets else 0
+        sheet_id = sheets[0]["properties"].get("sheetId", 0) if sheets else 0
         OUTPUT.result(f"File {number}, append", describe_answer(
-            google.append_row(tokens.access_token, file_id, tab_id, "to a refused file")))
+            google.append_row(tokens.access_token, file_id, sheet_id, "to a refused file")))
     return tokens
 
 
@@ -939,9 +1354,9 @@ def _run_every_check(google: Google) -> Tokens | None:
     asked_again = check_asking_for_files_again(google, picked)
     last_tokens = asked_again or last_tokens
     if last_tokens is not None:
-        _delete_tabs(google, last_tokens.access_token, picked.file_id, [picked.plain_tab_id])
+        _delete_sheets(google, last_tokens.access_token, picked.file_id, [picked.plain_sheet_id])
     else:
-        OUTPUT.line(f"  No token left: delete the tab '{TAB_PREFIX} plain' by hand")
+        OUTPUT.line(f"  No token left: delete the sheet '{SHEET_PREFIX} plain' by hand")
     return check_refused_files(google) or last_tokens
 
 
@@ -959,17 +1374,38 @@ def _ask_for_client() -> GoogleClient:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Ask Google what its documentation leaves open.")
-    parser.add_argument(
+    only_one = parser.add_mutually_exclusive_group()
+    only_one.add_argument(
         "--only-refused-files", action="store_true", help="run sign-in 4 only",
     )
-    only_refused_files: bool = parser.parse_args().only_refused_files
+    only_one.add_argument(
+        "--only-free-row", action="store_true",
+        help="compare the ways to add a row, in a spreadsheet of its own. Revokes nothing",
+    )
+    only_one.add_argument(
+        "--only-kept-cells", action="store_true",
+        help="look whether new rows replace anything, in a spreadsheet of its own. "
+             "Revokes nothing",
+    )
+    arguments = parser.parse_args()
     try:
         client = _ask_for_client()
         with serve_return_page(), httpx.Client(timeout=60) as http_client:
             google = Google(http_client, client)
-            tokens = (
-                check_refused_files(google) if only_refused_files else _run_every_check(google)
-            )
+            tokens = None
+            if arguments.only_free_row:
+                check_in_own_spreadsheet(
+                    google, "Where a row lands when the empty rows hold dropdowns or a formula",
+                    _compare_append_methods,
+                )
+            elif arguments.only_kept_cells:
+                check_in_own_spreadsheet(
+                    google, "Whether new rows replace what the sheet holds", _check_kept_cells,
+                )
+            elif arguments.only_refused_files:
+                tokens = check_refused_files(google)
+            else:
+                tokens = _run_every_check(google)
             if tokens is not None:
                 OUTPUT.title("End")
                 OUTPUT.result("Revoke", describe_answer(google.revoke(tokens.refresh_token)))

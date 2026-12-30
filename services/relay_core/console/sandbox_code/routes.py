@@ -35,6 +35,7 @@ from relay_core.console.models import (
 from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.user_code_sandbox.client import (
     SandboxError,
+    UserCodeInput,
     UserCodeRequestError,
     check_code_can_be_sent,
 )
@@ -67,7 +68,12 @@ async def handle_get_preview_trades(request: web.Request) -> web.StreamResponse:
                 broker=relay.broker,
                 keepsLatestTrade=relay.id not in stored.relays_keeping_none,
                 latestTrades=[
-                    PreviewLatestTrade(isMadeUp=latest.is_made_up, trade=latest.trade)
+                    PreviewLatestTrade(
+                        isMadeUp=latest.is_made_up,
+                        context=UserCodeInput(
+                            trade=latest.trade, broker=relay.broker, relay_id=relay.id,
+                        ).to_context(),
+                    )
                     for latest in stored.latest_trades if latest.relay_id == relay.id
                 ],
             )
@@ -75,10 +81,7 @@ async def handle_get_preview_trades(request: web.Request) -> web.StreamResponse:
         ],
         samples=[
             PreviewSampleTrade(
-                name=sample.name,
-                broker=sample.user_code_input.broker,
-                relayId=sample.user_code_input.relay_id,
-                trade=sample.user_code_input.trade,
+                name=sample.name, context=sample.user_code_input.to_context(),
             )
             for sample in SAMPLE_TRADES
         ],

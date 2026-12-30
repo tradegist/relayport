@@ -1,0 +1,43 @@
+.list {
+  max-height: 420px;
+  overflow-y: auto;
+  border: 1px solid var(--mantine-color-default-border);
+  border-radius: var(--mantine-radius-default);
+}
+
+.groupTitle {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
+  background: var(--mantine-color-body);
+  border-bottom: 1px solid var(--mantine-color-default-border);
+}
+
+.field {
+  padding: 4px 10px;
+}
+
+.field:hover {
+  background: var(--mantine-color-default-hover);
+}
+
+.nameAndValue {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  min-width: 0;
+  font-family: var(--mantine-font-family-monospace);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.name,
+.value {
+  overflow-wrap: anywhere;
+}
+
+.value {
+  color: var(--mantine-color-dimmed);
+}

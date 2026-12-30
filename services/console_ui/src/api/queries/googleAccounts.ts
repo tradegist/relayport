@@ -3,10 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, isApiError } from "../client";
 import type {
   GoogleConnectionListResponse,
+  GoogleFileListResponse,
   GoogleSignInComplete,
   GoogleSignInRequest,
   GoogleSignInResult,
   GoogleSignInStarted,
+  GoogleFileSheetsResponse,
 } from "../types";
 import { REFRESH_INTERVAL_MS } from "./queryClient";
 
@@ -20,6 +22,59 @@ export function useGoogleAccounts(options: { paused: boolean }) {
     // Paused while a form is open, as the notifiers are.
     refetchInterval: options.paused ? false : REFRESH_INTERVAL_MS,
     refetchOnWindowFocus: !options.paused,
+  });
+}
+
+export const GOOGLE_FILES_KEY = ["googleFiles"] as const;
+
+/** The files the user's accounts gave RelayPort, read from Google when a form opens. */
+export function useGoogleFiles(options: { isEnabled: boolean }) {
+  return useQuery({
+    queryKey: GOOGLE_FILES_KEY,
+    queryFn: () => apiRequest<GoogleFileListResponse>("GET", "/google/files"),
+    enabled: options.isEnabled,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** So that going back to a file does not use one of the few checks a minute. */
+const FILE_SHEETS_STALE_MS = 60_000;
+
+export const GOOGLE_FILE_SHEETS_KEY = ["googleFileSheets"] as const;
+
+/**
+ * The sheets of a file, read from Google. Few of these are allowed a
+ * minute, and saving counts too: it is only asked again when the user asks.
+ */
+export function useGoogleFileSheets(
+  file: { connectionId: string; fileId: string },
+  options: { isEnabled: boolean },
+) {
+  const queryClient = useQueryClient();
+  return useQuery({
+    queryKey: [...GOOGLE_FILE_SHEETS_KEY, file.connectionId, file.fileId],
+    queryFn: async () => {
+      try {
+        return await apiRequest<GoogleFileSheetsResponse>(
+          "POST",
+          `/google/connections/${encodeURIComponent(file.connectionId)}/files/get-sheets`,
+          { fileId: file.fileId },
+        );
+      } catch (error) {
+        // The access can have ended just now: the list of accounts then says so.
+        if (isApiError(error) && (error.status === 409 || error.status === 404)) {
+          void queryClient.invalidateQueries({ queryKey: GOOGLE_ACCOUNTS_KEY });
+        }
+        throw error;
+      }
+    },
+    enabled: options.isEnabled,
+    staleTime: FILE_SHEETS_STALE_MS,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   });
 }
 
@@ -61,6 +116,8 @@ export function useDisconnectGoogleAccount() {
           ? undefined
           : { connections: list.connections.filter((item) => item.id !== connectionId) },
       );
+      // A form must not offer the files of this account.
+      queryClient.removeQueries({ queryKey: GOOGLE_FILES_KEY });
       void queryClient.invalidateQueries({ queryKey: GOOGLE_ACCOUNTS_KEY });
     },
   });

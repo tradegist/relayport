@@ -51,7 +51,7 @@ class _NotifierTestCase(QueueTestCase):
         register_sheet_access(self.access)
         self.addCleanup(register_sheet_access, None)
         self.notifier: GoogleSheetNotifier = build_google_sheet_notifier(
-            make_record(owner_id=OWNER, tab_id=4, keep_unsent_days=3),
+            make_record(owner_id=OWNER, sheet_id=4, keep_unsent_days=3),
         )
         self.trades = [
             QueuedTrade(trade=trade, broker="ibkr", relay_id=IBKR) for trade in make_trades(2)
@@ -59,7 +59,7 @@ class _NotifierTestCase(QueueTestCase):
 
 
 class TestWritingAPart(_NotifierTestCase):
-    def test_rows_go_to_the_chosen_tab_as_the_owner(self) -> None:
+    def test_rows_go_to_the_chosen_sheet_as_the_owner(self) -> None:
         prepared = self.notifier.prepare_part(self.trades)
         self.assertEqual(self.access.rows, [])
         self.notifier.write_part(prepared)
@@ -67,7 +67,7 @@ class TestWritingAPart(_NotifierTestCase):
         self.assertEqual(self.access.rows, [["ORD1", CELL], ["ORD2", CELL]])
         self.assertEqual(self.access.held_count, 0)
         self.assertEqual(self.access.prepared_for, [(OWNER, SheetTarget(
-            connection_id="connection-1", file_id="file-id-0123456789", tab_id=4,
+            connection_id="connection-1", file_id="file-id-0123456789", sheet_id=4,
         ))])
 
     def test_google_is_not_asked_when_the_code_fails(self) -> None:

@@ -9,6 +9,7 @@ import { NOTIFIERS_KEY } from "../api/queries/notifiers";
 import type { GoogleAccount, GoogleSignInRequest } from "../api/types";
 import { DisconnectAccountModal } from "./DisconnectAccountModal";
 import type { AccountRepair } from "./RepairOutcome";
+import { RepairButtons } from "./RepairButtons";
 import { RepairOutcome } from "./RepairOutcome";
 import { GoogleSignInProgress } from "./signIn/GoogleSignInProgress";
 import type { GoogleSignInState } from "./signIn/useGoogleSignIn";
@@ -82,33 +83,7 @@ function AccountCard({
               {account.notifiers.length > 0 &&
                 " New trades wait for as long as each notifier keeps them."}
             </Text>
-            {signIn.step === "idle" && (
-              <>
-                <Group gap="xs">
-                  <Button
-                    size="xs"
-                    onClick={() => {
-                      onRepair("reconnect");
-                    }}
-                  >
-                    Reconnect Google
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="default"
-                    onClick={() => {
-                      onRepair("choose_spreadsheet");
-                    }}
-                  >
-                    Choose any Google Sheet
-                  </Button>
-                </Group>
-                <Text size="xs" c="dimmed">
-                  If none of your files are listed at Google, choose any Google Sheet with the same
-                  account. This repairs the access too, and your notifiers keep their own files.
-                </Text>
-              </>
-            )}
+            {signIn.step === "idle" && <RepairButtons onRepair={onRepair} />}
           </Stack>
         )}
         <GoogleSignInProgress state={signIn} onStartAgain={onStartAgain} onCancel={onCancel} />
