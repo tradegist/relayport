@@ -14,7 +14,7 @@ import secrets
 import unittest
 import unittest.mock
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from collections.abc import Set as AbstractSet
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -207,9 +207,14 @@ class FakeGoogle:
 
     def sign_in(
         self, address: str, account: FakeAccount, *,
-        file_id: str | None = None, is_scope_ticked: bool = True,
+        file_id: str | None = None, offered_file_ids: Sequence[str] = (),
+        is_scope_ticked: bool = True,
     ) -> GoogleReturn:
-        """Do what a person does on Google's pages, from the sign-in *address*."""
+        """Do what a person does on Google's pages, from the sign-in *address*.
+
+        They pick *file_id* among all their files, or *offered_file_ids* where
+        the window offers some files only.
+        """
         url = urlsplit(address)
         if f"{url.scheme}://{url.netloc}{url.path}" != AUTHORIZATION_URL:
             raise AssertionError("not Google's sign-in page")
@@ -219,7 +224,16 @@ class FakeGoogle:
         if file_id is not None:
             if asked.get("trigger_onepick") != "true":
                 raise AssertionError("this sign-in has no file picker")
+            if "file_ids" in asked:
+                raise AssertionError("this sign-in offers some files only")
             account.picked.add(file_id)
+        if offered_file_ids:
+            offered = asked.get("file_ids", "").split(",")
+            if asked.get("trigger_onepick") != "true" or not set(offered_file_ids) <= set(offered):
+                raise AssertionError("this sign-in does not offer these files")
+            if len(offered_file_ids) > 1 and asked.get("allow_multiple") != "true":
+                raise AssertionError("this sign-in takes one file only")
+            account.picked.update(offered_file_ids)
         self.issued_secrets.append(asked["state"])
         return GoogleReturn(
             state=asked["state"],

@@ -354,6 +354,7 @@ export interface GoogleSignInComplete {
 export interface GoogleSignInResult {
   connection: GoogleConnectionView;
   spreadsheet: GoogleSpreadsheet | null;
+  fileProblems: GoogleFileProblem[];
 }
 /**
  * A Google account the user connected. Never holds a token.
@@ -364,10 +365,24 @@ export interface GoogleConnectionView {
   createdAt: string;
   connectedAt: string;
   endedAt: string | null;
+  notifiers: GoogleConnectionNotifier[];
+}
+export interface GoogleConnectionNotifier {
+  id: string;
+  name: string;
 }
 export interface GoogleSpreadsheet {
   id: string;
   name: string;
+}
+/**
+ * Why a notifier may not write to its Google Sheet after a reconnection.
+ */
+export interface GoogleFileProblem {
+  notifierId: string;
+  notifierName: string;
+  wasChecked: boolean;
+  message: string;
 }
 export interface GoogleConnectionListResponse {
   connections: GoogleConnectionView[];

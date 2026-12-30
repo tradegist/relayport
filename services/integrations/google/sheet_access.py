@@ -88,8 +88,13 @@ def _describe_unsent(error: GoogleError) -> QueuedSendError:
             is_reported=True,
         )
     if isinstance(error, ConnectionEndedError):
-        reason, owner_detail = "Google access ended", ACCESS_ENDED
-    elif isinstance(error, ConnectionNotFoundError):
+        return QueuedSendError(
+            "Google ended the access", reason="Google access ended",
+            outcome="not_sent", cause="destination", owner_detail=ACCESS_ENDED,
+            # ``GoogleConnections`` emailed the owner when the access ended.
+            is_reported=True,
+        )
+    if isinstance(error, ConnectionNotFoundError):
         reason, owner_detail = "Google account disconnected", ACCOUNT_DISCONNECTED
     elif isinstance(error, FileRefusedError):
         reason, owner_detail = "The Google Sheet cannot be used", error.user_message

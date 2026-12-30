@@ -1333,6 +1333,23 @@
       "title": "GoogleSignInComplete",
       "type": "object"
     },
+    "GoogleConnectionNotifier": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "GoogleConnectionNotifier",
+      "type": "object"
+    },
     "GoogleConnectionView": {
       "additionalProperties": false,
       "description": "A Google account the user connected. Never holds a token.",
@@ -1358,6 +1375,12 @@
               "type": "null"
             }
           ]
+        },
+        "notifiers": {
+          "items": {
+            "$ref": "#/$defs/GoogleConnectionNotifier"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -1365,9 +1388,36 @@
         "email",
         "createdAt",
         "connectedAt",
-        "endedAt"
+        "endedAt",
+        "notifiers"
       ],
       "title": "GoogleConnectionView",
+      "type": "object"
+    },
+    "GoogleFileProblem": {
+      "additionalProperties": false,
+      "description": "Why a notifier may not write to its Google Sheet after a reconnection.",
+      "properties": {
+        "notifierId": {
+          "type": "string"
+        },
+        "notifierName": {
+          "type": "string"
+        },
+        "wasChecked": {
+          "type": "boolean"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "notifierId",
+        "notifierName",
+        "wasChecked",
+        "message"
+      ],
+      "title": "GoogleFileProblem",
       "type": "object"
     },
     "GoogleSpreadsheet": {
@@ -1402,11 +1452,18 @@
               "type": "null"
             }
           ]
+        },
+        "fileProblems": {
+          "items": {
+            "$ref": "#/$defs/GoogleFileProblem"
+          },
+          "type": "array"
         }
       },
       "required": [
         "connection",
-        "spreadsheet"
+        "spreadsheet",
+        "fileProblems"
       ],
       "title": "GoogleSignInResult",
       "type": "object"

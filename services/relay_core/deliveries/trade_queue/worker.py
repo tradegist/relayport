@@ -537,6 +537,7 @@ class TradeQueueWorker:
                 )
         recorded = queue.record_notifier_failure(
             key.notifier_id, hold_cause=hold_cause, try_round=try_round, now=now,
+            is_reported=error.is_reported,
         )
         # The reason only: the error's own text can quote the destination,
         # the user's code or a trade.

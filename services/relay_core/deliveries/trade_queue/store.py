@@ -166,7 +166,8 @@ _NEW_NOTIFIER_STATE = NotifierQueueState(
 class RecordedFailure:
     """What ``record_notifier_failure`` wrote."""
 
-    # True when the notifier had not failed since its last success.
+    # True when the notifier had not failed since its last success, except for
+    # failures its owner was emailed about otherwise.
     is_first_failure: bool
     held_until: int | None
 
@@ -1008,6 +1009,7 @@ class OwnedTradeQueue:
 
     def record_notifier_failure(
         self, notifier_id: str, *, hold_cause: HoldCause | None, try_round: int, now: int,
+        is_reported: bool = False,
     ) -> RecordedFailure | None:
         """Record that a write for the notifier failed, and hold it back if asked.
 
@@ -1015,6 +1017,10 @@ class OwnedTradeQueue:
         passed: a minute for ``deployment``, else the queue's schedule over
         its failures in a row. ``deployment`` is not the notifier's failure
         and leaves its record of failures alone.
+
+        *is_reported*: its owner was emailed about this one by the notifier.
+        It is not the first failure then, so that a later one of another kind
+        still is.
 
         Returns None, and writes nothing, when the owner saved the notifier
         since the attempt began.
@@ -1040,12 +1046,13 @@ class OwnedTradeQueue:
                 "  first_failure_at = COALESCE(first_failure_at, ?), last_failure_at = ?"
                 " WHERE owner_id = ? AND notifier_id = ?",
                 (
-                    held_until, hold_cause, hold_failure_count, now, now,
-                    self._owner_id, notifier_id,
+                    held_until, hold_cause, hold_failure_count, None if is_reported else now,
+                    now, self._owner_id, notifier_id,
                 ),
             )
         return RecordedFailure(
-            is_first_failure=state.first_failure_at is None, held_until=held_until,
+            is_first_failure=state.first_failure_at is None and not is_reported,
+            held_until=held_until,
         )
 
     def record_notifier_success(self, notifier_id: str, *, now: int) -> None:

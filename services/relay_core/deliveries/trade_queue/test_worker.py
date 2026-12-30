@@ -344,6 +344,18 @@ class TestFailures(_WorkerTestCase):
         self.worker.work_once()
         self.assertEqual(self.emails, [])
 
+    def test_other_failure_after_a_reported_one_is_emailed(self) -> None:
+        self.notifier.prepare_errors = [QueuedSendError(
+            "x", reason="Google access ended", outcome="not_sent", cause="destination",
+            is_reported=True,
+        )]
+        self.notifier.write_errors = [send_failure("refused", "destination")] * 2
+        self.queue(self.notifier, make_trades(2))
+        for expected_count in (0, 1, 1):
+            self.worker.work_once()
+            self.assertEqual(len(self.emails), expected_count)
+            self.clock.advance(3600)
+
     def test_part_that_must_wait_is_not_a_failure(self) -> None:
         self.notifier.prepare_errors = [PartMustWaitError(12.5)]
         key = self.queue(self.notifier, make_trades(2))

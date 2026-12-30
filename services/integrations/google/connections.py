@@ -21,8 +21,9 @@ call it from a worker thread. Logs name a connection by its id only.
 import contextlib
 import logging
 import secrets
+import sqlite3
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from typing import TypeVar
 
@@ -34,14 +35,20 @@ from relay_core.console_db.google_connections import (
     SignedInAccount,
     hash_google_account_id,
 )
+from relay_core.console_db.notifiers import StoreCorruptError
+from relay_core.deliveries.trade_queue.alerts import alert_owner
 from relay_core.owner_id import OwnerId
+from relay_core.versioned_db import SchemaVersionError
 
 from .account_locks import AccountLocks
+from .account_notifiers import list_notifiers_of_connection
 from .drive import Spreadsheet, check_spreadsheet, get_account
 from .errors import (
     AccessTokenRefusedError,
     ConnectionEndedError,
+    ConnectionJustEndedError,
     ConnectionNotFoundError,
+    FileRefusedError,
     GoogleClientRefusedError,
     GoogleNotConfiguredError,
     GoogleUnavailableError,
@@ -64,6 +71,10 @@ _EXPIRY_MARGIN_S = 300
 # How long the end of a revocation is remembered: longer than a sign-in can
 # take (``console.google.pending_sign_ins``).
 _REVOCATION_MEMORY_S = 3600
+
+# How long the checks of the files after a reconnection may take together. The
+# user waits for them.
+_FILE_CHECKS_LIMIT_S = 20.0
 
 # Each request then has its own deadline only.
 _NO_LIMIT = TimeLimit(None)
@@ -89,30 +100,37 @@ class _CachedAccessToken:
     usable_until: float
 
 
-@contextlib.contextmanager
-def _telling_host_about_refused_client() -> Iterator[None]:
-    """Email the host when Google refuses the deployment's client.
+def _tell_host_about_refused_client(error: GoogleClientRefusedError) -> None:
+    log.error("Google refuses this deployment's OAuth client or project: %s", error)
+    send_alert(
+        subject="[relayport] Google refuses this deployment's OAuth client",
+        body=(
+            f"Google's answer: {error}\n"
+            "\n"
+            "No user can connect or use a Google account until this is fixed. Check "
+            "GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET, that the client "
+            "still exists in Google Cloud and lists the console's return address, and "
+            "that the Google Drive, Google Sheets and Google Picker APIs are enabled "
+            "in its project.\n"
+        ),
+        key="google-client-refused",
+    )
 
-    Around a whole operation, so that no lock is held while the email is sent.
-    """
+
+def _describe_notifiers_of_connection(owner_id: OwnerId, connection_id: str) -> str:
+    """Name the notifiers that write through a connection, for an email. Never raises."""
     try:
-        yield
-    except GoogleClientRefusedError as exc:
-        log.error("Google refuses this deployment's OAuth client or project: %s", exc)
-        send_alert(
-            subject="[relayport] Google refuses this deployment's OAuth client",
-            body=(
-                f"Google's answer: {exc}\n"
-                "\n"
-                "No user can connect or use a Google account until this is fixed. Check "
-                "GOOGLE_OAUTH_CLIENT_ID and GOOGLE_OAUTH_CLIENT_SECRET, that the client "
-                "still exists in Google Cloud and lists the console's return address, and "
-                "that the Google Drive, Google Sheets and Google Picker APIs are enabled "
-                "in its project.\n"
-            ),
-            key="google-client-refused",
+        notifiers = list_notifiers_of_connection(owner_id, connection_id)
+    except (sqlite3.Error, OSError, SchemaVersionError, StoreCorruptError) as exc:
+        # The type only: the message can hold a file path.
+        log.error(
+            "Google connection %s: its notifiers could not be read (%s)",
+            connection_id, type(exc).__name__,
         )
-        raise
+        return "  (could not be read)\n"
+    if not notifiers:
+        return "  none\n"
+    return "".join(f"  {notifier.name} ({notifier.id})\n" for notifier in notifiers)
 
 
 class GoogleConnections:
@@ -134,6 +152,9 @@ class GoogleConnections:
         # When the last revocation of an account ended, by its hash.
         self._revocation_ends: dict[str, float] = {}
         self._access_tokens: dict[tuple[OwnerId, str], _CachedAccessToken] = {}
+        # ``(owner, connection id)`` of the accesses that ended without their
+        # owner having been told: the email could not be sent.
+        self._endings_to_tell: set[tuple[OwnerId, str]] = set()
 
     def require_client(self) -> GoogleClient:
         """Return the OAuth client.
@@ -144,6 +165,71 @@ class GoogleConnections:
         if self._client is None:
             raise GoogleNotConfiguredError("no Google OAuth client is set")
         return self._client
+
+    # Telling people
+
+    @contextlib.contextmanager
+    def _telling_who_can_fix_it(self, owner_id: OwnerId) -> Iterator[None]:
+        """Email the host when Google refuses the client, the owner when an access ended.
+
+        Around a whole operation, so that no lock is held while an email is sent.
+        """
+        try:
+            yield
+        except GoogleClientRefusedError as exc:
+            _tell_host_about_refused_client(exc)
+            raise
+        except ConnectionJustEndedError as exc:
+            self._tell_owner_that_access_ended(owner_id, exc.connection_id)
+            raise
+
+    def _tell_owner_that_access_ended(self, owner_id: OwnerId, connection_id: str) -> None:
+        """Email the owner of a connection, or remember that it is to be done.
+
+        The email names the notifiers and not the account: an address of the
+        user's belongs in no email.
+        """
+        result = alert_owner(
+            owner_id,
+            subject="[relayport] The access to a Google account ended",
+            body=(
+                "Google ended RelayPort's access to a Google account you connected. This "
+                "happens when RelayPort is removed in the settings of that account, for "
+                "example.\n"
+                "\n"
+                "Notifiers that write with it:\n"
+                f"{_describe_notifiers_of_connection(owner_id, connection_id)}"
+                "\n"
+                "They write nothing until you reconnect the account in the web console. "
+                "Their trades are kept meanwhile, each for as long as its notifier keeps "
+                "unsent trades, and are written once the account is reconnected. A "
+                "notifier that keeps them for 0 days keeps none.\n"
+                "\n"
+                f"Connection id: {connection_id}\n"
+                "\n"
+                "This email is sent once.\n"
+            ),
+            key=f"google-access-ended:{owner_id}:{connection_id}",
+        )
+        if result in ("sent", "not_configured"):
+            self._endings_to_tell.discard((owner_id, connection_id))
+        else:
+            self._endings_to_tell.add((owner_id, connection_id))
+
+    def tell_owners_of_untold_endings(self) -> None:
+        """Send the emails about an ended access that could not be sent before.
+
+        One that is no longer true is dropped. In memory: a restart forgets them.
+        """
+        for owner_id, connection_id in list(self._endings_to_tell):
+            try:
+                has_ended = self.get_connection(owner_id, connection_id).ended_at is not None
+            except ConnectionNotFoundError:
+                has_ended = False
+            if has_ended:
+                self._tell_owner_that_access_ended(owner_id, connection_id)
+            else:
+                self._endings_to_tell.discard((owner_id, connection_id))
 
     # Reading
 
@@ -179,7 +265,7 @@ class GoogleConnections:
             GoogleNotConfiguredError, GoogleClientRefusedError,
             GoogleUnavailableError: See ``errors``.
         """
-        with _telling_host_about_refused_client():
+        with self._telling_who_can_fix_it(owner_id):
             tokens, account = self._exchange(sign_in)
             with _new_token_is_accepted():
                 spreadsheet = check_spreadsheet(tokens.access_token.value, file_id)
@@ -207,7 +293,7 @@ class GoogleConnections:
             ConnectionNotFoundError: When it was disconnected meanwhile.
             Others: As ``connect_account``.
         """
-        with _telling_host_about_refused_client():
+        with self._telling_who_can_fix_it(owner_id):
             tokens, account = self._exchange(sign_in)
             with self._hold_for_sign_in(account, sign_in), connect() as conn:
                 connections = OwnedGoogleConnections(conn, owner_id)
@@ -278,7 +364,7 @@ class GoogleConnections:
             GoogleNotConfiguredError, GoogleClientRefusedError,
             GoogleUnavailableError: See ``errors``.
         """
-        with _telling_host_about_refused_client():
+        with self._telling_who_can_fix_it(owner_id):
             return self._find_or_get_access_token(owner_id, connection_id, refused=refused)
 
     def drop_access_token(self, owner_id: OwnerId, connection_id: str, refused: str) -> None:
@@ -340,7 +426,7 @@ class GoogleConnections:
                 # Replaced by a sign-in in another process of this deployment.
                 raise GoogleUnavailableError("the token was replaced meanwhile") from None
             log.warning("Google connection %s: ended by Google (%s)", connection_id, exc)
-            raise ConnectionEndedError("the connection has ended") from None
+            raise ConnectionJustEndedError(connection_id) from None
         self._keep_access_token(owner_id, connection_id, token)
         with connect() as conn:
             OwnedGoogleConnections(conn, owner_id).record_refreshed(
@@ -381,7 +467,7 @@ class GoogleConnections:
             spreadsheet = check_spreadsheet(access_token, file_id)
             return spreadsheet, list_tabs(access_token, file_id)
 
-        with _telling_host_about_refused_client():
+        with self._telling_who_can_fix_it(owner_id):
             return self._call_with_access_token(owner_id, connection_id, check_and_list)
 
     def check_tab_to_write(
@@ -392,7 +478,7 @@ class GoogleConnections:
             spreadsheet = check_spreadsheet(access_token, file_id)
             return spreadsheet, check_tab(access_token, file_id, tab_id)
 
-        with _telling_host_about_refused_client():
+        with self._telling_who_can_fix_it(owner_id):
             return self._call_with_access_token(owner_id, connection_id, check)
 
     def check_file_to_write(
@@ -406,8 +492,36 @@ class GoogleConnections:
             check_spreadsheet(access_token, file_id, deadline_s=limit.request_deadline_s())
             return access_token
 
-        with _telling_host_about_refused_client():
+        with self._telling_who_can_fix_it(owner_id):
             return self._call_with_access_token(owner_id, connection_id, check, limit=limit)
+
+    def check_files(
+        self, owner_id: OwnerId, connection_id: str, file_ids: Iterable[str],
+    ) -> dict[str, str | None]:
+        """Check several spreadsheets, and return why each one is refused.
+
+        None for one that rows can be added to. A file is missing when Google
+        gave no usable answer about it, or when the time for all was up.
+
+        Raises:
+            ConnectionNotFoundError, ConnectionEndedError: See ``errors``.
+        """
+        limit = TimeLimit(_FILE_CHECKS_LIMIT_S)
+        checked: dict[str, str | None] = {}
+        for file_id in file_ids:
+            try:
+                self.check_file_to_write(owner_id, connection_id, file_id, limit=limit)
+                checked[file_id] = None
+            except FileRefusedError as refused:
+                checked[file_id] = refused.user_message
+            except (GoogleUnavailableError, GoogleClientRefusedError) as exc:
+                # The next file would most likely fail the same way.
+                log.warning(
+                    "Google connection %s: checked %d file(s), then stopped (%s)",
+                    connection_id, len(checked), exc,
+                )
+                break
+        return checked
 
     def refresh_if_quiet(
         self, owner_id: OwnerId, connection_id: str, *, refreshed_before: int,
@@ -416,7 +530,7 @@ class GoogleConnections:
 
         Returns False when it was used meanwhile. Raises as ``get_access_token``.
         """
-        with _telling_host_about_refused_client():
+        with self._telling_who_can_fix_it(owner_id):
             account_hash = self.get_connection(owner_id, connection_id).google_account_hash
             with self._locks.hold(account_hash):
                 row = self._get_working_connection(owner_id, connection_id)

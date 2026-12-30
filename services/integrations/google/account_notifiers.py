@@ -1,0 +1,58 @@
+"""The Google Sheet notifiers that write through a connected Google account.
+
+They are the core's. Every function here reads those of one owner only, and
+blocks (SQLite): call it from a worker thread.
+"""
+
+from collections.abc import Iterable
+
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import OwnedNotifiers
+from relay_core.deliveries.trade_queue.notifier_changes import try_waiting_trades_at_once
+from relay_core.notifier.google_sheet.record import GoogleSheetRecord
+from relay_core.notifier.records import load_records
+from relay_core.owner_id import OwnerId
+
+# The files of a reconnection: those Google's window offers, and those that are
+# checked after it. Each one makes the address of the window longer and costs
+# a request.
+MAX_FILES_OF_A_RECONNECTION = 20
+
+
+def list_notifiers_by_connection(owner_id: OwnerId) -> dict[str, list[GoogleSheetRecord]]:
+    """Return the owner's Google Sheet notifiers by connection id, oldest first.
+
+    A connection that no notifier uses is left out. One that was disconnected
+    is still named by its notifiers.
+    """
+    with connect() as conn:
+        records = load_records(OwnedNotifiers(conn, owner_id).list_notifiers())
+    by_connection: dict[str, list[GoogleSheetRecord]] = {}
+    for record in records:
+        if isinstance(record, GoogleSheetRecord):
+            by_connection.setdefault(record.settings.connectionId, []).append(record)
+    return by_connection
+
+
+def list_notifiers_of_connection(
+    owner_id: OwnerId, connection_id: str,
+) -> list[GoogleSheetRecord]:
+    return list_notifiers_by_connection(owner_id).get(connection_id, [])
+
+
+def find_files_to_ask_for(notifiers: Iterable[GoogleSheetRecord]) -> list[str]:
+    """Return the ids of the files of *notifiers*, each once.
+
+    At most ``MAX_FILES_OF_A_RECONNECTION``, those of enabled notifiers first.
+    """
+    enabled_first = sorted(notifiers, key=lambda notifier: not notifier.enabled)
+    file_ids = dict.fromkeys(notifier.settings.fileId for notifier in enabled_first)
+    return list(file_ids)[:MAX_FILES_OF_A_RECONNECTION]
+
+
+def try_waiting_trades_of_notifiers(
+    owner_id: OwnerId, notifiers: Iterable[GoogleSheetRecord],
+) -> None:
+    """Have the trades that wait for *notifiers* tried now. Never raises."""
+    for notifier in notifiers:
+        try_waiting_trades_at_once(owner_id, notifier.id, keep_unsent_days=None)

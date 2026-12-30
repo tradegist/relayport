@@ -7,6 +7,7 @@ file picker inside the sign-in (``trigger_onepick``).
 import base64
 import hashlib
 import urllib.parse
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from pydantic import ValidationError
@@ -78,11 +79,13 @@ def build_sign_in_address(
     state: str,
     code_challenge: str,
     has_file_picker: bool,
+    offered_file_ids: Sequence[str] = (),
     email: str | None,
 ) -> str:
     """Return the address of Google's sign-in page.
 
-    *email* preselects an account. It is only a hint: the user can still
+    With *offered_file_ids* the picker shows these files only, and lets the
+    user pick several. *email* preselects an account. It is only a hint: the user can still
     sign in with another one.
     """
     parameters = {
@@ -98,7 +101,11 @@ def build_sign_in_address(
         "prompt": "consent",
     }
     if has_file_picker:
-        parameters |= {"trigger_onepick": "true", "mimetypes": SPREADSHEET_MIME_TYPE}
+        parameters["trigger_onepick"] = "true"
+        if offered_file_ids:
+            parameters |= {"file_ids": ",".join(offered_file_ids), "allow_multiple": "true"}
+        else:
+            parameters["mimetypes"] = SPREADSHEET_MIME_TYPE
     if email is not None:
         parameters["login_hint"] = email
     return f"{AUTHORIZATION_URL}?{urllib.parse.urlencode(parameters)}"

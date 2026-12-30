@@ -4,7 +4,9 @@
 export type {
   ConsoleErrorResponse,
   GoogleConnectionListResponse,
+  GoogleConnectionNotifier,
   GoogleConnectionView,
+  GoogleFileProblem,
   GoogleSheetChoice,
   GoogleSheetNotifierCreate,
   GoogleSheetNotifierPatch,

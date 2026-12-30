@@ -545,8 +545,16 @@ class GoogleSignInComplete(BaseModel):
 
     state: Annotated[str, StringConstraints(min_length=1, max_length=200)] = Field(repr=False)
     code: Annotated[str, StringConstraints(min_length=1, max_length=2048)] = Field(repr=False)
-    # The picked file. Absent when none was picked, and when reconnecting.
+    # The picked file. Absent when none was picked. Not used when reconnecting:
+    # the relay then checks the file of every notifier of the account.
     fileId: GoogleFileId | None = Field(default=None, repr=False)
+
+
+class GoogleConnectionNotifier(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    name: str
 
 
 class GoogleConnectionView(BaseModel):
@@ -563,6 +571,8 @@ class GoogleConnectionView(BaseModel):
     # When Google ended RelayPort's access: the account must be reconnected.
     # Null while it works.
     endedAt: str | None
+    # Those that write with this account, paused ones too: a disconnect stops them.
+    notifiers: list[GoogleConnectionNotifier]
 
 
 class GoogleConnectionListResponse(BaseModel):
@@ -578,12 +588,27 @@ class GoogleSpreadsheet(BaseModel):
     name: str = Field(repr=False)
 
 
+class GoogleFileProblem(BaseModel):
+    """Why a notifier may not write to its Google Sheet after a reconnection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    notifierId: str
+    notifierName: str
+    # False when Google was not asked, or gave no usable answer: the file may be fine.
+    wasChecked: bool
+    message: str
+
+
 class GoogleSignInResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     connection: GoogleConnectionView
     # The chosen file, checked. Null after reconnecting.
     spreadsheet: GoogleSpreadsheet | None
+    # After reconnecting: the notifiers whose file is refused or was not
+    # checked. Empty after choosing a file.
+    fileProblems: list[GoogleFileProblem]
 
 
 class GoogleTabsRequest(BaseModel):
