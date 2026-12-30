@@ -39,11 +39,18 @@ function request(kind = "delivery", trades: unknown[] = []): string {
   return `${kind} ${JSON.stringify({ code: "return [1]", trades })}\n`;
 }
 
+/** A request that had its turn at once still waits a few milliseconds on a busy computer. */
+function assertAnsweredAtOnce(reply: string, expected: string): void {
+  const [waitedMs = ""] = reply.split(" ", 1);
+  assert.match(waitedMs, /^\d{1,2}$/);
+  assert.equal(reply.slice(waitedMs.length + 1), expected);
+}
+
 const answer: Run = () => Promise.resolve('{"results":[]}\n');
 
 describe("the supervisor", () => {
   it("answers with the reply of the run", async (test) => {
-    assert.equal(await send(await start(test, answer), request()), '0 {"results":[]}\n');
+    assertAnsweredAtOnce(await send(await start(test, answer), request()), '{"results":[]}\n');
   });
 
   it("puts the time a request waited for its turn in front of its reply", async (test) => {
@@ -54,7 +61,7 @@ describe("the supervisor", () => {
     const first = send(path, request());
     await wait(20);
     const second = await send(path, request());
-    assert.equal(await first, '0 {"results":[]}\n');
+    assertAnsweredAtOnce(await first, '{"results":[]}\n');
     const [waitedMs, reply] = second.split(" ");
     assert.equal(reply, '{"results":[]}\n');
     assert.ok(Number(waitedMs) >= 60 && Number(waitedMs) <= 500, waitedMs);
@@ -62,7 +69,7 @@ describe("the supervisor", () => {
 
   it("does not let a run choose the waiting time", async (test) => {
     const path = await start(test, () => Promise.resolve('999 {"results":[]}\n'));
-    assert.equal(await send(path, request()), '0 999 {"results":[]}\n');
+    assertAnsweredAtOnce(await send(path, request()), '999 {"results":[]}\n');
   });
 
   for (const [waitedMs, written] of [
@@ -92,7 +99,7 @@ describe("the supervisor", () => {
 
   it("passes a request on without reading it", async (test) => {
     const path = await start(test, (line) => Promise.resolve(line.toString()));
-    assert.equal(await send(path, "preview not JSON\n"), "0 preview not JSON");
+    assertAnsweredAtOnce(await send(path, "preview not JSON\n"), "preview not JSON");
   });
 
   it("does not wait for a request that never comes", async (test) => {
