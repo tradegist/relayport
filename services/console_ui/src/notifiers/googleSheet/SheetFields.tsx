@@ -126,12 +126,11 @@ export function SheetFields({ form, test }: SheetFieldsProps) {
       <FormSectionTitle>Google Sheet</FormSectionTitle>
       <Stack gap="sm">
         <Text size="sm">
-          RelayPort adds a row to the Google Sheet you choose for each trade. Google gives it access
-          to read and change each file you choose in Google&apos;s window, as a whole, and no other
-          file in your Drive. RelayPort reads the names of these files and of their sheets, not your
-          cells. It stores your Google account&apos;s email address, the names of the file and of
-          the sheet you choose, and the access Google gives it, and uses them only for this. You can
-          disconnect the account on the dashboard at any time.
+          Google lets RelayPort read and change the whole of each file you choose in its window, and
+          no other file. RelayPort only adds rows, and reads the names of these files and of their
+          sheets, not your cells. Your Google email address, the names of the file and sheet you
+          choose, and the access Google gives are stored encrypted (AES-256) and used only for this.
+          You can disconnect the account on the dashboard at any time.
         </Text>
 
         <FileSelect

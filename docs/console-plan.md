@@ -1567,10 +1567,11 @@ What was checked:
 - Type safety was checked by breaking it six times, among them a field of `$context` without a description, one with the wrong kind, and a type of notifier without a form.
 - **In a real browser** (Chromium), at 1,280 and 375 pixels, in light and dark, against the relay's own code and the sandbox's own code, with the fake Google of the tests: from the choice of a type to a saved and edited notifier, a preview with errors, code that does not parse, endless code, a refused save, the test row, a session that ends, and Back. Once with the built files, and once with the image behind both real Caddyfiles, whose policy did not change. No code was in a proxy log.
 - **With the keyboard only**, and on an emulated phone with touch.
+- **By hand with the real Google**, by the project owner on 2026-12-30: a test row landed directly below the data in a sheet with an ArrayFormula, and `trade.timestamp` of a trade was written as a date.
 
 What was not checked:
 
-- **The form with the real Google**, by hand. Above all the list of files: Google's reference allows `files.list` with the scope `drive.file`, but does not say that it returns the picked files only, nor those of shared drives. The fake Google assumes both.
+- **The rest of the form with the real Google.** Above all the list of files: Google's reference allows `files.list` with the scope `drive.file`, but does not say that it returns the picked files only, nor those of shared drives. The fake Google assumes both.
 - **Safari, Firefox, a real phone and a screen reader.**
 - Deploying it.
 

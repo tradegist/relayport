@@ -137,11 +137,10 @@ describe("adding a Google Sheet notifier", () => {
 
   it("asks Google for a file, and says what RelayPort gets access to first", async () => {
     const { api, user, popups } = await openNewForm();
-    expect(
-      screen.getByText(
-        /access to read and change each file you choose in Google's window, as a whole, and no/,
-      ),
-    ).toBeInTheDocument();
+    const notice = screen.getByText(/read and change the whole of each file you choose/);
+    expect(notice).toHaveTextContent("and no other file");
+    expect(notice).toHaveTextContent("stored encrypted (AES-256) and used only for this");
+    expect(notice).toHaveTextContent("You can disconnect the account");
 
     await chooseFile(user, popups);
 
