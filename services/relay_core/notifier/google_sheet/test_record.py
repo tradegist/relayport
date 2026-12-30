@@ -36,7 +36,7 @@ class TestStoredRecord(unittest.TestCase):
     def test_invalid_stored_settings_are_corrupt_and_not_quoted(self) -> None:
         row = row_from_record(make_record(owner_id=_OWNER))
         settings = json.loads(row.settings_json)
-        for broken in ({**settings, "tabId": "ZZ"}, {**settings, "more": 1}, {}):
+        for broken in ({**settings, "sheetId": "ZZ"}, {**settings, "more": 1}, {}):
             with self.assertRaises(StoreCorruptError) as raised:
                 record_from_row(dataclasses.replace(row, settings_json=json.dumps(broken)))
             self.assertNotIn("ZZ", str(raised.exception))
@@ -46,15 +46,15 @@ class TestStoredRecord(unittest.TestCase):
 class TestChoice(unittest.TestCase):
     def _parse(self, **changes: Any) -> GoogleSheetChoice:
         return GoogleSheetChoice.model_validate({
-            "connectionId": "c", "fileId": "f", "tabId": 0, "sandboxCode": CODE,
+            "connectionId": "c", "fileId": "f", "sheetId": 0, "sandboxCode": CODE,
             "keepUnsentDays": 7, **changes,
         })
 
     def test_refused_values(self) -> None:
         for changes in (
             {"connectionId": ""}, {"connectionId": "x" * 65}, {"fileId": ""},
-            {"fileId": "x" * 201}, {"tabId": -1}, {"tabId": 2**31}, {"tabId": True},
-            {"tabId": "0"}, {"sandboxCode": " \n"}, {"sandboxCode": "x" * (MAX_CODE_BYTES + 1)},
+            {"fileId": "x" * 201}, {"sheetId": -1}, {"sheetId": 2**31}, {"sheetId": True},
+            {"sheetId": "0"}, {"sandboxCode": " \n"}, {"sandboxCode": "x" * (MAX_CODE_BYTES + 1)},
             {"sandboxCode": "é" * (MAX_CODE_BYTES // 2 + 1)},
             {"keepUnsentDays": -1}, {"keepUnsentDays": 31}, {"keepUnsentDays": 1.5},
             # Only Google names a file.
@@ -65,7 +65,7 @@ class TestChoice(unittest.TestCase):
                 self._parse(**changes)
 
     def test_limits_themselves_are_accepted(self) -> None:
-        self._parse(sandboxCode="x" * MAX_CODE_BYTES, keepUnsentDays=30, tabId=2**31 - 1)
+        self._parse(sandboxCode="x" * MAX_CODE_BYTES, keepUnsentDays=30, sheetId=2**31 - 1)
         self._parse(keepUnsentDays=0)
 
     def test_error_does_not_quote_the_code(self) -> None:

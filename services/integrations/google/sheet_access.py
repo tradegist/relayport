@@ -8,7 +8,7 @@ requests of an append cost, and in which order they are made:
                      a file in the bin, so only that check refuses one. Last,
                      the turn of the file.
     send           — one request, which adds every row or none. When Google
-                     refuses the rows, one more tells whether the tab is gone
+                     refuses the rows, one more tells whether the sheet is gone
                      or protected.
 
 A token that Google refuses is replaced and tried once more in the first
@@ -46,10 +46,10 @@ from .errors import (
     GoogleNotConfiguredError,
     GoogleNotReachedError,
     RowsRefusedError,
-    TabRefusedError,
+    SheetRefusedError,
 )
 from .file_turns import FileTurnNotTakenError, FileTurns
-from .sheets import APPEND_DEADLINE_S, append_rows, check_tab
+from .sheets import APPEND_DEADLINE_S, append_rows, check_sheet
 from .time_limit import TimeLimit
 from .user_messages import (
     ACCESS_ENDED,
@@ -67,7 +67,7 @@ log = logging.getLogger("google.sheet_access")
 _FILE_TURN_WAIT_S = 2.0
 _FILE_TURN_RETRY_S = 5.0
 # For the request that tells why Google refused the rows.
-_TAB_CHECK_DEADLINE_S = 10.0
+_SHEET_CHECK_DEADLINE_S = 10.0
 
 
 def _to_reason(error: GoogleError) -> str:
@@ -137,7 +137,7 @@ class _GoogleSheetAppend:
         self._has_written = True
         try:
             append_rows(
-                self._access_token, target.file_id, target.tab_id, self._rows,
+                self._access_token, target.file_id, target.sheet_id, self._rows,
                 deadline_s=deadline_s,
             )
         except GoogleError as error:
@@ -182,14 +182,14 @@ class _GoogleSheetAppend:
     def _find_why_rows_are_refused(
         self, error: RowsRefusedError, limit: TimeLimit,
     ) -> tuple[str, str]:
-        """Google answers a tab that is gone and one that is protected alike."""
+        """Google answers a sheet that is gone and one that is protected alike."""
         try:
-            check_tab(
-                self._access_token, self._target.file_id, self._target.tab_id,
-                deadline_s=limit.request_deadline_s(_TAB_CHECK_DEADLINE_S),
+            check_sheet(
+                self._access_token, self._target.file_id, self._target.sheet_id,
+                deadline_s=limit.request_deadline_s(_SHEET_CHECK_DEADLINE_S),
             )
         except FileRefusedError as refused:
-            return "The tab cannot be used", refused.user_message
+            return "The sheet cannot be used", refused.user_message
         except GoogleError as unknown:
             log.info("Why Google refused the rows is not known (%s)", unknown)
         return _to_reason(error), ROWS_REFUSED
@@ -207,8 +207,8 @@ class GoogleSheetAccess:
 
     def check_target(self, owner_id: OwnerId, target: SheetTarget) -> CheckedSheet:
         try:
-            spreadsheet, tab = self._connections.check_tab_to_write(
-                owner_id, target.connection_id, target.file_id, target.tab_id,
+            spreadsheet, sheet = self._connections.check_sheet_to_write(
+                owner_id, target.connection_id, target.file_id, target.sheet_id,
             )
         except GoogleNotConfiguredError:
             raise SheetCheckError("not_set_up", GOOGLE_NOT_SET_UP) from None
@@ -218,14 +218,14 @@ class GoogleSheetAccess:
             raise SheetCheckError("not_connected", ACCOUNT_DISCONNECTED) from None
         except ConnectionEndedError:
             raise SheetCheckError("access_ended", ACCESS_ENDED) from None
-        except TabRefusedError as refused:
-            raise SheetCheckError("tab_refused", refused.user_message) from None
+        except SheetRefusedError as refused:
+            raise SheetCheckError("sheet_refused", refused.user_message) from None
         except FileRefusedError as refused:
             raise SheetCheckError("file_refused", refused.user_message) from None
         except GoogleError as error:
             log.warning("A Google Sheet could not be checked: %s", error)
             raise SheetCheckError("unavailable", GOOGLE_UNAVAILABLE) from None
-        return CheckedSheet(file_name=spreadsheet.name, tab_name=tab.title)
+        return CheckedSheet(file_name=spreadsheet.name, sheet_name=sheet.title)
 
     def prepare_append(
         self,

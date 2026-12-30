@@ -1,23 +1,27 @@
-import { Alert, Button, Divider, Group, Input, Stack, Text } from "@mantine/core";
+import { Alert, Stack, Text } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
-import { IconAlertTriangle, IconFileSpreadsheet } from "@tabler/icons-react";
+import { IconAlertTriangle } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { isApiError } from "../../api/client";
 import {
-  GOOGLE_SHEET_TABS_KEY,
+  GOOGLE_FILE_SHEETS_KEY,
   useGoogleAccounts,
-  useGoogleSheetTabs,
+  useGoogleFiles,
+  useGoogleFileSheets,
 } from "../../api/queries/googleAccounts";
 import type { GoogleAccount, GoogleSignInRequest, GoogleSignInResult } from "../../api/types";
+import { FormSectionTitle } from "../../components/form/FormSectionTitle";
 import { RepairButtons } from "../../googleAccounts/RepairButtons";
 import type { AccountRepair } from "../../googleAccounts/RepairOutcome";
 import { RepairOutcome } from "../../googleAccounts/RepairOutcome";
 import { GoogleSignInProgress } from "../../googleAccounts/signIn/GoogleSignInProgress";
 import { useGoogleSignIn } from "../../googleAccounts/signIn/useGoogleSignIn";
+import type { ChosenFile } from "./fileOptions";
+import { FileSelect } from "./FileSelect";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
-import { TabSelect } from "./TabSelect";
+import { SheetSelect } from "./SheetSelect";
 
 /** What the sign-in under way is for. */
 interface StartedSignIn {
@@ -30,10 +34,10 @@ interface SheetFieldsProps {
   form: UseFormReturnType<GoogleSheetFormValues>;
 }
 
-/** The Google account, the file and the tab the rows go to. */
+/** The Google account, the file and the sheet the rows go to. */
 export function SheetFields({ form }: SheetFieldsProps) {
   const queryClient = useQueryClient();
-  const { connectionId, fileId, fileName, tabId, tabName } = form.values;
+  const { connectionId, fileId, fileName, sheetId, sheetName } = form.values;
   const hasFile = fileId !== "";
 
   const accounts = useGoogleAccounts({ paused: true });
@@ -43,7 +47,12 @@ export function SheetFields({ form }: SheetFieldsProps) {
   const hasEnded = areAccountsKnown && account !== undefined && account.endedAt !== null;
   const isDisconnected = hasFile && areAccountsKnown && account === undefined;
 
-  const tabs = useGoogleSheetTabs(
+  const connections = accounts.data?.connections ?? [];
+  const endedAccounts = connections.filter((item) => item.endedAt !== null);
+  const files = useGoogleFiles({
+    isEnabled: accounts.isError || connections.length > endedAccounts.length,
+  });
+  const sheets = useGoogleFileSheets(
     { connectionId, fileId },
     {
       isEnabled: hasFile && !hasEnded && !isDisconnected && (areAccountsKnown || accounts.isError),
@@ -53,31 +62,36 @@ export function SheetFields({ form }: SheetFieldsProps) {
   const [started, setStarted] = useState<StartedSignIn | null>(null);
   const [repair, setRepair] = useState<AccountRepair | null>(null);
 
-  const readTabsAgain = () => {
-    void queryClient.resetQueries({ queryKey: GOOGLE_SHEET_TABS_KEY });
+  const readSheetsAgain = () => {
+    void queryClient.resetQueries({ queryKey: GOOGLE_FILE_SHEETS_KEY });
   };
 
-  const takeChosenFile = ({ connection, spreadsheet }: GoogleSignInResult) => {
+  /** Returns whether it is the file the form already had. */
+  const takeFile = (file: ChosenFile): boolean => {
+    const isSameFile = file.connectionId === connectionId && file.fileId === fileId;
+    // The sheets of another file are loaded by themselves.
+    form.setValues({ ...file, ...(isSameFile ? {} : { sheetId: null, sheetName: "" }) });
+    for (const field of ["connectionId", "fileId", "sheetId"] as const) form.clearFieldError(field);
+    return isSameFile;
+  };
+
+  const takeFileOfSignIn = ({ connection, spreadsheet }: GoogleSignInResult) => {
     if (spreadsheet === null) return;
-    const isSameFile = connection.id === connectionId && spreadsheet.id === fileId;
-    form.setValues({
+    const isSameFile = takeFile({
       connectionId: connection.id,
       fileId: spreadsheet.id,
       fileName: spreadsheet.name,
-      ...(isSameFile ? {} : { tabId: null, tabName: "" }),
     });
-    for (const field of ["connectionId", "fileId", "tabId"] as const) form.clearFieldError(field);
-    // The tabs of another file are loaded by themselves.
-    if (isSameFile) readTabsAgain();
+    if (isSameFile) readSheetsAgain();
   };
 
   const signIn = useGoogleSignIn({
     onCompleted: (result) => {
       if (started?.repairs) {
         setRepair({ account: started.repairs, result });
-        readTabsAgain();
+        readSheetsAgain();
       } else {
-        takeChosenFile(result);
+        takeFileOfSignIn(result);
       }
     },
   });
@@ -95,45 +109,33 @@ export function SheetFields({ form }: SheetFieldsProps) {
   };
 
   // Another file is what helps when this one is gone, in the bin or read only.
-  const needsOtherFile = isApiError(tabs.error) && tabs.error.status === 400;
+  const needsOtherFile = isApiError(sheets.error) && sheets.error.status === 400;
   const accountError = form.errors.connectionId;
   const fileError = form.errors.fileId;
 
   return (
     <>
-      <Divider label="Google Sheet" labelPosition="left" />
+      <FormSectionTitle>Google Sheet</FormSectionTitle>
       <Stack gap="sm">
         <Text size="sm">
           RelayPort adds a row to the Google Sheet you choose for each trade. Google gives it access
-          to read and change that whole file, and no other file in your Drive. RelayPort reads the
-          file&apos;s name and its tabs, not your cells. It stores your Google account&apos;s email
-          address, the names of the file and tab, and the access Google gives it, and uses them only
-          for this. You can disconnect the account on the dashboard at any time.
+          to read and change each file you choose in Google&apos;s window, as a whole, and no other
+          file in your Drive. RelayPort reads the names of these files and of their sheets, not your
+          cells. It stores your Google account&apos;s email address, the names of the file and of
+          the sheet you choose, and the access Google gives it, and uses them only for this. You can
+          disconnect the account on the dashboard at any time.
         </Text>
 
-        <div>
-          <Group gap="sm">
-            {hasFile && (
-              <Text size="sm" fw={600} style={{ overflowWrap: "anywhere" }}>
-                {account === undefined ? fileName : `${fileName} · ${account.email}`}
-              </Text>
-            )}
-            <Button
-              variant={hasFile && !needsOtherFile ? "default" : "filled"}
-              size={hasFile ? "xs" : "sm"}
-              leftSection={<IconFileSpreadsheet size={16} aria-hidden />}
-              onClick={chooseFile}
-              aria-invalid={fileError || accountError ? true : undefined}
-              aria-describedby="google-sheet-file-error"
-            >
-              {hasFile ? "Choose another file" : "Choose a Google Sheet"}
-            </Button>
-          </Group>
-          <Input.Error id="google-sheet-file-error" mt={4} style={{ overflowWrap: "anywhere" }}>
-            {fileError}
-            {accountError}
-          </Input.Error>
-        </div>
+        <FileSelect
+          files={files}
+          current={hasFile ? { connectionId, fileId, fileName } : null}
+          account={account}
+          endedAccounts={endedAccounts.filter((item) => item.id !== connectionId)}
+          needsOtherFile={needsOtherFile}
+          error={fileError ?? accountError}
+          onChange={takeFile}
+          onChooseAtGoogle={chooseFile}
+        />
 
         <GoogleSignInProgress
           state={signIn.state}
@@ -177,14 +179,14 @@ export function SheetFields({ form }: SheetFieldsProps) {
         )}
 
         {hasFile && !hasEnded && !isDisconnected && (
-          <TabSelect
-            tabs={tabs}
-            tabId={tabId}
-            tabName={tabName}
-            error={form.errors.tabId}
-            onChange={(tab) => {
-              form.setValues({ tabId: tab.id, tabName: tab.title });
-              form.clearFieldError("tabId");
+          <SheetSelect
+            sheets={sheets}
+            sheetId={sheetId}
+            sheetName={sheetName}
+            error={form.errors.sheetId}
+            onChange={(sheet) => {
+              form.setValues({ sheetId: sheet.id, sheetName: sheet.title });
+              form.clearFieldError("sheetId");
             }}
           />
         )}

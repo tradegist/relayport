@@ -54,10 +54,11 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
       {...props}
       description="Google Sheet — adds one row for each trade."
       namePlaceholder="Trading journal"
-      testDescription="Adds one row to the chosen tab, with a text that says it is a test. It does not run your code."
+      testDescription="Adds one row to the chosen sheet, with a text that says it is a test. It does not run your code."
       testDescriptionInDebugMode="The debug inbox is on: the row goes there, and Google is not contacted."
       testTexts={{
-        button: "Add a test row",
+        section: "Test connection",
+        button: "Add test row to sheet",
         waiting: "Adding the row. This can take up to 15 seconds.",
         succeeded: "Test row added",
         failed: "The test row was not added",

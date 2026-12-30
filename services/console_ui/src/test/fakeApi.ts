@@ -77,8 +77,8 @@ export function makeGoogleSheetNotifier(
       connectionId: "connection-1",
       fileId: "file-1",
       fileName: "Trades 2026",
-      tabId: 0,
-      tabName: "Journal tab",
+      sheetId: 0,
+      sheetName: "Journal sheet",
       sandboxCode: "return [[trade.symbol]];",
       keepUnsentDays: 30,
     },
@@ -409,21 +409,21 @@ export class FakeApi {
     return { ...answer, ...this.runCode(sandboxCode) };
   }
 
-  /** As the real API: the names of the file and the tab are Google's, never the browser's. */
+  /** As the real API: the names of the file and the sheet are Google's, never the browser's. */
   private toSheetSettings(
     choice: GoogleSheetNotifier["settings"],
   ): GoogleSheetNotifier["settings"] {
-    const { connectionId, fileId, tabId, sandboxCode, keepUnsentDays, ...unknown } = choice;
+    const { connectionId, fileId, sheetId, sandboxCode, keepUnsentDays, ...unknown } = choice;
     if (Object.keys(unknown).length > 0) throw new Error("The API refuses fields it does not know");
-    const tabName = this.google.tabs.find((tab) => tab.id === tabId)?.title ?? "";
+    const sheetName = this.google.sheets.find((sheet) => sheet.id === sheetId)?.title ?? "";
     return {
       connectionId,
       fileId,
-      tabId,
+      sheetId,
       sandboxCode,
       keepUnsentDays,
       fileName: "Trades 2026",
-      tabName,
+      sheetName,
     };
   }
 

@@ -58,13 +58,13 @@ class FileRefusedError(GoogleError):
         self.user_message = user_message
 
 
-class TabRefusedError(FileRefusedError):
-    """The file can be used, and the chosen tab cannot."""
+class SheetRefusedError(FileRefusedError):
+    """The file can be used, and the chosen sheet cannot."""
 
 
 class RowsRefusedError(GoogleError):
-    """Google refuses the rows and only its message says why: the tab is gone
-    or protected, or the spreadsheet takes no more. ``sheets.check_tab`` tells."""
+    """Google refuses the rows and only its message says why: the sheet is gone
+    or protected, or the spreadsheet takes no more. ``sheets.check_sheet`` tells."""
 
 
 class ScopeNotGrantedError(GoogleError):

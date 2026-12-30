@@ -626,7 +626,7 @@ The directories and what they are for. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.
 │   │   ├── user_code_sandbox/     # Client of the user code sandbox
 │   │   └── tests/e2e/             # E2E tests of the relays
 │   ├── relays/                    # Broker adapters: ibkr/ and kraken/
-│   ├── integrations/              # Other external services: google/ (sign-in, connected accounts, files and tabs, adding rows)
+│   ├── integrations/              # Other external services: google/ (sign-in, connected accounts, files and sheets, adding rows)
 │   ├── shared/                    # Models that all services use: Fill, Trade, … (no container)
 │   ├── market_data/               # The dividend API
 │   ├── console_ui/                # Web console pages (React, Mantine, Vite)

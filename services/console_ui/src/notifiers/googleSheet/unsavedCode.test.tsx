@@ -159,7 +159,7 @@ describe("a session that ends while code is not saved", () => {
   it("ends a sign-in at Google that was under way, and says so", async () => {
     installFakePopups();
     const { api, user } = await openWithUnsavedCode();
-    await user.click(screen.getByRole("button", { name: "Choose another file" }));
+    await user.click(screen.getByRole("button", { name: "Choose another Google Sheet" }));
     await screen.findByText(/^Finish in Google's window/);
     await endSession(api, user);
     await signIn(user);

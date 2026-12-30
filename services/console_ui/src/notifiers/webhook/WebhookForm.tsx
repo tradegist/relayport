@@ -26,6 +26,7 @@ export function WebhookForm(props: WebhookFormProps) {
       testDescription="Sends one signed request with no trades in it, using the values in this form. Nothing is saved."
       testDescriptionInDebugMode="Debug mode is on, so the test goes to the debug inbox, not to this URL."
       testTexts={{
+        section: "Test",
         button: "Send test",
         waiting: "Waiting for the destination. This can take up to 30 seconds.",
         succeeded: "Test delivered",

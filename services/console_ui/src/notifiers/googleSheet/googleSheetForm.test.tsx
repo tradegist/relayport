@@ -16,7 +16,7 @@ import { renderConsole } from "../../test/render";
 import { MAX_CODE_BYTES, STARTING_CODE } from "./googleSheetValues";
 
 const NEW_FORM = "/notifiers/new/google-sheet";
-const TABS = "POST /google/connections/connection-1/sheets/get-tabs";
+const SHEETS = "POST /google/connections/connection-1/files/get-sheets";
 const PREVIEW = "POST /sandbox-code/preview";
 const HTML = '<img src=x onerror="alert(1)">';
 
@@ -32,8 +32,12 @@ function button(name: string | RegExp) {
   return within(screen.getByRole("dialog")).getByRole("button", { name });
 }
 
-function tabField() {
-  return screen.findByRole("combobox", { name: /^Tab/ });
+function fileField() {
+  return screen.getByRole("combobox", { name: /^Google Sheet/ });
+}
+
+function sheetField() {
+  return screen.findByRole("combobox", { name: /^Sheet/ });
 }
 
 /** An empty form, with the editor loaded. */
@@ -61,16 +65,19 @@ async function openSavedForm(
 }
 
 async function chooseFile(user: User, popups: ReturnType<typeof installFakePopups>) {
-  await user.click(button(/^Choose a(nother)? (Google Sheet|file)$/));
+  await user.click(button(/^Choose a(nother)? Google Sheet$/));
   await screen.findByText(/^Finish in Google's window/);
   const popup = popups.at(-1);
   if (popup === undefined) throw new Error("No window was opened");
   returnFromGoogle(popup.address);
-  await screen.findByText("Trades 2026 · person@example.com");
+  await waitFor(() => {
+    expect(fileField()).toHaveValue("Trades 2026");
+  });
+  await screen.findByText("Google account: person@example.com");
 }
 
-async function chooseTab(user: User, name: string) {
-  await user.click(await tabField());
+async function chooseSheet(user: User, name: string) {
+  await user.click(await sheetField());
   await user.click(await screen.findByRole("option", { name }));
 }
 
@@ -78,7 +85,7 @@ async function chooseTab(user: User, name: string) {
 async function fillForm(user: User, popups: ReturnType<typeof installFakePopups>) {
   await user.type(screen.getByLabelText(/^Name/), "Journal");
   await chooseFile(user, popups);
-  await chooseTab(user, "Fills");
+  await chooseSheet(user, "Fills");
 }
 
 describe("adding a Google Sheet notifier", () => {
@@ -96,7 +103,7 @@ describe("adding a Google Sheet notifier", () => {
     await writeCode(code);
     await user.click(button("Run preview"));
     expect(await screen.findByRole("table", { name: "Rows of the preview" })).toBeInTheDocument();
-    await user.click(button("Add a test row"));
+    await user.click(button("Add test row to sheet"));
     expect(await screen.findByText("Test row added")).toBeInTheDocument();
     await user.click(button("Add notifier"));
 
@@ -105,7 +112,7 @@ describe("adding a Google Sheet notifier", () => {
     const settings = {
       connectionId: "connection-1",
       fileId: "file-9",
-      tabId: 7,
+      sheetId: 7,
       sandboxCode: code,
       keepUnsentDays: 7,
     };
@@ -125,7 +132,9 @@ describe("adding a Google Sheet notifier", () => {
   it("asks Google for a file, and says what RelayPort gets access to first", async () => {
     const { api, user, popups } = await openNewForm();
     expect(
-      screen.getByText(/access to read and change that whole file, and no other file/),
+      screen.getByText(
+        /access to read and change each file you choose in Google's window, as a whole, and no/,
+      ),
     ).toBeInTheDocument();
 
     await chooseFile(user, popups);
@@ -134,21 +143,21 @@ describe("adding a Google Sheet notifier", () => {
       purpose: "choose_spreadsheet",
       connectionId: null,
     });
-    expect(api.callsTo(TABS)[0]?.body).toEqual({ fileId: "file-9" });
+    expect(api.callsTo(SHEETS)[0]?.body).toEqual({ fileId: "file-9" });
   });
 
-  it("forgets the tab when another file is chosen", async () => {
+  it("forgets the sheet when another file is chosen", async () => {
     const { api, user, popups } = await openSavedForm();
-    expect(await tabField()).toHaveValue("Journal tab");
+    expect(await sheetField()).toHaveValue("Journal sheet");
 
     await chooseFile(user, popups);
 
     expect(api.callsTo("POST /google/sign-in")[0]?.body).toMatchObject({
       connectionId: "connection-1",
     });
-    expect(await tabField()).toHaveValue("");
+    expect(await sheetField()).toHaveValue("");
     await user.click(button("Save changes"));
-    expect(await screen.findByText("Choose a tab")).toBeInTheDocument();
+    expect(await screen.findByText("Choose a sheet")).toBeInTheDocument();
     expect(api.callsTo("PATCH /notifiers/s1")).toHaveLength(0);
   });
 
@@ -218,101 +227,336 @@ describe("adding a Google Sheet notifier", () => {
   });
 });
 
-describe("the tab of the chosen file", () => {
+describe("the files of the connected accounts", () => {
+  const FILES = "GET /google/files";
+  const file = (id: string, name: string, isViewOnly = false) => ({ id, name, isViewOnly });
+
+  /** An empty form of a user who connected Google before. */
+  async function openConnected(prepare: (api: FakeApi) => void = () => undefined) {
+    const api = installFakeApi({ notifiers: [] });
+    api.google.accounts = [makeGoogleAccount()];
+    api.google.files = {
+      "connection-1": [file("file-1", "Trades 2025"), file("file-2", "Journal")],
+    };
+    api.google.sheetsOfFile = {
+      "file-1": [{ id: 0, title: "January", isHidden: false, isProtected: false }],
+      "file-2": [{ id: 0, title: "Notes", isHidden: false, isProtected: false }],
+    };
+    prepare(api);
+    const popups = installFakePopups();
+    const page = renderConsole(NEW_FORM);
+    await findCodeEditor();
+    return { api, popups, ...page };
+  }
+
+  async function chooseListedFile(user: User, name: string) {
+    await user.click(await screen.findByRole("combobox", { name: /^Google Sheet/ }));
+    await user.click(await screen.findByRole("option", { name }));
+  }
+
+  it("can be chosen without Google's window, and the sheets follow the file", async () => {
+    const { api, user } = await openConnected();
+    await user.type(screen.getByLabelText(/^Name/), "Journal of trades");
+    await chooseListedFile(user, "Trades 2025");
+    await chooseSheet(user, "January");
+    expect(button("Choose another Google Sheet")).toBeEnabled();
+
+    await chooseListedFile(user, "Journal");
+    // The two sheets have the same id: only the file tells them apart.
+    await waitFor(async () => {
+      expect(await sheetField()).toHaveValue("");
+    });
+    await chooseSheet(user, "Notes");
+    expect(screen.queryByRole("option", { name: "January" })).not.toBeInTheDocument();
+    await user.click(button("Add notifier"));
+
+    await screen.findByRole("link", { name: "Journal of trades" });
+    expect(api.callsTo("POST /notifiers")[0]?.body).toMatchObject({
+      settings: { connectionId: "connection-1", fileId: "file-2", sheetId: 0 },
+    });
+    expect(api.callsTo("POST /google/sign-in")).toHaveLength(0);
+  });
+
+  it("can be searched by name while one is chosen", async () => {
+    const { user } = await openConnected();
+    await chooseListedFile(user, "Trades 2025");
+    await user.click(fileField());
+    await user.keyboard("jour");
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Journal"]);
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(fileField()).toHaveValue("Journal");
+  });
+
+  it("are asked for their sheets once, also when the user goes back to one", async () => {
+    const { api, user } = await openConnected();
+    await chooseListedFile(user, "Trades 2025");
+    await sheetField();
+    await chooseListedFile(user, "Journal");
+    await sheetField();
+    await chooseListedFile(user, "Trades 2025");
+    await chooseSheet(user, "January");
+    expect(api.callsTo(SHEETS)).toHaveLength(2);
+  });
+
+  it("are grouped by account, and each is used with its own", async () => {
+    const { api, user } = await openConnected((fake) => {
+      fake.google.accounts.push(
+        makeGoogleAccount({ id: "connection-2", email: "second@example.com" }),
+      );
+      // The same file, shared between the two.
+      fake.google.files["connection-2"] = [file("file-1", "Shared trades")];
+    });
+    await user.click(await screen.findByRole("combobox", { name: /^Google Sheet/ }));
+    const form = within(screen.getByRole("dialog"));
+    expect(form.getByText("person@example.com")).toBeInTheDocument();
+    expect(form.getByText("second@example.com")).toBeInTheDocument();
+    await user.click(screen.getByRole("option", { name: "Shared trades" }));
+
+    expect(await screen.findByText("Google account: second@example.com")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        api.callsTo("POST /google/connections/connection-2/files/get-sheets")[0]?.body,
+      ).toEqual({ fileId: "file-1" });
+    });
+  });
+
+  it("cannot be chosen when they are view only, and their names are text", async () => {
+    const { user } = await openConnected((api) => {
+      api.google.files["connection-1"] = [file("file-1", HTML), file("file-2", "Read me", true)];
+    });
+    await chooseListedFile(user, "Read me (view only, you cannot edit it)");
+    expect(fileField()).toHaveValue("");
+    await user.click(screen.getByRole("option", { name: HTML }));
+    expect(fileField()).toHaveValue(HTML);
+    expect(document.querySelector("img")).toBeNull();
+  });
+
+  it("are the first thing to go to when none was chosen", async () => {
+    const { user } = await openConnected();
+    await user.type(screen.getByLabelText(/^Name/), "Journal");
+    await screen.findByRole("combobox", { name: /^Google Sheet/ });
+    await user.click(button("Add notifier"));
+    await waitFor(() => {
+      expect(fileField()).toHaveFocus();
+    });
+    expect(fileField()).toHaveAccessibleDescription("Choose a Google Sheet");
+  });
+
+  it("include a file chosen in Google's window meanwhile", async () => {
+    const { api, user, popups } = await openConnected();
+    await screen.findByRole("combobox", { name: /^Google Sheet/ });
+    await chooseFile(user, popups);
+    // Read again: it is then in the list for the next choice too.
+    await waitFor(() => {
+      expect(api.callsTo(FILES)).toHaveLength(2);
+    });
+    await user.click(fileField());
+    expect(await screen.findByRole("option", { name: "Trades 2025" })).toBeInTheDocument();
+    expect(screen.getAllByRole("option", { name: "Trades 2026" })).toHaveLength(1);
+  });
+
+  it("include the file of a saved notifier when Google leaves it out", async () => {
+    const saved = makeGoogleSheetNotifier();
+    const { api, user } = await openSavedForm(saved, {
+      prepare: (fake) => {
+        fake.google.files = { "connection-1": [file("file-2", "Journal")] };
+      },
+    });
+    await waitFor(() => {
+      expect(api.callsTo(FILES)).toHaveLength(1);
+    });
+    expect(fileField()).toHaveValue(saved.settings.fileName);
+    expect(await sheetField()).toHaveValue("Journal sheet");
+    await user.click(fileField());
+    expect(await screen.findByRole("option", { name: "Journal" })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: saved.settings.fileName })).toBeInTheDocument();
+  });
+
+  it("say which account could not be asked, and show the others", async () => {
+    const { user } = await openConnected((api) => {
+      api.google.accounts.push(
+        makeGoogleAccount({
+          id: "connection-3",
+          email: "ended@example.com",
+          endedAt: "2026-05-01T00:00:00Z",
+        }),
+      );
+      api.respondOnce(FILES, {
+        status: 200,
+        body: {
+          accounts: [
+            {
+              connectionId: "connection-1",
+              email: "person@example.com",
+              files: [file("file-1", "Trades 2025")],
+              isComplete: false,
+              error: null,
+            },
+            {
+              connectionId: "connection-2",
+              email: "second@example.com",
+              files: [],
+              isComplete: false,
+              error: "Google did not answer as expected. Try again later",
+            },
+          ],
+        },
+      });
+    });
+    const failed = "second@example.com: Google did not answer as expected. Try again later";
+    expect(await screen.findByText(failed)).toBeInTheDocument();
+    expect(
+      screen.getByText(/^RelayPort no longer has access to ended@example\.com\. Reconnect it on/),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/^person@example\.com has more files than/)).toBeInTheDocument();
+    await chooseListedFile(user, "Trades 2025");
+
+    await user.click(button("Load the files again"));
+    await waitFor(() => {
+      expect(screen.queryByText(failed)).not.toBeInTheDocument();
+    });
+    expect(fileField()).toHaveValue("Trades 2025");
+  });
+
+  it("can be loaded again, while Google's window still works", async () => {
+    let release: () => void = () => undefined;
+    const { user } = await openConnected((api) => {
+      release = api.holdOnce(FILES);
+      api.respondOnce(FILES, {
+        status: 429,
+        body: { error: "Too many requests" },
+        headers: { "Retry-After": "40" },
+      });
+    });
+    expect(await screen.findByText("Loading your Google Sheets…")).toBeInTheDocument();
+    release();
+    expect(
+      await screen.findByText("Too many requests. You can try again in 40 seconds."),
+    ).toBeInTheDocument();
+    expect(button("Choose a Google Sheet")).toBeEnabled();
+    await user.click(button("Load the files again"));
+    expect(await screen.findByRole("combobox", { name: /^Google Sheet/ })).toBeInTheDocument();
+  });
+
+  it("are not asked for without a connected account", async () => {
+    const { api } = await openNewForm();
+    expect(button("Choose a Google Sheet")).toBeEnabled();
+    expect(api.callsTo(FILES)).toHaveLength(0);
+  });
+
+  it("are no longer offered once their account is disconnected", async () => {
+    const { user } = await openConnected();
+    await screen.findByRole("combobox", { name: /^Google Sheet/ });
+    await user.click(button("Cancel"));
+    await user.click(await screen.findByRole("button", { name: /^Disconnect/ }));
+    const question = within(await screen.findByRole("dialog"));
+    await user.click(question.getByRole("button", { name: /^Disconnect/ }));
+    await screen.findByRole("link", { name: "Add notifier" });
+    await waitFor(() => {
+      expect(screen.queryByText("person@example.com")).not.toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("link", { name: "Add notifier" }));
+    await user.click(await screen.findByRole("link", { name: "Google Sheet" }));
+    await findCodeEditor();
+    expect(screen.queryByRole("combobox", { name: /^Google Sheet/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("the sheet of the chosen file", () => {
   it("can be a hidden one, but not one the user cannot edit", async () => {
     const { user } = await openSavedForm(undefined, {
       prepare: (api) => {
-        api.google.tabs = [
-          { id: 0, title: "Journal tab", isHidden: false, isProtected: false },
+        api.google.sheets = [
+          { id: 0, title: "Journal sheet", isHidden: false, isProtected: false },
           { id: 1, title: "Fills", isHidden: true, isProtected: false },
           { id: 2, title: "Totals", isHidden: false, isProtected: true },
         ];
       },
     });
-    await user.click(await tabField());
+    await user.click(await sheetField());
     await user.click(
       await screen.findByRole("option", { name: "Totals (protected, you cannot edit it)" }),
     );
-    expect(await tabField()).toHaveValue("Journal tab");
+    expect(await sheetField()).toHaveValue("Journal sheet");
     await user.click(screen.getByRole("option", { name: "Fills (hidden)" }));
-    expect(await tabField()).toHaveValue("Fills (hidden)");
+    expect(await sheetField()).toHaveValue("Fills (hidden)");
   });
 
   it("is asked for again when it is gone", async () => {
     await openSavedForm(undefined, {
       prepare: (api) => {
-        api.google.tabs = [{ id: 7, title: "Fills", isHidden: false, isProtected: false }];
+        api.google.sheets = [{ id: 7, title: "Fills", isHidden: false, isProtected: false }];
       },
     });
-    expect(await tabField()).toHaveValue("");
-    expect(await tabField()).toHaveAccessibleDescription(
-      'The tab "Journal tab" is gone. Choose another one.',
+    expect(await sheetField()).toHaveValue("");
+    expect(await sheetField()).toHaveAccessibleDescription(
+      'The sheet "Journal sheet" is gone. Choose another one.',
     );
   });
 
   it("is asked for again when it was protected meanwhile", async () => {
     await openSavedForm(undefined, {
       prepare: (api) => {
-        api.google.tabs = [
-          { id: 0, title: "Journal tab", isHidden: false, isProtected: true },
+        api.google.sheets = [
+          { id: 0, title: "Journal sheet", isHidden: false, isProtected: true },
           { id: 7, title: "Fills", isHidden: false, isProtected: false },
         ];
       },
     });
-    expect(await tabField()).toHaveAccessibleDescription(
-      'You cannot edit the tab "Journal tab". Choose another one.',
+    expect(await sheetField()).toHaveAccessibleDescription(
+      'You cannot edit the sheet "Journal sheet". Choose another one.',
     );
   });
 
   it("says what to do when the file has none left, and finds a new one", async () => {
     const { api, user } = await openSavedForm(undefined, {
       prepare: (fake) => {
-        fake.google.tabs = [];
+        fake.google.sheets = [];
       },
     });
-    const noTab =
-      "This file has no tab that can hold rows. Add one in Google Sheets, then reload the tabs.";
-    expect(await screen.findByText(noTab)).toBeInTheDocument();
+    const noSheet =
+      "This file has no sheet that can hold rows. Add one in Google Sheets, then reload the sheets.";
+    expect(await screen.findByText(noSheet)).toBeInTheDocument();
 
-    api.google.tabs = [{ id: 3, title: "New one", isHidden: false, isProtected: false }];
-    await user.click(button("Reload tabs"));
+    api.google.sheets = [{ id: 3, title: "New one", isHidden: false, isProtected: false }];
+    await user.click(button("Reload sheets"));
     await waitFor(() => {
-      expect(screen.queryByText(noTab)).not.toBeInTheDocument();
+      expect(screen.queryByText(noSheet)).not.toBeInTheDocument();
     });
-    await chooseTab(user, "New one");
-    expect(await tabField()).toHaveValue("New one");
+    await chooseSheet(user, "New one");
+    expect(await sheetField()).toHaveValue("New one");
   });
 
-  it("shows that the tabs are loading, and why they could not be", async () => {
+  it("shows that the sheets are loading, and why they could not be", async () => {
     let release: () => void = () => undefined;
     const { user } = await openSavedForm(undefined, {
       prepare: (api) => {
-        release = api.holdOnce(TABS);
-        api.respondOnce(TABS, {
+        release = api.holdOnce(SHEETS);
+        api.respondOnce(SHEETS, {
           status: 429,
           body: { error: "Too many file checks" },
           headers: { "Retry-After": "40" },
         });
       },
     });
-    expect(await screen.findByText("Loading the tabs…")).toBeInTheDocument();
+    expect(await screen.findByText("Loading the sheets…")).toBeInTheDocument();
     release();
     expect(
       await screen.findByText("Too many file checks. You can try again in 40 seconds."),
     ).toBeInTheDocument();
 
     await user.click(button("Try again"));
-    expect(await tabField()).toHaveValue("Journal tab");
+    expect(await sheetField()).toHaveValue("Journal sheet");
   });
 
   it("offers another file when this one is gone", async () => {
     await openSavedForm(undefined, {
       prepare: (api) => {
-        api.respondOnce(TABS, { status: 400, body: { error: "The file is in the bin" } });
+        api.respondOnce(SHEETS, { status: 400, body: { error: "The file is in the bin" } });
       },
     });
     expect(await screen.findByText("The file is in the bin")).toBeInTheDocument();
-    expect(button("Choose another file")).toBeEnabled();
+    expect(button("Choose another Google Sheet")).toBeEnabled();
   });
 });
 
@@ -327,8 +571,8 @@ describe("the Google account of a saved notifier", () => {
     expect(
       await screen.findByText("RelayPort no longer has access to this Google account."),
     ).toBeInTheDocument();
-    // Google would refuse: the tabs are not even asked for.
-    expect(api.callsTo(TABS)).toHaveLength(0);
+    // Google would refuse: the sheets are not even asked for.
+    expect(api.callsTo(SHEETS)).toHaveLength(0);
 
     await user.click(button(repair));
     await screen.findByText(/^Finish in Google's window/);
@@ -338,12 +582,12 @@ describe("the Google account of a saved notifier", () => {
     });
 
     expect(await screen.findByText("person@example.com is connected again")).toBeInTheDocument();
-    expect(await tabField()).toHaveValue("Journal tab");
+    expect(await sheetField()).toHaveValue("Journal sheet");
     expect(api.callsTo("POST /google/sign-in")[0]?.body).toEqual({
       purpose,
       connectionId: "connection-1",
     });
-    // Neither the file nor the tab changed: there is nothing to save.
+    // Neither the file nor the sheet changed: there is nothing to save.
     await user.click(button("Save changes"));
     await waitFor(() => {
       expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
@@ -351,15 +595,15 @@ describe("the Google account of a saved notifier", () => {
     expect(api.callsTo("PATCH /notifiers/s1")).toHaveLength(0);
   });
 
-  it("whose access ends while the tabs are read offers the repairs", async () => {
+  it("whose access ends while the sheets are read offers the repairs", async () => {
     await openSavedForm(undefined, {
       prepare: (api) => {
-        api.respondOnce(TABS, { status: 409, body: { error: ACCESS_ENDED } });
+        api.respondOnce(SHEETS, { status: 409, body: { error: ACCESS_ENDED } });
         // Google said so just now: the next list of accounts has it.
-        const release = api.holdOnce(TABS);
+        const release = api.holdOnce(SHEETS);
         void Promise.resolve().then(async () => {
           await waitFor(() => {
-            expect(api.callsTo(TABS)).toHaveLength(1);
+            expect(api.callsTo(SHEETS)).toHaveLength(1);
           });
           api.google.accounts = [makeGoogleAccount({ endedAt: "2026-05-01T00:00:00Z" })];
           release();
@@ -382,7 +626,7 @@ describe("the Google account of a saved notifier", () => {
         "This Google account is not connected. Choose the Google Sheet again.",
       ),
     ).toBeInTheDocument();
-    expect(button("Choose another file")).toBeEnabled();
+    expect(button("Choose another Google Sheet")).toBeEnabled();
   });
 });
 
@@ -431,7 +675,7 @@ describe("the fields next to the code", () => {
   it("are put after the last value of the example at first", async () => {
     const { user } = await openWithTrades({});
     await user.click(button("Insert $context.trade.fee"));
-    expect(await readCode()).toContain("relay.broker, $context.trade.fee];");
+    expect(await readCode()).toContain("  relay.broker,\n  $context.trade.fee\n];");
   });
 
   it("can be searched", async () => {
@@ -739,9 +983,9 @@ describe("the preview", () => {
 describe("a save the server refuses", () => {
   it.each([
     ["name", () => screen.getByLabelText(/^Name/)],
-    ["settings.connectionId", () => button("Choose another file")],
-    ["settings.fileId", () => button("Choose another file")],
-    ["settings.tabId", () => screen.getByRole("combobox", { name: /^Tab/ })],
+    ["settings.connectionId", fileField],
+    ["settings.fileId", fileField],
+    ["settings.sheetId", () => screen.getByRole("combobox", { name: /^Sheet/ })],
     ["settings.sandboxCode", () => screen.getByRole("textbox", { name: "Code" })],
     ["settings.keepUnsentDays", () => screen.getByLabelText(/^Keep unsent trades for/)],
   ])("because of %s shows it there, as text, and goes there", async (field, getControl) => {
@@ -788,7 +1032,7 @@ describe("a save the server refuses", () => {
     [{ status: 503, body: { error: "The sandbox is busy" } }, "The sandbox is busy"],
   ])("for another reason shows it at the top", async (canned, text) => {
     const { api, user } = await openSavedForm();
-    await tabField();
+    await sheetField();
     await writeCode("return [1];");
     api.respondOnce("PATCH /notifiers/s1", canned);
     await user.click(button("Save changes"));
@@ -803,7 +1047,7 @@ describe("a save the server refuses", () => {
 
   it("because the access just ended offers the repairs", async () => {
     const { api, user } = await openSavedForm();
-    await tabField();
+    await sheetField();
     await writeCode("return [1];");
     api.google.accounts = [makeGoogleAccount({ endedAt: "2026-05-01T00:00:00Z" })];
     api.respondOnce("PATCH /notifiers/s1", {
@@ -820,10 +1064,10 @@ describe("a save the server refuses", () => {
 describe("the test row", () => {
   it("shows that it can take a while, then why it failed", async () => {
     const { api, user } = await openSavedForm();
-    await tabField();
+    await sheetField();
     api.testResult = { ok: false, detail: `Google refused ${HTML}`, durationMs: 5 };
     const release = api.holdOnce("POST /notifiers/s1/test");
-    await user.click(button("Add a test row"));
+    await user.click(button("Add test row to sheet"));
     expect(
       await screen.findByText("Adding the row. This can take up to 15 seconds."),
     ).toBeInTheDocument();
@@ -849,28 +1093,28 @@ describe("editing a Google Sheet notifier", () => {
   it("sends the whole choice when a part of it changed, and nothing else", async () => {
     const saved = makeGoogleSheetNotifier();
     const { api, user } = await openSavedForm(saved);
-    expect(await tabField()).toHaveValue("Journal tab");
+    expect(await sheetField()).toHaveValue("Journal sheet");
     await writeCode("return ['new'];");
     await user.click(button("Save changes"));
 
     await waitFor(() => {
       expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
     });
-    const { connectionId, fileId, tabId, keepUnsentDays } = saved.settings;
+    const { connectionId, fileId, sheetId, keepUnsentDays } = saved.settings;
     expect(api.callsTo("PATCH /notifiers/s1")[0]?.body).toEqual({
       type: "google_sheet",
-      settings: { connectionId, fileId, tabId, keepUnsentDays, sandboxCode: "return ['new'];" },
+      settings: { connectionId, fileId, sheetId, keepUnsentDays, sandboxCode: "return ['new'];" },
     });
   });
 
   it("shows the last problem as text", async () => {
     await openSavedForm(
       makeGoogleSheetNotifier({
-        lastProblem: { at: new Date().toISOString(), message: `The tab ${HTML} is gone` },
+        lastProblem: { at: new Date().toISOString(), message: `The sheet ${HTML} is gone` },
       }),
     );
     expect(screen.getByRole("note", { name: /^Last problem/ })).toHaveTextContent(
-      `The tab ${HTML} is gone`,
+      `The sheet ${HTML} is gone`,
     );
     expect(document.querySelector("img")).toBeNull();
   });
@@ -899,7 +1143,7 @@ describe("editing a Google Sheet notifier", () => {
 describe("the controls of the form", () => {
   it("all have a name", async () => {
     const { user } = await openSavedForm(makeGoogleSheetNotifier({ relays: ["ibkr"] }));
-    await tabField();
+    await sheetField();
     await user.click(button("Run preview"));
     await screen.findByRole("table", { name: "Rows of the preview" });
     const drawer = within(screen.getByRole("dialog", { name: "Journal" }));
@@ -922,7 +1166,12 @@ describe("the controls of the form", () => {
       await user.tab();
       if (document.activeElement !== null) seen.add(document.activeElement);
     }
-    for (const name of ["Choose a Google Sheet", "Run preview", "Add a test row", "Cancel"]) {
+    for (const name of [
+      "Choose a Google Sheet",
+      "Run preview",
+      "Add test row to sheet",
+      "Cancel",
+    ]) {
       expect(seen).toContain(button(name));
     }
     expect(seen).toContain(await screen.findByRole("textbox", { name: "Code" }));

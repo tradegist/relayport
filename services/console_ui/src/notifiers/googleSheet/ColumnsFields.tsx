@@ -4,7 +4,6 @@ import {
   Center,
   Code,
   Collapse,
-  Divider,
   Group,
   Input,
   List,
@@ -25,6 +24,7 @@ import type {
   RelaySummary,
   SandboxCodePreviewRequest,
 } from "../../api/types";
+import { FormSectionTitle } from "../../components/form/FormSectionTitle";
 import { useIsPhone } from "../../components/useIsPhone";
 import { relaysOf } from "../form";
 import type { CodeBoxHandle } from "./code/codeBox";
@@ -194,7 +194,7 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
 
   return (
     <>
-      <Divider label="Columns" labelPosition="left" />
+      <FormSectionTitle>Columns</FormSectionTitle>
 
       <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="md">
         <Stack gap="xs" miw={0}>

@@ -20,6 +20,7 @@ import { errorMessage, isApiError } from "../api/client";
 import type { TestRequest } from "../api/queries/notifiers";
 import { useCreateNotifier, useTestNotifier, useUpdateNotifier } from "../api/queries/notifiers";
 import type { Notifier, NotifierCreate, NotifierPatch, RelayId, RelaySummary } from "../api/types";
+import { FormSectionTitle } from "../components/form/FormSectionTitle";
 import {
   describeRelaysWithoutNotifier,
   relaysLeftWithoutNotifier,
@@ -46,6 +47,8 @@ export interface NotifierFormProps {
 }
 
 interface TestTexts {
+  /** The title of the section. */
+  section: string;
   button: string;
   /** While the answer is awaited. */
   waiting: string;
@@ -300,7 +303,7 @@ export function NotifierForm<Values extends SharedFormValues>({
 
         {renderTypeFields(form)}
 
-        <Divider label="Test" labelPosition="left" />
+        <FormSectionTitle>{testTexts.section}</FormSectionTitle>
 
         <Stack gap="xs">
           <Text size="sm" c="dimmed">

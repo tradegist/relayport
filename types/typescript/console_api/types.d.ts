@@ -31,8 +31,9 @@ export type TypesSchema =
   | GoogleSignInComplete
   | GoogleSignInResult
   | GoogleConnectionListResponse
-  | GoogleTabsRequest
-  | GoogleTabsResponse
+  | GoogleFileListResponse
+  | GoogleFileSheetsRequest
+  | GoogleFileSheetsResponse
   | ConsoleErrorResponse
   | GoogleSignInPurpose
   | NotifierType
@@ -84,7 +85,7 @@ export interface GoogleSheetNotifierCreate {
 export interface GoogleSheetChoice {
   connectionId: string;
   fileId: string;
-  tabId: number;
+  sheetId: number;
   sandboxCode: string;
   keepUnsentDays: number;
 }
@@ -167,11 +168,11 @@ export interface GoogleSheetNotifierView {
 export interface GoogleSheetSettings {
   connectionId: string;
   fileId: string;
-  tabId: number;
+  sheetId: number;
   sandboxCode: string;
   keepUnsentDays: number;
   fileName: string;
-  tabName: string;
+  sheetName: string;
 }
 /**
  * Why a notifier's trades are not all written, in words for its owner.
@@ -403,14 +404,32 @@ export interface GoogleFileProblem {
 export interface GoogleConnectionListResponse {
   connections: GoogleConnectionView[];
 }
-export interface GoogleTabsRequest {
+export interface GoogleFileListResponse {
+  accounts: GoogleAccountFiles[];
+}
+/**
+ * The Google Sheets one account gave RelayPort, the last changed first.
+ */
+export interface GoogleAccountFiles {
+  connectionId: string;
+  email: string;
+  files: GoogleListedFile[];
+  isComplete: boolean;
+  error: string | null;
+}
+export interface GoogleListedFile {
+  id: string;
+  name: string;
+  isViewOnly: boolean;
+}
+export interface GoogleFileSheetsRequest {
   fileId: string;
 }
-export interface GoogleTabsResponse {
+export interface GoogleFileSheetsResponse {
   spreadsheet: GoogleSpreadsheet;
-  tabs: GoogleTab[];
+  sheets: GoogleFileSheet[];
 }
-export interface GoogleTab {
+export interface GoogleFileSheet {
   id: number;
   title: string;
   isHidden: boolean;

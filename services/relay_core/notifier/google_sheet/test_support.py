@@ -18,7 +18,7 @@ from relay_core.user_code_sandbox.reply import Cell, SheetRow, SheetRowError
 # Texts that must never be in a log or an email.
 CODE = "return ['ZZ-CODE', $context.trade.orderId];"
 FILE_NAME = "ZZ-FILE-NAME"
-TAB_NAME = "ZZ-TAB-NAME"
+SHEET_NAME = "ZZ-SHEET-NAME"
 CELL = "ZZ-CELL"
 
 NOW_ISO = "2026-01-01T00:00:00Z"
@@ -30,7 +30,7 @@ def make_record(
     owner_id: OwnerId,
     connection_id: str = "connection-1",
     file_id: str = "file-id-0123456789",
-    tab_id: int = 0,
+    sheet_id: int = 0,
     code: str = CODE,
     keep_unsent_days: int = 7,
     enabled: bool = True,
@@ -40,8 +40,8 @@ def make_record(
         id=notifier_id, owner_id=owner_id, name=f"Notifier {notifier_id}", enabled=enabled,
         relays=relays,
         settings=GoogleSheetSettings(
-            connectionId=connection_id, fileId=file_id, tabId=tab_id, sandboxCode=code,
-            keepUnsentDays=keep_unsent_days, fileName=FILE_NAME, tabName=TAB_NAME,
+            connectionId=connection_id, fileId=file_id, sheetId=sheet_id, sandboxCode=code,
+            keepUnsentDays=keep_unsent_days, fileName=FILE_NAME, sheetName=SHEET_NAME,
         ),
         secrets=NoSecrets(), created_at=NOW_ISO, updated_at=NOW_ISO,
     )
@@ -117,7 +117,7 @@ class FakeSheetAccess:
         return True
 
     def check_target(self, owner_id: OwnerId, target: SheetTarget) -> CheckedSheet:
-        return CheckedSheet(file_name=FILE_NAME, tab_name=TAB_NAME)
+        return CheckedSheet(file_name=FILE_NAME, sheet_name=SHEET_NAME)
 
     def prepare_append(
         self, owner_id: OwnerId, target: SheetTarget, rows: Sequence[Sequence[Cell]],

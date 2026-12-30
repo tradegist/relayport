@@ -42,7 +42,7 @@ def google_sheet_record_from_row(row: NotifierRow) -> GoogleSheetRecord:
 
 def to_sheet_target(choice: GoogleSheetChoice) -> SheetTarget:
     return SheetTarget(
-        connection_id=choice.connectionId, file_id=choice.fileId, tab_id=choice.tabId,
+        connection_id=choice.connectionId, file_id=choice.fileId, sheet_id=choice.sheetId,
     )
 
 

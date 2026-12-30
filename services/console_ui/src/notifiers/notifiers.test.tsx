@@ -256,7 +256,7 @@ describe("turning a notifier on and off", () => {
 describe("a Google Sheet notifier", () => {
   const sheet = makeGoogleSheetNotifier();
 
-  it("is listed with its file and its tab", async () => {
+  it("is listed with its file and its sheet", async () => {
     installFakeApi({ notifiers: [prod, sheet] });
     renderConsole("/");
 
@@ -264,7 +264,7 @@ describe("a Google Sheet notifier", () => {
     if (row === null) throw new Error("The notifier is not in a table row");
 
     expect(within(row).getByText("Google Sheet")).toBeInTheDocument();
-    expect(within(row).getByText("Trades 2026 › Journal tab")).toBeInTheDocument();
+    expect(within(row).getByText("Trades 2026 › Journal sheet")).toBeInTheDocument();
   });
 
   it("is paused from the list with a patch of its own type", async () => {

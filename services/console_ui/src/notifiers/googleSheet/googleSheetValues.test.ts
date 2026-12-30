@@ -20,20 +20,20 @@ function makeValues(overrides: Partial<GoogleSheetFormValues> = {}): GoogleSheet
     connectionId: "connection-1",
     fileId: "file-9",
     fileName: "Trades 2026",
-    tabId: 0,
-    tabName: "Journal tab",
+    sheetId: 0,
+    sheetName: "Journal sheet",
     ...overrides,
   };
 }
 
 describe("the values of the sheet form", () => {
-  it("are accepted when they are complete, the first tab (0) included", () => {
+  it("are accepted when they are complete, the first sheet (0) included", () => {
     expect(validateGoogleSheetValues(makeValues())).toEqual({});
   });
 
   it.each([
-    [{ fileId: "", tabId: null }, { fileId: "Choose a Google Sheet" }],
-    [{ tabId: null }, { tabId: "Choose a tab" }],
+    [{ fileId: "", sheetId: null }, { fileId: "Choose a Google Sheet" }],
+    [{ sheetId: null }, { sheetId: "Choose a sheet" }],
     [{ sandboxCode: " \n" }, { sandboxCode: "Write the code that returns the cells of a trade" }],
     [
       { sandboxCode: "é".repeat(MAX_CODE_BYTES / 2 + 1) },
@@ -67,11 +67,11 @@ describe("the values of the sheet form", () => {
 });
 
 describe("what the sheet form sends", () => {
-  it("is the choice, without the names of the file and the tab", () => {
+  it("is the choice, without the names of the file and the sheet", () => {
     expect(toGoogleSheetCreatePayload(makeValues({ keepUnsentDays: "3" })).settings).toEqual({
       connectionId: "connection-1",
       fileId: "file-9",
-      tabId: 0,
+      sheetId: 0,
       sandboxCode: emptyGoogleSheetValues().sandboxCode,
       keepUnsentDays: 3,
     });
@@ -86,10 +86,10 @@ describe("what the sheet form sends", () => {
       type: "google_sheet",
       name: "Other",
     });
-    const { connectionId, fileId, tabId, sandboxCode } = notifier.settings;
+    const { connectionId, fileId, sheetId, sandboxCode } = notifier.settings;
     expect(toGoogleSheetPatchPayload(notifier, { ...values, keepUnsentDays: 0 })).toEqual({
       type: "google_sheet",
-      settings: { connectionId, fileId, tabId, sandboxCode, keepUnsentDays: 0 },
+      settings: { connectionId, fileId, sheetId, sandboxCode, keepUnsentDays: 0 },
     });
   });
 });

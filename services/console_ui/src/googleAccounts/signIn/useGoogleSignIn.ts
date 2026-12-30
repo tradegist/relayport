@@ -2,7 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { errorMessageWithWait } from "../../api/client";
-import { GOOGLE_ACCOUNTS_KEY, useStartGoogleSignIn } from "../../api/queries/googleAccounts";
+import {
+  GOOGLE_ACCOUNTS_KEY,
+  GOOGLE_FILES_KEY,
+  useStartGoogleSignIn,
+} from "../../api/queries/googleAccounts";
 import type { GoogleSignInRequest, GoogleSignInResult } from "../../api/types";
 import type { SignInChannel, SignInEnd } from "./signInChannel";
 import { openSignInChannel } from "./signInChannel";
@@ -116,6 +120,8 @@ export function useGoogleSignIn({
     // Also after a failure: the account can be connected all the same. When the
     // session is over, this read finds it, and the login shows.
     void queryClient.invalidateQueries({ queryKey: GOOGLE_ACCOUNTS_KEY });
+    // A file was added, or an account works again.
+    void queryClient.invalidateQueries({ queryKey: GOOGLE_FILES_KEY });
     if (end.kind === "completed") {
       abandon();
       setState(IDLE);

@@ -57,7 +57,7 @@ from relay_core.notifier.google_sheet.test_support import (
     CELL,
     CODE,
     FILE_NAME,
-    TAB_NAME,
+    SHEET_NAME,
     FakeCodeRuns,
     make_record,
 )
@@ -136,12 +136,12 @@ class _SheetNotifierTestCase(QueueTestCase):
 
     def save(
         self, notifier_id: str = "s1", *, owner_id: OwnerId = OWNER, connection_id: str = "",
-        code: str = CODE, tab_id: int = 0, keep_unsent_days: int = 7,
+        code: str = CODE, sheet_id: int = 0, keep_unsent_days: int = 7,
     ) -> GoogleSheetRecord:
         """Store a notifier, in place of the one with the same id."""
         record = make_record(
             notifier_id, owner_id=owner_id, connection_id=connection_id or self.connection_id,
-            code=code, tab_id=tab_id, keep_unsent_days=keep_unsent_days,
+            code=code, sheet_id=sheet_id, keep_unsent_days=keep_unsent_days,
         )
         with connect_console_db() as conn:
             notifiers = OwnedNotifiers(conn, owner_id)
@@ -169,10 +169,10 @@ class _SheetNotifierTestCase(QueueTestCase):
     def work(self) -> None:
         self.work_until_idle(self.worker)
 
-    def rows(self, tab_id: int = 0) -> list[object]:
+    def rows(self, sheet_id: int = 0) -> list[object]:
         """The first cell of each row in the sheet."""
         return [
-            next(iter(row[0].values()), None) if row else None for row in self.file.rows[tab_id]
+            next(iter(row[0].values()), None) if row else None for row in self.file.rows[sheet_id]
         ]
 
     def states(self) -> list[str]:
@@ -497,11 +497,11 @@ class TestNothingPrivateIsSaid(_SheetNotifierTestCase):
             UserCodeError("ZZ-ERROR-MESSAGE", 1, "crashed"),
             SandboxUnreachableError("ZZ-ERROR-MESSAGE"),
         ]
-        causes = ("code", "sandbox", "bin", "tab", "rows", "answer", "network", "access")
+        causes = ("code", "sandbox", "bin", "sheet", "rows", "answer", "network", "access")
         for number, cause in enumerate(causes, start=1):
             if cause == "bin":
                 self.file.trashed = True
-            elif cause == "tab":
+            elif cause == "sheet":
                 self.file.trashed, self.file.sheets = False, []
             elif cause == "rows":
                 self.google.answer("append", sheets_error(400, "INVALID_ARGUMENT"))
@@ -525,7 +525,7 @@ class TestNothingPrivateIsSaid(_SheetNotifierTestCase):
         self.assertGreater(len(self.emails), 2)
         self.assertGreater(len(said), 20)
         private = (
-            *SECRET_TEXTS, CODE, "ZZ-CODE", CELL, FILE_NAME, TAB_NAME, _FILE, _EMAIL,
+            *SECRET_TEXTS, CODE, "ZZ-CODE", CELL, FILE_NAME, SHEET_NAME, _FILE, _EMAIL,
             CLIENT.client_secret, *self.google.issued_secrets,
         )
         for text in said:

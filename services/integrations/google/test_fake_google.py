@@ -41,8 +41,8 @@ RECORDED = {
     "Sheets, wrong access token": _Recorded(401, {"code", "message", "status"}, "UNAUTHENTICATED"),
     "write, file never picked": _Recorded(404, {"code", "message", "status"}, "NOT_FOUND"),
     "write, file to view only": _Recorded(403, {"code", "message", "status"}, "PERMISSION_DENIED"),
-    "write, deleted tab": _Recorded(400, {"code", "message", "status"}, "INVALID_ARGUMENT"),
-    "write, protected tab": _Recorded(400, {"code", "message", "status"}, "INVALID_ARGUMENT"),
+    "write, deleted sheet": _Recorded(400, {"code", "message", "status"}, "INVALID_ARGUMENT"),
+    "write, protected sheet": _Recorded(400, {"code", "message", "status"}, "INVALID_ARGUMENT"),
     "write, file in the bin": _Recorded(200, {"spreadsheetId", "replies"}),
     "write": _Recorded(200, {"spreadsheetId", "replies"}),
 }
@@ -66,12 +66,12 @@ class TestFakeGoogleAnswersLikeTheRealOne(FakeGoogleTestCase):
             httpx.Request("GET", url, headers={"Authorization": f"Bearer {token}"}),
         )
 
-    def _write(self, token: str, file_id: str, tab_id: int = 0) -> httpx.Response:
+    def _write(self, token: str, file_id: str, sheet_id: int = 0) -> httpx.Response:
         return self.google.handle(httpx.Request(
             "POST", f"{SHEETS_URL}/{file_id}:batchUpdate",
             headers={"Authorization": f"Bearer {token}"},
             json={"requests": [{"appendCells": {
-                "sheetId": tab_id, "fields": "userEnteredValue",
+                "sheetId": sheet_id, "fields": "userEnteredValue",
                 "rows": [{"values": [{"userEnteredValue": {"stringValue": "x"}}]}],
             }}]},
         ))
@@ -117,8 +117,8 @@ class TestFakeGoogleAnswersLikeTheRealOne(FakeGoogleTestCase):
             "write": self._write(access_token, "plain-file-0123"),
             "write, file in the bin": self._write(access_token, "binned-file-0123"),
             "write, file to view only": self._write(access_token, "viewed-file-0123"),
-            "write, protected tab": self._write(access_token, "protected-file-0123"),
-            "write, deleted tab": self._write(access_token, "plain-file-0123", tab_id=9),
+            "write, protected sheet": self._write(access_token, "protected-file-0123"),
+            "write, deleted sheet": self._write(access_token, "plain-file-0123", sheet_id=9),
             "write, file never picked": self._write(access_token, _FILE),
         }
         self.assertEqual(self._post(REVOCATION_URL, token=refresh_token).status_code, 200)
@@ -142,8 +142,8 @@ class TestFakeGoogleAnswersLikeTheRealOne(FakeGoogleTestCase):
         refused: dict[str, dict[str, object]] = {
             "no fields": {"sheetId": 0, "rows": rows},
             "empty fields": {"sheetId": 0, "rows": rows, "fields": ""},
-            "unknown field": {"sheetId": 0, "rows": rows, "fields": "userEnteredValue", "tab": 1},
-            "tab id as text": {"sheetId": "0", "rows": rows, "fields": "userEnteredValue"},
+            "unknown field": {"sheetId": 0, "rows": rows, "fields": "userEnteredValue", "sheet": 1},
+            "sheet id as text": {"sheetId": "0", "rows": rows, "fields": "userEnteredValue"},
             "bare cell": cells("text"),
             "two values": cells({"userEnteredValue": {"stringValue": "a", "numberValue": 1}}),
             "unknown value": cells({"userEnteredValue": {"dateValue": "2026-01-01"}}),

@@ -1,4 +1,4 @@
-"""Unit tests for the tabs of a spreadsheet."""
+"""Unit tests for the sheets of a spreadsheet."""
 
 from collections.abc import Iterator
 from unittest.mock import patch
@@ -18,12 +18,12 @@ from integrations.google.errors import (
 )
 from integrations.google.http_client import GoogleAnswer
 from integrations.google.sheets import (
-    TAB_NOT_FOUND,
-    TAB_PROTECTED,
-    SheetTab,
+    SHEET_NOT_FOUND,
+    SHEET_PROTECTED,
+    FileSheet,
     append_rows,
-    check_tab,
-    list_tabs,
+    check_sheet,
+    list_sheets,
 )
 from integrations.google.test_support import FakeGoogleTestCase, drive_error, sheets_error
 
@@ -41,38 +41,38 @@ class _SheetTestCase(FakeGoogleTestCase):
         self.account.picked.add(_FILE)
 
 
-class TestListTabs(_SheetTestCase):
+class TestListSheets(_SheetTestCase):
     def _is_protected(self, *ranges: dict[str, object]) -> bool:
         self.file.sheets = [{
             "properties": {"sheetId": 7, "title": "T", "sheetType": "GRID"},
             "protectedRanges": list(ranges),
         }]
-        (tab,) = list_tabs("token", _FILE)
-        return tab.is_protected
+        (sheet,) = list_sheets("token", _FILE)
+        return sheet.is_protected
 
-    def test_order_ids_and_hidden_tabs(self) -> None:
+    def test_order_ids_and_hidden_sheets(self) -> None:
         self.file.sheets = [
             # Google leaves out what is 0 or false.
             {"properties": {"title": "First", "sheetType": "GRID"}},
             {"properties": {"sheetId": 9, "title": "Old", "sheetType": "GRID", "hidden": True}},
         ]
-        self.assertEqual(list_tabs("token", _FILE), [
-            SheetTab(id=0, title="First", is_hidden=False, is_protected=False),
-            SheetTab(id=9, title="Old", is_hidden=True, is_protected=False),
+        self.assertEqual(list_sheets("token", _FILE), [
+            FileSheet(id=0, title="First", is_hidden=False, is_protected=False),
+            FileSheet(id=9, title="Old", is_hidden=True, is_protected=False),
         ])
 
-    def test_tabs_that_hold_no_cells_are_left_out(self) -> None:
+    def test_sheets_that_hold_no_cells_are_left_out(self) -> None:
         self.file.sheets = [
             {"properties": {"sheetId": 1, "title": "Chart", "sheetType": "OBJECT"}},
             {"properties": {"sheetId": 2, "title": "Data", "sheetType": "DATA_SOURCE"}},
             {"properties": {"sheetId": 3, "title": "Rows", "sheetType": "GRID"}},
         ]
-        self.assertEqual([tab.id for tab in list_tabs("token", _FILE)], [3])
+        self.assertEqual([sheet.id for sheet in list_sheets("token", _FILE)], [3])
 
-    def test_tab_protected_against_this_account(self) -> None:
-        whole_tab: dict[str, object] = {"sheetId": 7}
-        self.assertTrue(self._is_protected({"range": whole_tab}))
-        self.assertTrue(self._is_protected({"range": {**whole_tab, "startRowIndex": 5}}))
+    def test_sheet_protected_against_this_account(self) -> None:
+        whole_sheet: dict[str, object] = {"sheetId": 7}
+        self.assertTrue(self._is_protected({"range": whole_sheet}))
+        self.assertTrue(self._is_protected({"range": {**whole_sheet, "startRowIndex": 5}}))
 
     def test_protection_that_does_not_stop_new_rows(self) -> None:
         self.assertFalse(self._is_protected())
@@ -82,22 +82,22 @@ class TestListTabs(_SheetTestCase):
 
     def test_file_out_of_reach(self) -> None:
         with self.assertRaises(FileRefusedError):
-            list_tabs("token", "another-file-id")
+            list_sheets("token", "another-file-id")
 
 
-class TestCheckTab(_SheetTestCase):
-    def test_returns_the_tab(self) -> None:
-        self.assertEqual(check_tab("token", _FILE, 0).title, "Sheet1")
+class TestCheckSheet(_SheetTestCase):
+    def test_returns_the_sheet(self) -> None:
+        self.assertEqual(check_sheet("token", _FILE, 0).title, "Sheet1")
 
-    def test_refused_tabs(self) -> None:
+    def test_refused_sheets(self) -> None:
         self.file.sheets = [
             {"properties": {"sheetId": 1, "title": "Chart", "sheetType": "OBJECT"}},
             {"properties": {"sheetId": 2, "title": "P", "sheetType": "GRID"},
              "protectedRanges": [{"range": {}}]},
         ]
-        for tab_id, message in ((0, TAB_NOT_FOUND), (1, TAB_NOT_FOUND), (2, TAB_PROTECTED)):
-            with self.subTest(tab_id=tab_id), self.assertRaises(FileRefusedError) as ctx:
-                check_tab("token", _FILE, tab_id)
+        for sheet_id, message in ((0, SHEET_NOT_FOUND), (1, SHEET_NOT_FOUND), (2, SHEET_PROTECTED)):
+            with self.subTest(sheet_id=sheet_id), self.assertRaises(FileRefusedError) as ctx:
+                check_sheet("token", _FILE, sheet_id)
             self.assertEqual(ctx.exception.user_message, message)
 
 
@@ -135,7 +135,7 @@ class TestAppendRows(_SheetTestCase):
                 append_rows("token", _FILE, 0, [["x"]], **arguments)
                 self.assertEqual(send.call_args.kwargs["deadline_s"], expected)
 
-    def test_rows_go_to_the_chosen_tab(self) -> None:
+    def test_rows_go_to_the_chosen_sheet(self) -> None:
         self.file.sheets.append({"properties": {"sheetId": 7, "title": "T", "sheetType": "GRID"}})
         append_rows("token", _FILE, 7, [["x"]])
         self.assertEqual(set(self.file.rows), {7})
@@ -147,7 +147,7 @@ class TestAppendRows(_SheetTestCase):
         with self.assertRaises(FileRefusedError):
             check_spreadsheet("token", _FILE)
 
-    def test_deleted_and_protected_tabs(self) -> None:
+    def test_deleted_and_protected_sheets(self) -> None:
         self.file.sheets = [{"properties": {"sheetId": 7, "title": "T", "sheetType": "GRID"}}]
         self.assertIsInstance(self._error_of_append(), RowsRefusedError)
         self.file.sheets = [{
@@ -157,10 +157,10 @@ class TestAppendRows(_SheetTestCase):
         self.assertIsInstance(self._error_of_append(), RowsRefusedError)
         self.assertEqual(self.file.rows, {})
 
-    def test_fake_takes_no_rows_for_a_tab_that_check_tab_refuses_as_not_a_grid(self) -> None:
+    def test_fake_takes_no_rows_for_a_sheet_that_check_sheet_refuses_as_not_a_grid(self) -> None:
         self.file.sheets = [{"properties": {"sheetId": 0, "title": "C", "sheetType": "OBJECT"}}]
         with self.assertRaises(FileRefusedError):
-            check_tab("token", _FILE, 0)
+            check_sheet("token", _FILE, 0)
         self.assertIsInstance(self._error_of_append(), RowsRefusedError)
         self.assertEqual(self.file.rows, {})
 

@@ -14,7 +14,7 @@
           "minLength": 1,
           "type": "string"
         },
-        "tabId": {
+        "sheetId": {
           "maximum": 2147483647,
           "minimum": 0,
           "type": "integer"
@@ -31,7 +31,7 @@
       "required": [
         "connectionId",
         "fileId",
-        "tabId",
+        "sheetId",
         "sandboxCode",
         "keepUnsentDays"
       ],
@@ -407,7 +407,7 @@
           "minLength": 1,
           "type": "string"
         },
-        "tabId": {
+        "sheetId": {
           "maximum": 2147483647,
           "minimum": 0,
           "type": "integer"
@@ -423,18 +423,18 @@
         "fileName": {
           "type": "string"
         },
-        "tabName": {
+        "sheetName": {
           "type": "string"
         }
       },
       "required": [
         "connectionId",
         "fileId",
-        "tabId",
+        "sheetId",
         "sandboxCode",
         "keepUnsentDays",
         "fileName",
-        "tabName"
+        "sheetName"
       ],
       "title": "GoogleSheetSettings",
       "type": "object"
@@ -1538,7 +1538,84 @@
       "title": "GoogleConnectionListResponse",
       "type": "object"
     },
-    "GoogleTabsRequest": {
+    "GoogleAccountFiles": {
+      "additionalProperties": false,
+      "description": "The Google Sheets one account gave RelayPort, the last changed first.",
+      "properties": {
+        "connectionId": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "$ref": "#/$defs/GoogleListedFile"
+          },
+          "type": "array"
+        },
+        "isComplete": {
+          "type": "boolean"
+        },
+        "error": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "connectionId",
+        "email",
+        "files",
+        "isComplete",
+        "error"
+      ],
+      "title": "GoogleAccountFiles",
+      "type": "object"
+    },
+    "GoogleListedFile": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "isViewOnly": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "isViewOnly"
+      ],
+      "title": "GoogleListedFile",
+      "type": "object"
+    },
+    "GoogleFileListResponse": {
+      "additionalProperties": false,
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/GoogleAccountFiles"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "accounts"
+      ],
+      "title": "GoogleFileListResponse",
+      "type": "object"
+    },
+    "GoogleFileSheetsRequest": {
       "additionalProperties": false,
       "properties": {
         "fileId": {
@@ -1550,10 +1627,10 @@
       "required": [
         "fileId"
       ],
-      "title": "GoogleTabsRequest",
+      "title": "GoogleFileSheetsRequest",
       "type": "object"
     },
-    "GoogleTab": {
+    "GoogleFileSheet": {
       "additionalProperties": false,
       "properties": {
         "id": {
@@ -1575,27 +1652,27 @@
         "isHidden",
         "isProtected"
       ],
-      "title": "GoogleTab",
+      "title": "GoogleFileSheet",
       "type": "object"
     },
-    "GoogleTabsResponse": {
+    "GoogleFileSheetsResponse": {
       "additionalProperties": false,
       "properties": {
         "spreadsheet": {
           "$ref": "#/$defs/GoogleSpreadsheet"
         },
-        "tabs": {
+        "sheets": {
           "items": {
-            "$ref": "#/$defs/GoogleTab"
+            "$ref": "#/$defs/GoogleFileSheet"
           },
           "type": "array"
         }
       },
       "required": [
         "spreadsheet",
-        "tabs"
+        "sheets"
       ],
-      "title": "GoogleTabsResponse",
+      "title": "GoogleFileSheetsResponse",
       "type": "object"
     },
     "ConsoleErrorResponse": {
@@ -1744,10 +1821,13 @@
       "$ref": "#/$defs/GoogleConnectionListResponse"
     },
     {
-      "$ref": "#/$defs/GoogleTabsRequest"
+      "$ref": "#/$defs/GoogleFileListResponse"
     },
     {
-      "$ref": "#/$defs/GoogleTabsResponse"
+      "$ref": "#/$defs/GoogleFileSheetsRequest"
+    },
+    {
+      "$ref": "#/$defs/GoogleFileSheetsResponse"
     },
     {
       "$ref": "#/$defs/ConsoleErrorResponse"

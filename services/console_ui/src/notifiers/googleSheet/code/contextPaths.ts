@@ -27,13 +27,18 @@ export function toPathCode(path: ContextPath): string {
 
 /**
  * *pathCode* as it goes between *before* and *after* in the code: separated by
- * a comma from a value it would otherwise run into.
+ * a comma from a value it would otherwise run into, and on a line of its own in
+ * a list that has one value per line.
  */
 export function fitIntoCode(pathCode: string, before: string, after: string): string {
   const followsValue =
     /[\w$)\]}"'`]$/.test(before.trimEnd()) && !/\breturn$/.test(before.trimEnd());
   const precedesValue = /^[\w$("'`[{]/.test(after.trimStart());
-  return `${followsValue ? ", " : ""}${pathCode}${precedesValue ? ", " : ""}`;
+  const indent = /^[ \t]*(\n|$)/.test(after)
+    ? /[[,][ \t]*\n([ \t]+)\S.*$/.exec(before)?.[1]
+    : undefined;
+  const separator = indent === undefined ? ", " : `,\n${indent}`;
+  return `${followsValue ? separator : ""}${pathCode}${precedesValue ? ", " : ""}`;
 }
 
 export interface ContextValue {

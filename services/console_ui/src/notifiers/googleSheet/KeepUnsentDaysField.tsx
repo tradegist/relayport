@@ -1,7 +1,8 @@
-import { Divider, NumberInput, Stack, Text } from "@mantine/core";
+import { NumberInput, Stack, Text } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
 
 import type { GoogleSheetNotifier } from "../../api/types";
+import { FormSectionTitle } from "../../components/form/FormSectionTitle";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
 import { MAX_KEEP_UNSENT_DAYS, readKeepUnsentDays } from "./googleSheetValues";
 import { describeFewerDays, describeKeepUnsentDays } from "./waitingTrades";
@@ -21,7 +22,7 @@ export function KeepUnsentDaysField({ form, notifier }: KeepUnsentDaysFieldProps
       : describeFewerDays(days, notifier.settings.keepUnsentDays, notifier.waitingTradeCount);
   return (
     <>
-      <Divider label="If a row cannot be written" labelPosition="left" />
+      <FormSectionTitle>Retention</FormSectionTitle>
       <Stack gap="xs">
         <NumberInput
           label="Keep unsent trades for"

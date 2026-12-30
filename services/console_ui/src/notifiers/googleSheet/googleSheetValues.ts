@@ -23,17 +23,24 @@ const DEFAULT_KEEP_UNSENT_DAYS = 7;
 export const STARTING_CODE = `// Runs once for each trade. Return the cells of its row.
 const { trade, relay } = $context;
 
-return [trade.timestamp, trade.symbol, trade.side, trade.volume, trade.price, relay.broker];
+return [
+  trade.timestamp,
+  trade.symbol,
+  trade.side,
+  trade.volume,
+  trade.price,
+  relay.broker
+];
 `;
 
 export interface GoogleSheetFormValues extends SharedFormValues {
   /** The Google account and the file. Empty until one is chosen. */
   connectionId: string;
   fileId: string;
-  /** For display only, as `tabName`. */
+  /** For display only, as `sheetName`. */
   fileName: string;
-  tabId: number | null;
-  tabName: string;
+  sheetId: number | null;
+  sheetName: string;
   sandboxCode: string;
   /** Text while the number is being typed. */
   keepUnsentDays: number | string;
@@ -45,8 +52,8 @@ export function emptyGoogleSheetValues(): GoogleSheetFormValues {
     connectionId: "",
     fileId: "",
     fileName: "",
-    tabId: null,
-    tabName: "",
+    sheetId: null,
+    sheetName: "",
     sandboxCode: STARTING_CODE,
     keepUnsentDays: DEFAULT_KEEP_UNSENT_DAYS,
   };
@@ -83,7 +90,7 @@ export function validateGoogleSheetValues(
 ): FormErrors<GoogleSheetFormValues> {
   const errors: FormErrors<GoogleSheetFormValues> = validateSharedValues(values);
   if (values.fileId === "") errors.fileId = "Choose a Google Sheet";
-  else if (values.tabId === null) errors.tabId = "Choose a tab";
+  else if (values.sheetId === null) errors.sheetId = "Choose a sheet";
   const codeProblem = findCodeProblem(values.sandboxCode);
   if (codeProblem !== null) errors.sandboxCode = codeProblem;
   if (readKeepUnsentDays(values.keepUnsentDays) === null) {
@@ -95,13 +102,13 @@ export function validateGoogleSheetValues(
 /** Only for values that passed `validateGoogleSheetValues`. */
 function toChoice(values: GoogleSheetFormValues): GoogleSheetChoice {
   const keepUnsentDays = readKeepUnsentDays(values.keepUnsentDays);
-  if (values.tabId === null || keepUnsentDays === null) {
-    throw new Error("A Google Sheet notifier was sent without a tab or a number of days");
+  if (values.sheetId === null || keepUnsentDays === null) {
+    throw new Error("A Google Sheet notifier was sent without a sheet or a number of days");
   }
   return {
     connectionId: values.connectionId,
     fileId: values.fileId,
-    tabId: values.tabId,
+    sheetId: values.sheetId,
     sandboxCode: values.sandboxCode,
     keepUnsentDays,
   };
@@ -138,7 +145,7 @@ export const GOOGLE_SHEET_SERVER_FIELDS: ServerFields<GoogleSheetFormValues> = {
   ...SHARED_SERVER_FIELDS,
   "settings.connectionId": "connectionId",
   "settings.fileId": "fileId",
-  "settings.tabId": "tabId",
+  "settings.sheetId": "sheetId",
   "settings.sandboxCode": "sandboxCode",
   "settings.keepUnsentDays": "keepUnsentDays",
 };

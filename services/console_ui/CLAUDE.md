@@ -26,15 +26,15 @@ src/
               queries/  TanStack Query hooks, one file per feature: queryClient.ts · session.ts · notifiers.ts · relays.ts · googleAccounts.ts · sandboxCode.ts
   auth/       LoginPage · SignInForm · RequireSession · SessionEndedCover · keptForm.ts (a form that waits behind the sign-in)
   shell/      DashboardPage (header, banners)
-  components/ shared UI used by more than one feature, grouped by kind: form/ (SecretField) · status/ (Freshness)
+  components/ shared UI used by more than one feature, grouped by kind: form/ (SecretField, FormSectionTitle) · status/ (Freshness)
               unsavedChanges/ (DiscardChangesModal, useLeaveBlocker.ts) · useIsPhone.ts
               useFocusReturnOnUnmount.ts: for a dialog that is mounted open
   notifiers/  NotifiersSection · NotifierList · NotifierDrawer · NotifierTypePicker · NotifierForm · ConfirmModals · DeliveryStatusCell
               form.ts · newNotifierRoutes.ts · relaysWithoutNotifier.ts · consequences.ts · deliveryStatus.ts · format.ts   ← pure logic, no React
               webhook/  what only a webhook has: WebhookForm · WebhookFields · webhookValues.ts (pure logic)
-              googleSheet/  GoogleSheetForm · SheetFields (account, file) · TabSelect · ColumnsFields (code, fields, preview) · TradeFields
+              googleSheet/  GoogleSheetForm · SheetFields (account, file, sheet) · FileSelect · SheetSelect · ColumnsFields (code, fields, preview) · TradeFields
                             KeptTradesSwitches · PreviewResults · KeepUnsentDaysField
-                            googleSheetValues.ts · seenTrades.ts · untrustedText.ts · waitingTrades.ts (texts)   ← pure logic, no React
+                            googleSheetValues.ts · fileOptions.ts · seenTrades.ts · untrustedText.ts · waitingTrades.ts (texts)   ← pure logic, no React
                 code/  CodeEditor (CodeMirror, a file of its own in the bundle) · PlainCodeBox (stands in for it) · codeBox.ts (what both offer)
                        contextFields.ts (what `$context` holds) · contextPaths.ts · contextReferences.ts · contextCompletion.ts   ← pure logic, no React
   googleAccounts/  GoogleAccountsSection · DisconnectAccountModal · RepairButtons · RepairOutcome
@@ -61,7 +61,8 @@ src/
 - **The code editor is loaded with the sheet form only** (`lazy` in `ColumnsFields`). When it cannot be loaded, `PlainCodeBox` takes its place, so everything the form does with the code goes through `codeBox.ts`. Nothing outside `CodeEditor` and the pure logic next to it may import CodeMirror. Tab leaves the editor: do not bind it.
 - **A form that holds code outlives its session** (`useKeepFormBehindSignIn`). `RequireSession` hides it with React's `Activity` and shows the sign-in over it: the same user goes on, and for anyone else the form and all cached data are dropped. It is in memory only: never in browser storage. A hidden form has no effects, so an effect must be able to stop and start again. This is also why no query is ever dropped for being unused (`gcTime` in `queryClient.ts`).
 - **The router takes one blocker at a time** (`useLeaveBlocker`), which only works in React Router's data mode. The sheet form asks before Back, a link or a reload drops its changes; the webhook form asks on Cancel only. Call `allowLeaving()` before a navigation of the form's own.
-- **The access to a Google file is the server's to judge.** The form shows its answers. It asks for the tabs once per file, since Google's checks are limited to 5 per minute and a save uses one.
+- **The access to a Google file is the server's to judge.** The form shows its answers. It asks for the sheets once per file and keeps them for a minute, since Google's checks are limited to 5 per minute and a save uses one.
+- **The current file is always in the list of files** (`buildFileOptions`), also when Google leaves it out or its account is disconnected: a saved choice must never look empty. A file is named by its account and its id, because two accounts can hold the same one.
 - **The list never shows a full destination URL** — host only (`destinationHost`). Webhook paths and queries carry tokens. The full URL belongs in the edit drawer.
 - **Never claim a state the console cannot back up.** No green "healthy" mark without delivery data; a test result is hidden once the form values it was obtained with change; while the data is stale (two failed fetches) the dashboard says so and dims the list.
 - **The "Last delivery" column comes from `deliveryStatus.ts`** (`findDeliveryStatus`), which reads the list response's `deliverySummaries`. `null` there means the delivery records could not be read and is shown as "Unknown", never as "No deliveries yet". A paused notifier reads "Paused" whatever its records say. The icon and colour come from a `Record` over the status kinds in `DeliveryStatusCell`; the word next to the icon carries the state.
@@ -71,7 +72,7 @@ src/
 - **Never read `popup.closed` to learn that the user gave up.** Google's file window sends an opener policy that makes it read `true` while the window is open, and the page can no longer close it (tested in Chromium and Chrome). The page says "If you closed it, start again", and gives up after ten minutes.
 - **The two pages speak through a `BroadcastChannel`** (`signInChannel.ts`), by the public `attemptId`. Every message is parsed, and one about another attempt is ignored. The return page closes itself only when the page that asked has answered; otherwise it says what to do.
 - **A page can be told that a sign-in failed although the account is connected**, so the accounts are read again after every end.
-- **Text from Google, a broker or a user is shown as text only**: file names, tab names, account addresses, trades, cells, code, errors. A name or a value of a trade goes through `untrustedText.ts`, which cuts it and makes invisible characters visible.
+- **Text from Google, a broker or a user is shown as text only**: file names, sheet names, account addresses, trades, cells, code, errors. A name or a value of a trade goes through `untrustedText.ts`, which cuts it and makes invisible characters visible.
 - **Forms and details are drawers with their own route** (`/notifiers/new`, `/notifiers/:id`), rendered through the dashboard's `<Outlet />`. A drawer or a dialog gets the name of its close button from `theme.ts`. Modals are for confirmations only. No toasts for errors: a field error goes on its field (`mapServerErrors`), anything else in an alert at the top of the form.
 - **Escape closes one layer.** Mantine hears the key on `window`, for every open dialog, and React can render between two of its listeners. So a dialog over the drawer is mounted only while it is open, the drawer ignores Escape meanwhile (`closeOnEscape`), and the code editor marks itself while its suggestions are open (`data-mantine-stop-propagation`). jsdom does not show a mistake here: use `renderBetweenKeyListeners()` (`test/browserKeys.ts`) in the test, and try it in a real browser.
 - **Server validation is the authority.** The form's own validation (`validateSharedValues`, `validateWebhookValues`) only saves a round trip. Map every server field error onto the form; an error that matches no field must still be shown (`unmapped`).

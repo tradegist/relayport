@@ -1,4 +1,4 @@
-"""Google Sheets: the tabs of a spreadsheet, and adding rows to one."""
+"""Google Sheets: the sheets of a spreadsheet, and adding rows to one."""
 
 import re
 from collections.abc import Sequence
@@ -17,7 +17,7 @@ from .errors import (
     GoogleNoAnswerError,
     GoogleUnavailableError,
     RowsRefusedError,
-    TabRefusedError,
+    SheetRefusedError,
 )
 from .http_client import (
     DEADLINE_S,
@@ -30,7 +30,7 @@ from .http_client import (
 
 SHEETS_URL = "https://sheets.googleapis.com/v4/spreadsheets"
 
-_TAB_FIELDS = (
+_SHEET_FIELDS = (
     "sheets(properties(sheetId,title,sheetType,hidden),"
     "protectedRanges(range,warningOnly,requestingUserCanEdit))"
 )
@@ -42,16 +42,16 @@ APPEND_DEADLINE_S = 60.0
 # after the rows were added. A 500 counts as an answer: no row was added.
 _STATUSES_THAT_MAY_FOLLOW_A_WRITE = frozenset({502, 503, 504})
 
-TAB_NOT_FOUND = "This tab is gone, or it cannot hold rows. Choose another tab"
-TAB_PROTECTED = (
-    "This tab is protected: this Google account cannot add rows to it. Ask the owner of the "
-    "Google Sheet for the right to edit the tab, or choose another one"
+SHEET_NOT_FOUND = "This sheet is gone, or it cannot hold rows. Choose another sheet"
+SHEET_PROTECTED = (
+    "This sheet is protected: this Google account cannot add rows to it. Ask the owner of the "
+    "file for the right to edit the sheet, or choose another one"
 )
 
 
 @dataclass(frozen=True, slots=True)
-class SheetTab:
-    # Never changes, whatever the tab is renamed to.
+class FileSheet:
+    # Never changes, whatever the sheet is renamed to.
     id: int
     title: str = field(repr=False)
     is_hidden: bool
@@ -97,12 +97,12 @@ def _prevents_new_rows(protected: _ProtectedRange) -> bool:
     )
 
 
-def list_tabs(
+def list_sheets(
     access_token: str, file_id: str, *, deadline_s: float = DEADLINE_S,
-) -> list[SheetTab]:
-    """Return the tabs rows can be written to, in the order of the spreadsheet.
+) -> list[FileSheet]:
+    """Return the sheets rows can be written to, in the order of the spreadsheet.
 
-    A tab that holds only a chart or a connected data source is left out.
+    A sheet that holds only a chart or a connected data source is left out.
     The caller has checked *file_id* (``drive.check_spreadsheet``).
 
     Raises:
@@ -112,12 +112,12 @@ def list_tabs(
     """
     answer = send_to_google(
         "GET", f"{SHEETS_URL}/{file_id}", access_token=access_token,
-        params={"fields": _TAB_FIELDS}, deadline_s=deadline_s,
+        params={"fields": _SHEET_FIELDS}, deadline_s=deadline_s,
     )
     if not answer.is_success:
         raise api_error(answer) or FileRefusedError(FILE_NOT_REACHABLE)
     return [
-        SheetTab(
+        FileSheet(
             id=sheet.properties.sheetId,
             title=sheet.properties.title,
             is_hidden=sheet.properties.hidden,
@@ -128,21 +128,21 @@ def list_tabs(
     ]
 
 
-def check_tab(
-    access_token: str, file_id: str, tab_id: int, *, deadline_s: float = DEADLINE_S,
-) -> SheetTab:
-    """Check that rows can be added to the tab *tab_id*, and return it.
+def check_sheet(
+    access_token: str, file_id: str, sheet_id: int, *, deadline_s: float = DEADLINE_S,
+) -> FileSheet:
+    """Check that rows can be added to the sheet *sheet_id*, and return it.
 
     Raises:
-        TabRefusedError: Otherwise. It tells the user why.
-        Others: As ``list_tabs``.
+        SheetRefusedError: Otherwise. It tells the user why.
+        Others: As ``list_sheets``.
     """
-    for tab in list_tabs(access_token, file_id, deadline_s=deadline_s):
-        if tab.id == tab_id:
-            if tab.is_protected:
-                raise TabRefusedError(TAB_PROTECTED)
-            return tab
-    raise TabRefusedError(TAB_NOT_FOUND)
+    for sheet in list_sheets(access_token, file_id, deadline_s=deadline_s):
+        if sheet.id == sheet_id:
+            if sheet.is_protected:
+                raise SheetRefusedError(SHEET_PROTECTED)
+            return sheet
+    raise SheetRefusedError(SHEET_NOT_FOUND)
 
 
 def _to_cell_data(cell: Cell) -> dict[str, object]:
@@ -162,14 +162,14 @@ def _to_cell_data(cell: Cell) -> dict[str, object]:
 
 
 def append_rows(
-    access_token: str, file_id: str, tab_id: int, rows: Sequence[Sequence[Cell]],
+    access_token: str, file_id: str, sheet_id: int, rows: Sequence[Sequence[Cell]],
     *, deadline_s: float = APPEND_DEADLINE_S,
 ) -> None:
-    """Add *rows* below the last row of a tab that holds anything.
+    """Add *rows* below the last row of a sheet that holds anything.
 
     One request, which Google applies completely or not at all. It has no way
     to recognise a request it was sent before: sent again, the rows are added
-    again. Without rows, nothing is sent: the token and the tab are not
+    again. Without rows, nothing is sent: the token and the sheet are not
     checked.
 
     Raises:
@@ -187,7 +187,7 @@ def append_rows(
         answer = send_to_google(
             "POST", f"{SHEETS_URL}/{file_id}:batchUpdate", access_token=access_token,
             json_body={"requests": [{"appendCells": {
-                "sheetId": tab_id,
+                "sheetId": sheet_id,
                 "rows": [{"values": [_to_cell_data(cell) for cell in row]} for row in rows],
                 # The values only: the user's formatting stays.
                 "fields": "userEnteredValue",

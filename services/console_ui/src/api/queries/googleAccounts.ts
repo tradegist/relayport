@@ -3,11 +3,12 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { apiRequest, isApiError } from "../client";
 import type {
   GoogleConnectionListResponse,
+  GoogleFileListResponse,
   GoogleSignInComplete,
   GoogleSignInRequest,
   GoogleSignInResult,
   GoogleSignInStarted,
-  GoogleTabsResponse,
+  GoogleFileSheetsResponse,
 } from "../types";
 import { REFRESH_INTERVAL_MS } from "./queryClient";
 
@@ -24,24 +25,41 @@ export function useGoogleAccounts(options: { paused: boolean }) {
   });
 }
 
-export const GOOGLE_SHEET_TABS_KEY = ["googleSheetTabs"] as const;
+export const GOOGLE_FILES_KEY = ["googleFiles"] as const;
+
+/** The files the user's accounts gave RelayPort, read from Google when a form opens. */
+export function useGoogleFiles(options: { isEnabled: boolean }) {
+  return useQuery({
+    queryKey: GOOGLE_FILES_KEY,
+    queryFn: () => apiRequest<GoogleFileListResponse>("GET", "/google/files"),
+    enabled: options.isEnabled,
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  });
+}
+
+/** So that going back to a file does not use one of the few checks a minute. */
+const FILE_SHEETS_STALE_MS = 60_000;
+
+export const GOOGLE_FILE_SHEETS_KEY = ["googleFileSheets"] as const;
 
 /**
- * The tabs of a Google Sheet, read from Google. Few of these are allowed a
+ * The sheets of a file, read from Google. Few of these are allowed a
  * minute, and saving counts too: it is only asked again when the user asks.
  */
-export function useGoogleSheetTabs(
+export function useGoogleFileSheets(
   file: { connectionId: string; fileId: string },
   options: { isEnabled: boolean },
 ) {
   const queryClient = useQueryClient();
   return useQuery({
-    queryKey: [...GOOGLE_SHEET_TABS_KEY, file.connectionId, file.fileId],
+    queryKey: [...GOOGLE_FILE_SHEETS_KEY, file.connectionId, file.fileId],
     queryFn: async () => {
       try {
-        return await apiRequest<GoogleTabsResponse>(
+        return await apiRequest<GoogleFileSheetsResponse>(
           "POST",
-          `/google/connections/${encodeURIComponent(file.connectionId)}/sheets/get-tabs`,
+          `/google/connections/${encodeURIComponent(file.connectionId)}/files/get-sheets`,
           { fileId: file.fileId },
         );
       } catch (error) {
@@ -53,6 +71,7 @@ export function useGoogleSheetTabs(
       }
     },
     enabled: options.isEnabled,
+    staleTime: FILE_SHEETS_STALE_MS,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -97,6 +116,8 @@ export function useDisconnectGoogleAccount() {
           ? undefined
           : { connections: list.connections.filter((item) => item.id !== connectionId) },
       );
+      // A form must not offer the files of this account.
+      queryClient.removeQueries({ queryKey: GOOGLE_FILES_KEY });
       void queryClient.invalidateQueries({ queryKey: GOOGLE_ACCOUNTS_KEY });
     },
   });

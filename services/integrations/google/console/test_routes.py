@@ -25,7 +25,7 @@ from integrations.google.test_support import (
     use_fake_google,
 )
 from relay_core.console.api import CONSOLE_API_PREFIX
-from relay_core.console.google_calls import MAX_FILE_CHECKS_PER_MINUTE
+from relay_core.console.google_calls import MAX_FILE_CHECKS_PER_MINUTE, MAX_FILE_LISTS_PER_MINUTE
 from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.console.test_support import CSRF_HEADERS, SESSION_PATH, ConsoleTestCase
 from relay_core.console_db.connection import connect
@@ -37,6 +37,7 @@ GOOGLE_PATH = f"{CONSOLE_API_PREFIX}/google"
 SIGN_IN_PATH = f"{GOOGLE_PATH}/sign-in"
 COMPLETE_PATH = f"{SIGN_IN_PATH}/complete"
 CONNECTIONS_PATH = f"{GOOGLE_PATH}/connections"
+FILES_PATH = f"{GOOGLE_PATH}/files"
 
 FILE_ID = "file-id-0123456789"
 EMAIL = "person@google.example.com"
@@ -391,7 +392,7 @@ class TestReconnect(GoogleRoutesTestCase):
     async def test_repairs_a_connection_google_ended(self) -> None:
         self.google.end_access(self.account)
         resp = await self.client.post(
-            f"{CONNECTIONS_PATH}/{self.connection_id}/sheets/get-tabs",
+            f"{CONNECTIONS_PATH}/{self.connection_id}/files/get-sheets",
             json={"fileId": FILE_ID}, headers=self.auth,
         )
         await self.assert_refused(resp, 409, "Reconnect it")
@@ -451,7 +452,7 @@ class TestDisconnect(GoogleRoutesTestCase):
         self.assertEqual((await self._disconnect(self.auth, admins)).status, 204)
         self.assertEqual(self.google.calls["revoke"], 0)
         resp = await self.client.post(
-            f"{CONNECTIONS_PATH}/{users}/sheets/get-tabs", json={"fileId": FILE_ID}, headers=user,
+            f"{CONNECTIONS_PATH}/{users}/files/get-sheets", json={"fileId": FILE_ID}, headers=user,
         )
         self.assertEqual(resp.status, 200, await resp.text())
 
@@ -475,44 +476,120 @@ class TestDisconnect(GoogleRoutesTestCase):
         self.assertIsNotNone(record.exc_info)
 
 
-class TestGetTabs(GoogleRoutesTestCase):
+class TestListFiles(GoogleRoutesTestCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.auth = await self._login()
+
+    async def _list_files(self) -> list[dict[str, Any]]:
+        resp = await self.client.get(FILES_PATH, headers=self.auth)
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        accounts: list[dict[str, Any]] = (await resp.json())["accounts"]
+        return accounts
+
+    async def _connect_second_account(self) -> str:
+        second = self.google.add_account("second@example.com")
+        second.add_file(FILE_ID, name="Second journal")
+        return await self.connect_account(self.auth, second)
+
+    async def test_without_an_account(self) -> None:
+        self.assertEqual(await self._list_files(), [])
+        self.assertEqual(self.google.calls.total(), 0)
+
+    async def test_files_of_every_account(self) -> None:
+        first = await self.connect_account(self.auth)
+        second = await self._connect_second_account()
+        self.account.add_file("view-only-0123456", name="Read me", can_edit=False)
+        self.account.add_file("binned-0123456", trashed=True)
+        self.account.add_file("document-0123456", mime_type="application/pdf")
+        self.account.add_file("never-picked-0123456")
+        self.account.picked |= {"view-only-0123456", "binned-0123456", "document-0123456"}
+        self.assertEqual(await self._list_files(), [
+            {
+                "connectionId": first, "email": EMAIL, "isComplete": True, "error": None,
+                "files": [
+                    {"id": FILE_ID, "name": "Trades 2026", "isViewOnly": False},
+                    {"id": "view-only-0123456", "name": "Read me", "isViewOnly": True},
+                ],
+            },
+            {
+                "connectionId": second, "email": "second@example.com", "isComplete": True,
+                "error": None,
+                "files": [{"id": FILE_ID, "name": "Second journal", "isViewOnly": False}],
+            },
+        ])
+
+    async def test_an_account_that_fails_does_not_hide_the_others(self) -> None:
+        first = await self.connect_account(self.auth)
+        second = await self._connect_second_account()
+        self.google.end_access(self.account)
+        ended, works = await self._list_files()
+        self.assertEqual((ended["connectionId"], ended["files"]), (first, []))
+        self.assertIn("Reconnect it", ended["error"])
+        self.assertEqual((works["connectionId"], len(works["files"])), (second, 1))
+        # Its end was recorded: it is not asked for again.
+        self.assertEqual([item["connectionId"] for item in await self._list_files()], [second])
+
+    async def test_google_down(self) -> None:
+        await self.connect_account(self.auth)
+        self.google.answer("files", httpx.Response(503))
+        (account,) = await self._list_files()
+        self.assertEqual((account["files"], account["isComplete"]), ([], False))
+        self.assertIn("Try again later", account["error"])
+
+    async def test_accounts_left_when_the_time_is_up_are_not_asked(self) -> None:
+        await self.connect_account(self.auth)
+        with unittest.mock.patch("integrations.google.console.file_list._FILE_LIST_LIMIT_S", 0.0):
+            (account,) = await self._list_files()
+        self.assertIn("Try again later", account["error"])
+        self.assertEqual(self.google.calls["files"], 0)
+
+    async def test_limited(self) -> None:
+        for _ in range(MAX_FILE_LISTS_PER_MINUTE):
+            await self._list_files()
+        resp = await self.client.get(FILES_PATH, headers=self.auth)
+        await self.assert_refused(resp, 429, "Too many requests")
+
+
+class TestGetSheets(GoogleRoutesTestCase):
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
         self.auth = await self._login()
         self.connection_id = await self.connect_account(self.auth)
 
-    async def _get_tabs(self, file_id: str = FILE_ID, connection_id: str = "") -> ClientResponse:
+    async def _get_sheets(self, file_id: str = FILE_ID, connection_id: str = "") -> ClientResponse:
         return await self.client.post(
-            f"{CONNECTIONS_PATH}/{connection_id or self.connection_id}/sheets/get-tabs",
+            f"{CONNECTIONS_PATH}/{connection_id or self.connection_id}/files/get-sheets",
             json={"fileId": file_id}, headers=self.auth,
         )
 
-    async def test_tabs(self) -> None:
+    async def test_sheets(self) -> None:
         self.file.sheets.append({
             "properties": {"sheetId": 7, "title": "Old", "sheetType": "GRID", "hidden": True},
             "protectedRanges": [{"range": {"sheetId": 7}}],
         })
-        resp = await self._get_tabs()
+        resp = await self._get_sheets()
         self.assertEqual(resp.status, 200, await resp.text())
         self.assertEqual(resp.headers["Cache-Control"], "no-store")
         self.assertEqual(await resp.json(), {
             "spreadsheet": {"id": FILE_ID, "name": "Trades 2026"},
-            "tabs": [
+            "sheets": [
                 {"id": 0, "title": "Sheet1", "isHidden": False, "isProtected": False},
                 {"id": 7, "title": "Old", "isHidden": True, "isProtected": True},
             ],
         })
 
     async def test_refused_file_missing_connection_and_google_down(self) -> None:
-        await self.assert_refused(await self._get_tabs("../../about?x="), 400, "cannot open")
-        await self.assert_refused(await self._get_tabs(connection_id="none"), 404, "not found")
-        self.google.answer("tabs", httpx.Response(503))
-        await self.assert_refused(await self._get_tabs(), 502, "Try again later")
+        await self.assert_refused(await self._get_sheets("../../about?x="), 400, "cannot open")
+        await self.assert_refused(await self._get_sheets(connection_id="none"), 404, "not found")
+        self.google.answer("sheets", httpx.Response(503))
+        await self.assert_refused(await self._get_sheets(), 502, "Try again later")
 
     async def test_limited(self) -> None:
         for _ in range(MAX_FILE_CHECKS_PER_MINUTE):
-            self.assertEqual((await self._get_tabs()).status, 200)
-        await self.assert_refused(await self._get_tabs(), 429, "Too many requests")
+            self.assertEqual((await self._get_sheets()).status, 200)
+        await self.assert_refused(await self._get_sheets(), 429, "Too many requests")
         # Listing and disconnecting are not concerned.
         self.assertEqual(len(await self.list_connections(self.auth)), 1)
 
@@ -536,10 +613,13 @@ class TestWithoutAGoogleClient(GoogleRoutesTestCase):
         for path, body in (
             (SIGN_IN_PATH, _CHOOSE),
             (COMPLETE_PATH, {"state": "s", "code": "c"}),
-            (f"{CONNECTIONS_PATH}/{row.id}/sheets/get-tabs", {"fileId": FILE_ID}),
+            (f"{CONNECTIONS_PATH}/{row.id}/files/get-sheets", {"fileId": FILE_ID}),
         ):
             resp = await self.client.post(path, json=body, headers=auth)
             await self.assert_refused(resp, 409, "not set up")
+        await self.assert_refused(
+            await self.client.get(FILES_PATH, headers=auth), 409, "not set up",
+        )
         self.assertEqual([c["id"] for c in await self.list_connections(auth)], [row.id])
         resp = await self.client.delete(f"{CONNECTIONS_PATH}/{row.id}", headers=auth)
         self.assertEqual(resp.status, 204)
@@ -579,7 +659,7 @@ class TestNoSecretInLogsOrAnswers(GoogleRoutesTestCase):
             answers.append(await resp.text())
 
         connection_id = await self.connect_account(auth)
-        tabs_path = f"{CONNECTIONS_PATH}/{connection_id}/sheets/get-tabs"
+        sheets_path = f"{CONNECTIONS_PATH}/{connection_id}/files/get-sheets"
         failures: tuple[tuple[str, httpx.Response | Exception], ...] = (
             ("exchange", httpx.Response(400, json={"error": "invalid_grant"})),
             ("exchange", httpx.Response(200, json={"access_token": "ya29.odd-answer"})),
@@ -593,10 +673,14 @@ class TestNoSecretInLogsOrAnswers(GoogleRoutesTestCase):
             await keep(await self.complete(auth, back))
             del self.google.before[endpoint]
         await keep(await self.complete(auth, GoogleReturn("unknown-state", "4/odd-code", None)))
+        for listed in (httpx.Response(500, content=b"Trades 2026"), httpx.ReadTimeout(FILE_ID)):
+            self.google.answer("files", listed)
+            resp = await self.client.get(FILES_PATH, headers=auth)
+            self.assertIn("Try again later", await resp.text())
         self.google.access_tokens.clear()
-        await keep(await self.client.post(tabs_path, json={"fileId": FILE_ID}, headers=auth))
+        await keep(await self.client.post(sheets_path, json={"fileId": FILE_ID}, headers=auth))
         self.google.end_access(self.account)
-        await keep(await self.client.post(tabs_path, json={"fileId": FILE_ID}, headers=auth))
+        await keep(await self.client.post(sheets_path, json={"fileId": FILE_ID}, headers=auth))
         self.google.answer("revoke", httpx.ReadTimeout("slow"))
         await keep(await self.client.delete(f"{CONNECTIONS_PATH}/{connection_id}", headers=auth))
         await asyncio.sleep(0.05)

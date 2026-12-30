@@ -11,7 +11,7 @@ Modules:
     http_client    — one request to Google, with its limits
     oauth          — the sign-in address, tokens and their revocation
     drive          — which account signed in, and the check of a picked file
-    sheets         — the tabs of a spreadsheet
+    sheets         — the sheets of a spreadsheet
     account_locks  — one operation at a time on a Google account
     connections    — the rules: connect, refresh, disconnect
     weekly_refresh — keeps quiet connections alive
