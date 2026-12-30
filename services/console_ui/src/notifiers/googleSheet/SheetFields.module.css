@@ -1,0 +1,12 @@
+/* The sheet, then the test of the connection: side by side where there is room.
+   The place of the test stays empty until a sheet is chosen, so that nothing moves then. */
+.sheetAndTest {
+  display: grid;
+  gap: var(--mantine-spacing-md);
+}
+
+@media (min-width: 1024px) {
+  .sheetAndTest {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  }
+}

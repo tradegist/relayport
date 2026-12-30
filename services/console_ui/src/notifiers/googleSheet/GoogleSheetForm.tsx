@@ -57,12 +57,13 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
       testDescription="Adds one row to the chosen sheet, with a text that says it is a test. It does not run your code."
       testDescriptionInDebugMode="The debug inbox is on: the row goes there, and Google is not contacted."
       testTexts={{
-        section: "Test connection",
         button: "Add test row to sheet",
         waiting: "Adding the row. This can take up to 15 seconds.",
         succeeded: "Test row added",
         failed: "The test row was not added",
       }}
+      // A test writes to the sheet, and does not run the code.
+      pickTestedValues={({ connectionId, fileId, sheetId }) => ({ connectionId, fileId, sheetId })}
       enabledDescription="While off, new trades are not added to the sheet, now or later."
       describeError={errorMessageWithWait}
       onServerError={(error) => {
@@ -81,12 +82,12 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
         original === null ? { type: "google_sheet" } : toGoogleSheetPatchPayload(original, values)
       }
       serverFields={GOOGLE_SHEET_SERVER_FIELDS}
-      renderTypeFields={(form) => (
+      renderTypeFields={(form, test) => (
         <>
           {notifier !== null && notifier.lastProblem !== null && (
             <LastProblem problem={notifier.lastProblem} />
           )}
-          <SheetFields form={form} />
+          <SheetFields form={form} test={test} />
           <ColumnsFields form={form} relays={relays} />
           <KeepUnsentDaysField form={form} notifier={notifier} />
         </>

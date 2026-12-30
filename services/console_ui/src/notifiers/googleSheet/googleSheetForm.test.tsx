@@ -1062,6 +1062,85 @@ describe("a save the server refuses", () => {
 });
 
 describe("the test row", () => {
+  it("comes after the file and the sheet, and before the code", async () => {
+    await openSavedForm();
+    const test = await screen.findByRole("group", { name: "Test connection" });
+    const controls = [
+      fileField(),
+      await sheetField(),
+      within(test).getByRole("button", { name: "Add test row to sheet" }),
+      screen.getByRole("textbox", { name: "Code" }),
+    ];
+    const inPageOrder = [...controls].sort((a, b) =>
+      a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1,
+    );
+    expect(controls).toEqual(inPageOrder);
+  });
+
+  it("is not offered before both a file and a sheet are chosen", async () => {
+    const { user, popups } = await openNewForm();
+    const findTest = () => screen.queryByRole("group", { name: "Test connection" });
+    expect(findTest()).not.toBeInTheDocument();
+    await chooseFile(user, popups);
+    await sheetField();
+    expect(findTest()).not.toBeInTheDocument();
+
+    await chooseSheet(user, "Fills");
+    expect(findTest()).toBeInTheDocument();
+    // Another file has other sheets.
+    await user.click(button("Choose another Google Sheet"));
+    await screen.findByText(/^Finish in Google's window/);
+    returnFromGoogle(popups.at(-1)?.address ?? "", {
+      code: `${SECRET_MARK}-code`,
+      picked_file_ids: "file-10",
+    });
+    await waitFor(() => {
+      expect(findTest()).not.toBeInTheDocument();
+    });
+  });
+
+  it.each([
+    ["is gone", []],
+    ["was protected", [{ id: 0, title: "Journal sheet", isHidden: false, isProtected: true }]],
+  ])("is not offered for a saved sheet that %s", async (_reason, sheets) => {
+    await openSavedForm(undefined, {
+      prepare: (api) => {
+        api.google.sheets = sheets;
+      },
+    });
+    expect(await sheetField()).toHaveAccessibleDescription(/Choose another one\.$/);
+    expect(screen.queryByRole("group", { name: "Test connection" })).not.toBeInTheDocument();
+  });
+
+  it("is not offered while the account has no access", async () => {
+    const { api, user } = await openSavedForm();
+    await screen.findByRole("group", { name: "Test connection" });
+    // The sheets were read before the access ended.
+    api.google.accounts = [makeGoogleAccount({ endedAt: "2026-05-01T00:00:00Z" })];
+    api.respondOnce("POST /notifiers/s1/test", {
+      status: 400,
+      body: { error: "Invalid request", fields: { "settings.connectionId": ACCESS_ENDED } },
+    });
+    await user.click(button("Add test row to sheet"));
+    await waitFor(() => {
+      expect(button("Reconnect Google")).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("group", { name: "Test connection" })).not.toBeInTheDocument();
+  });
+
+  it("keeps its result while the code changes, and loses it with another sheet", async () => {
+    const { user } = await openSavedForm();
+    await sheetField();
+    await user.click(button("Add test row to sheet"));
+    expect(await screen.findByText("Test row added")).toBeInTheDocument();
+    await writeCode("return [1];");
+    await user.type(screen.getByLabelText(/^Name/), " 2");
+    expect(screen.getByText("Test row added")).toBeInTheDocument();
+
+    await chooseSheet(user, "Fills");
+    expect(screen.queryByText("Test row added")).not.toBeInTheDocument();
+  });
+
   it("shows that it can take a while, then why it failed", async () => {
     const { api, user } = await openSavedForm();
     await sheetField();
@@ -1084,7 +1163,9 @@ describe("the test row", () => {
       },
     });
     expect(
-      screen.getByText(/The debug inbox is on: the row goes there, and Google is not contacted\./),
+      await screen.findByText(
+        /The debug inbox is on: the row goes there, and Google is not contacted\./,
+      ),
     ).toBeInTheDocument();
   });
 });
@@ -1166,12 +1247,7 @@ describe("the controls of the form", () => {
       await user.tab();
       if (document.activeElement !== null) seen.add(document.activeElement);
     }
-    for (const name of [
-      "Choose a Google Sheet",
-      "Run preview",
-      "Add test row to sheet",
-      "Cancel",
-    ]) {
+    for (const name of ["Choose a Google Sheet", "Run preview", "Cancel"]) {
       expect(seen).toContain(button(name));
     }
     expect(seen).toContain(await screen.findByRole("textbox", { name: "Code" }));

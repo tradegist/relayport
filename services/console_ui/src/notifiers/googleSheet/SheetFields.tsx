@@ -1,8 +1,8 @@
-import { Alert, Stack, Text } from "@mantine/core";
+import { Alert, Input, Stack, Text } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { isApiError } from "../../api/client";
 import {
@@ -18,9 +18,11 @@ import type { AccountRepair } from "../../googleAccounts/RepairOutcome";
 import { RepairOutcome } from "../../googleAccounts/RepairOutcome";
 import { GoogleSignInProgress } from "../../googleAccounts/signIn/GoogleSignInProgress";
 import { useGoogleSignIn } from "../../googleAccounts/signIn/useGoogleSignIn";
+import type { TestDeliveryParts } from "../NotifierForm";
 import type { ChosenFile } from "./fileOptions";
 import { FileSelect } from "./FileSelect";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
+import classes from "./SheetFields.module.css";
 import { SheetSelect } from "./SheetSelect";
 
 /** What the sign-in under way is for. */
@@ -32,11 +34,13 @@ interface StartedSignIn {
 
 interface SheetFieldsProps {
   form: UseFormReturnType<GoogleSheetFormValues>;
+  test: TestDeliveryParts;
 }
 
-/** The Google account, the file and the sheet the rows go to. */
-export function SheetFields({ form }: SheetFieldsProps) {
+/** The Google account, the file and the sheet the rows go to, and the test of all three. */
+export function SheetFields({ form, test }: SheetFieldsProps) {
   const queryClient = useQueryClient();
+  const testLabelId = useId();
   const { connectionId, fileId, fileName, sheetId, sheetName } = form.values;
   const hasFile = fileId !== "";
 
@@ -58,6 +62,10 @@ export function SheetFields({ form }: SheetFieldsProps) {
       isEnabled: hasFile && !hasEnded && !isDisconnected && (areAccountsKnown || accounts.isError),
     },
   );
+
+  // The chosen sheet can be gone or protected by now: there is then nothing to test.
+  const chosenSheet = sheets.data?.sheets.find((item) => item.id === sheetId);
+  const hasUsableSheet = chosenSheet !== undefined && !chosenSheet.isProtected;
 
   const [started, setStarted] = useState<StartedSignIn | null>(null);
   const [repair, setRepair] = useState<AccountRepair | null>(null);
@@ -179,16 +187,30 @@ export function SheetFields({ form }: SheetFieldsProps) {
         )}
 
         {hasFile && !hasEnded && !isDisconnected && (
-          <SheetSelect
-            sheets={sheets}
-            sheetId={sheetId}
-            sheetName={sheetName}
-            error={form.errors.sheetId}
-            onChange={(sheet) => {
-              form.setValues({ sheetId: sheet.id, sheetName: sheet.title });
-              form.clearFieldError("sheetId");
-            }}
-          />
+          <div className={classes.sheetAndTest}>
+            <SheetSelect
+              sheets={sheets}
+              sheetId={sheetId}
+              sheetName={sheetName}
+              error={form.errors.sheetId}
+              onChange={(sheet) => {
+                form.setValues({ sheetId: sheet.id, sheetName: sheet.title });
+                form.clearFieldError("sheetId");
+              }}
+            />
+            {hasUsableSheet && (
+              <Stack gap="xs" role="group" aria-labelledby={testLabelId}>
+                <div>
+                  <Input.Label id={testLabelId} labelElement="div">
+                    Test connection
+                  </Input.Label>
+                  {test.button}
+                </div>
+                {test.description}
+                {test.result}
+              </Stack>
+            )}
+          </div>
         )}
       </Stack>
     </>

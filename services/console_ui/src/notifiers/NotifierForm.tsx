@@ -20,7 +20,6 @@ import { errorMessage, isApiError } from "../api/client";
 import type { TestRequest } from "../api/queries/notifiers";
 import { useCreateNotifier, useTestNotifier, useUpdateNotifier } from "../api/queries/notifiers";
 import type { Notifier, NotifierCreate, NotifierPatch, RelayId, RelaySummary } from "../api/types";
-import { FormSectionTitle } from "../components/form/FormSectionTitle";
 import {
   describeRelaysWithoutNotifier,
   relaysLeftWithoutNotifier,
@@ -47,13 +46,21 @@ export interface NotifierFormProps {
 }
 
 interface TestTexts {
-  /** The title of the section. */
-  section: string;
   button: string;
   /** While the answer is awaited. */
   waiting: string;
   succeeded: string;
   failed: string;
+}
+
+/** The parts of the test delivery. The form of each type decides where they go. */
+export interface TestDeliveryParts {
+  /** What a test does. */
+  description: ReactNode;
+  /** The button, and what is awaited after a click. */
+  button: ReactNode;
+  /** Null until there is one for the values in the form. */
+  result: ReactNode;
 }
 
 /** What one type of notifier brings to the form. */
@@ -66,6 +73,8 @@ interface TypeOfNotifierProps<Values extends SharedFormValues> {
   /** Added to it while the debug inbox receives every delivery. */
   testDescriptionInDebugMode: string;
   testTexts: TestTexts;
+  /** The values a test result depends on: it is hidden once they change. By default all. */
+  pickTestedValues?: (values: Values) => Partial<Values>;
   /** What happens to trades while the notifier is off. */
   enabledDescription: string;
   /** The stored values when editing, empty ones to add a notifier. */
@@ -81,8 +90,8 @@ interface TypeOfNotifierProps<Values extends SharedFormValues> {
   onServerError?: (error: unknown) => void;
   /** For a long form: go to the first error, which can be out of sight. */
   goesToFirstError?: boolean;
-  /** The fields only this type has. */
-  renderTypeFields: (form: UseFormReturnType<Values>) => ReactNode;
+  /** The fields only this type has, and the test delivery. */
+  renderTypeFields: (form: UseFormReturnType<Values>, test: TestDeliveryParts) => ReactNode;
 }
 
 /**
@@ -104,6 +113,7 @@ export function NotifierForm<Values extends SharedFormValues>({
   testDescription,
   testDescriptionInDebugMode,
   testTexts,
+  pickTestedValues = (values) => values,
   enabledDescription,
   describeError = errorMessage,
   onServerError,
@@ -120,7 +130,7 @@ export function NotifierForm<Values extends SharedFormValues>({
   const test = useTestNotifier();
   // An error that belongs to no field. Shown at the top of the form.
   const [generalError, setGeneralError] = useState<string | null>(null);
-  // The form values the shown test result was obtained with.
+  // What `pickTestedValues` gave for the shown test result.
   const [testedValues, setTestedValues] = useState<string | null>(null);
 
   const form = useForm<Values>({
@@ -218,7 +228,7 @@ export function NotifierForm<Values extends SharedFormValues>({
         patch: isEmptyPatch(patch) ? null : patch,
       };
     }
-    const snapshot = JSON.stringify(values);
+    const snapshot = JSON.stringify(pickTestedValues(values));
     test.mutate(request, {
       onSuccess: () => {
         setTestedValues(snapshot);
@@ -230,7 +240,48 @@ export function NotifierForm<Values extends SharedFormValues>({
   const saving = create.isPending || update.isPending;
   // A result is only shown for the values it was obtained with.
   const testResult =
-    test.data !== undefined && testedValues === JSON.stringify(values) ? test.data : null;
+    test.data !== undefined && testedValues === JSON.stringify(pickTestedValues(values))
+      ? test.data
+      : null;
+
+  const testParts: TestDeliveryParts = {
+    description: (
+      <Text size="sm" c="dimmed">
+        {testDescription}
+        {debugOverrideActive && ` ${testDescriptionInDebugMode}`}
+      </Text>
+    ),
+    button: (
+      <Group>
+        <Button
+          variant="default"
+          leftSection={<IconSend size={16} />}
+          loading={test.isPending}
+          disabled={saving}
+          onClick={sendTest}
+        >
+          {testTexts.button}
+        </Button>
+        {test.isPending && (
+          <Text size="sm" c="dimmed" role="status">
+            {testTexts.waiting}
+          </Text>
+        )}
+      </Group>
+    ),
+    result: testResult !== null && (
+      <Alert
+        role="status"
+        color={testResult.ok ? "green" : "red"}
+        icon={testResult.ok ? <IconCircleCheck /> : <IconCircleX />}
+        title={testResult.ok ? testTexts.succeeded : testTexts.failed}
+      >
+        <Text size="sm" style={{ overflowWrap: "anywhere" }}>
+          {testResult.detail} ({testResult.durationMs} ms)
+        </Text>
+      </Alert>
+    ),
+  };
 
   return (
     <form ref={formRef} onSubmit={handleSubmit} noValidate>
@@ -301,44 +352,7 @@ export function NotifierForm<Values extends SharedFormValues>({
           </Alert>
         )}
 
-        {renderTypeFields(form)}
-
-        <FormSectionTitle>{testTexts.section}</FormSectionTitle>
-
-        <Stack gap="xs">
-          <Text size="sm" c="dimmed">
-            {testDescription}
-            {debugOverrideActive && ` ${testDescriptionInDebugMode}`}
-          </Text>
-          <Group>
-            <Button
-              variant="default"
-              leftSection={<IconSend size={16} />}
-              loading={test.isPending}
-              disabled={saving}
-              onClick={sendTest}
-            >
-              {testTexts.button}
-            </Button>
-            {test.isPending && (
-              <Text size="sm" c="dimmed" role="status">
-                {testTexts.waiting}
-              </Text>
-            )}
-          </Group>
-          {testResult !== null && (
-            <Alert
-              role="status"
-              color={testResult.ok ? "green" : "red"}
-              icon={testResult.ok ? <IconCircleCheck /> : <IconCircleX />}
-              title={testResult.ok ? testTexts.succeeded : testTexts.failed}
-            >
-              <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-                {testResult.detail} ({testResult.durationMs} ms)
-              </Text>
-            </Alert>
-          )}
-        </Stack>
+        {renderTypeFields(form, testParts)}
 
         <Divider />
 

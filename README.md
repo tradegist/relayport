@@ -1150,10 +1150,11 @@ A Google Sheet notifier adds one row per trade to a sheet of a Google Sheets fil
 2. Give it a name, and choose the relays it applies to.
 3. Click **Choose a Google Sheet**. Google opens in a window of its own (allow pop-ups for the console): sign in, and pick one file. RelayPort gets access to that file only. When an account is connected already, the files you chose before are in a list, by account: choose one there, or click **Choose another Google Sheet** for a file that is not in it.
 4. Choose the **sheet** of that file that gets the rows. After a change in Google Sheets, click **Reload sheets**.
-5. Write the **code**. The form starts with an example that works. Next to it are the fields of your latest trades, `raw` included, with their values: **Insert** puts one into the code. The editor suggests the same fields while you type.
-6. Click **Run preview** to see the rows that the code gives for your latest trades and for four invented ones. Nothing is written to the sheet.
-7. Say for how many days a trade is kept when its row cannot be written (0 to 30, 7 by default).
-8. Click **Add test row to sheet** to write one real row, then **Add notifier**.
+5. Click **Add test row to sheet**, which appears once a sheet is chosen, to write one real row. It shows that the connection works.
+6. Write the **code**. The form starts with an example that works. Next to it are the fields of your latest trades, `raw` included, with their values: **Insert** puts one into the code. The editor suggests the same fields while you type.
+7. Click **Run preview** to see the rows that the code gives for your latest trades and for four invented ones. Nothing is written to the sheet.
+8. Say for how many days a trade is kept when its row cannot be written (0 to 30, 7 by default).
+9. Click **Add notifier**.
 
 **The code** is the body of a function that runs once for each trade. What it can read is in `$context`:
 
