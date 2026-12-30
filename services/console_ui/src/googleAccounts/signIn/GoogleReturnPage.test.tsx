@@ -107,7 +107,9 @@ describe("the return page", () => {
     vi.advanceTimersByTime(RECEIPT_WAIT_MS);
     vi.useRealTimers();
 
-    expect(await renderEnd(visit)).toMatch(/is connected, but the form that asked for it is no/);
+    expect(await renderEnd(visit)).toBe(
+      "Your Google account is connected, but the RelayPort page that asked for it is no longer open. Go back to RelayPort.",
+    );
     expect(close).not.toHaveBeenCalled();
   });
 
@@ -207,7 +209,7 @@ describe("the return page", () => {
     api.signedIn = false;
 
     expect(await renderEnd(returnFromGoogle(address))).toBe(
-      "Your session ended. Go back to RelayPort, sign in and choose the sheet again.",
+      "Your session ended. Go back to RelayPort, sign in and start again.",
     );
     expect(screen.getByTestId("location")).toHaveTextContent(ROUTE);
   });

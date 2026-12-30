@@ -361,8 +361,8 @@ class SessionResponse(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     authenticated: bool
-    # Who is signed in: a permanent, random id. The console compares it, so
-    # that nobody is shown what another user left open.
+    # Who is signed in: a permanent, random id, so that a page can tell when
+    # another user signed in.
     userId: str
     # ISO-8601 UTC.
     expiresAt: str

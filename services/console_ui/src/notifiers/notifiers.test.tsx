@@ -301,22 +301,60 @@ describe("a Google Sheet notifier", () => {
     expect(await screen.findByText("2 configured · 1 paused")).toBeInTheDocument();
   });
 
-  it.each([
-    [0, "This deletes the notifier and its code."],
-    [1, "This deletes the notifier, its code and the trade that still waits to be written."],
-    [12, "This deletes the notifier, its code and the 12 trades that still wait to be written."],
-    [null, "This deletes the notifier, its code and any trades that still wait to be written."],
-  ])("says what a deletion takes with it (%s waiting)", async (waitingTradeCount, text) => {
-    installFakeApi({ notifiers: [prod, makeGoogleSheetNotifier({ waitingTradeCount })] });
+  it("asks before a pause that leaves trades with nowhere to go, also when none wait", async () => {
+    const api = installFakeApi({ notifiers: [makeGoogleSheetNotifier({ waitingTradeCount: 0 })] });
     const { user } = renderConsole("/");
-    await user.click(await screen.findByRole("button", { name: "Actions for Journal" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
 
-    const dialog = await screen.findByRole("dialog", { name: 'Delete "Journal"?' });
-    expect(dialog).toHaveTextContent(text);
-    expect(dialog).toHaveTextContent("Your Google Sheet and its rows stay");
-    expect(dialog).not.toHaveTextContent("secrets");
+    await user.click(await screen.findByRole("switch", { name: "Journal enabled" }));
+    const dialog = within(await screen.findByRole("dialog", { name: 'Pause "Journal"?' }));
+    expect(dialog.getByText("No more trades will be sent")).toBeInTheDocument();
+    expect(
+      dialog.getByText("New trades will not be added to the sheet, now or later."),
+    ).toBeInTheDocument();
+    expect(dialog.queryByText(/already wait/)).not.toBeInTheDocument();
+    expect(api.callsTo("PATCH /notifiers/s1")).toEqual([]);
   });
+
+  const KEEPS_NO_TRADES =
+    "Pausing instead keeps the notifier and its code. New trades are not added while it is paused.";
+  const KEEPS_WAITING_TRADES =
+    "Pausing instead keeps the notifier, its code and the trades that wait. " +
+    "New trades are not added while it is paused.";
+
+  it.each([
+    [0, "This deletes the notifier and its code.", KEEPS_NO_TRADES],
+    [
+      1,
+      "This deletes the notifier, its code and the trade that still waits to be written.",
+      KEEPS_WAITING_TRADES,
+    ],
+    [
+      12,
+      "This deletes the notifier, its code and the 12 trades that still wait to be written.",
+      KEEPS_WAITING_TRADES,
+    ],
+    // Not known: there may be some.
+    [
+      null,
+      "This deletes the notifier, its code and any trades that still wait to be written.",
+      KEEPS_WAITING_TRADES,
+    ],
+  ])(
+    "says what a deletion takes with it and what a pause keeps (%s waiting)",
+    async (waitingTradeCount, text, pauseInstead) => {
+      installFakeApi({ notifiers: [prod, makeGoogleSheetNotifier({ waitingTradeCount })] });
+      const { user } = renderConsole("/");
+      await user.click(await screen.findByRole("button", { name: "Actions for Journal" }));
+      await user.click(await screen.findByRole("menuitem", { name: "Delete" }));
+
+      const dialog = await screen.findByRole("dialog", { name: 'Delete "Journal"?' });
+      expect(dialog).toHaveTextContent(text);
+      expect(dialog).toHaveTextContent("Your Google Sheet and its rows stay");
+      expect(dialog).not.toHaveTextContent("secrets");
+      expect(dialog).toHaveTextContent(pauseInstead);
+      expect(dialog).not.toHaveTextContent("keeps the settings");
+    },
+  );
 
   it("opens a drawer that says it cannot be edited, never the webhook form", async () => {
     installFakeApi({ notifiers: [prod, sheet] });
@@ -376,6 +414,11 @@ describe("deleting a notifier", () => {
 
     expect(within(dialog).getByText("No more trades will be sent")).toBeInTheDocument();
     expect(within(dialog).getByText(/^No notifier will be left enabled/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(
+        "Pausing instead keeps the settings, but trades are not sent while it is paused either.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("can pause instead, which keeps the notifier", async () => {
@@ -383,6 +426,9 @@ describe("deleting a notifier", () => {
     const { user } = renderConsole("/");
 
     const dialog = await openDeleteDialog(user);
+    expect(
+      within(dialog).getByText("Pausing instead keeps the settings and stops sending to it."),
+    ).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Pause instead" }));
 
     await waitFor(() => {

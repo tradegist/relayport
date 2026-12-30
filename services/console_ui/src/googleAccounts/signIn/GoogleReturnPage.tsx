@@ -20,8 +20,8 @@ function describeOutcome({
         ? {
             color: "yellow",
             text:
-              "Your Google account is connected, but the form that asked for it is no longer " +
-              "open. Open it again and choose the sheet there.",
+              "Your Google account is connected, but the RelayPort page that asked for it is no " +
+              "longer open. Go back to RelayPort.",
           }
         : { color: "green", text: "Done. You can close this window." };
     case "cancelled":
@@ -37,7 +37,7 @@ function describeOutcome({
     case "sessionEnded":
       return {
         color: "red",
-        text: "Your session ended. Go back to RelayPort, sign in and choose the sheet again.",
+        text: "Your session ended. Go back to RelayPort, sign in and start again.",
       };
     case "refused":
       return { color: "red", text: end.message };

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { ApiError, apiRequest, CSRF_HEADER } from "./client";
+import { ApiError, apiRequest, CSRF_HEADER, errorMessageWithWait } from "./client";
 
 function stubFetch(response: Response | Error) {
   const fetchMock = vi.fn<typeof fetch>(() =>
@@ -99,5 +99,31 @@ describe("apiRequest", () => {
 
     expect(error.status).toBe(0);
     expect(error.message).toContain("Could not reach RelayPort");
+  });
+});
+
+describe("errorMessageWithWait", () => {
+  it("adds when to try again to a message without a final full stop", () => {
+    const error = new ApiError(429, "Too many Google sign-ins — try again later", {
+      retryAfterS: 40,
+    });
+
+    expect(errorMessageWithWait(error)).toBe(
+      "Too many Google sign-ins — try again later. You can try again in 40 seconds.",
+    );
+  });
+
+  it("adds no second full stop to a message that ends with one", async () => {
+    stubFetch(new Response("", { status: 429, headers: { "Retry-After": "600" } }));
+
+    const error = await rejection(apiRequest("POST", "/google-accounts/sign-ins", {}));
+
+    expect(errorMessageWithWait(error)).toBe(
+      "The request failed (HTTP 429). You can try again in 10 minutes.",
+    );
+  });
+
+  it("leaves a message as it is when the server gave no wait", () => {
+    expect(errorMessageWithWait(new ApiError(400, "Invalid request"))).toBe("Invalid request");
   });
 });

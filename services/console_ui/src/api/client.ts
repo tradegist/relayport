@@ -129,7 +129,8 @@ function describeWait(seconds: number): string {
 export function errorMessageWithWait(error: unknown): string {
   const message = errorMessage(error);
   if (!isApiError(error) || error.retryAfterS === null) return message;
-  return `${message}. You can try again ${describeWait(error.retryAfterS)}.`;
+  const sentence = message.endsWith(".") ? message : `${message}.`;
+  return `${sentence} You can try again ${describeWait(error.retryAfterS)}.`;
 }
 
 /** A message fit to show the operator, whatever was thrown. */
