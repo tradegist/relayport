@@ -499,6 +499,24 @@ class TestListFiles(GoogleConnectionsTestCase):
         listed = self._list_files()
         self.assertEqual((len(listed.spreadsheets), listed.is_complete), (5, False))
 
+    def test_file_that_is_on_two_pages_is_listed_once(self) -> None:
+        self.account.add_file("more-0123456789")
+        self.account.picked |= set(self.account.files)
+        self.google.files_per_page = 1
+        first_id = next(iter(self.account.files))
+
+        def move_last_file_first() -> None:
+            files = self.account.files
+            last_id, last_file = files.popitem()
+            others = dict(files)
+            files.clear()
+            files.update({last_id: last_file, **others})
+
+        self.google.after["files"] = move_last_file_first
+        listed = self._list_files()
+        self.assertEqual([file.id for file in listed.spreadsheets], [first_id])
+        self.assertEqual(self.google.calls["files"], 2)
+
     def test_refused_access_token_is_refreshed_once(self) -> None:
         self.google.access_tokens.clear()
         self.assertEqual(len(self._list_files().spreadsheets), 1)

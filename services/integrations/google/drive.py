@@ -136,7 +136,8 @@ def list_spreadsheets(access_token: str, *, limit: TimeLimit) -> SpreadsheetList
         "supportsAllDrives": "true",
         "includeItemsFromAllDrives": "true",
     }
-    spreadsheets: list[ListedSpreadsheet] = []
+    # By id: a file whose place changes between two pages can be on both.
+    spreadsheets: dict[str, ListedSpreadsheet] = {}
     for _ in range(_MAX_FILE_PAGES):
         answer = send_to_google(
             "GET", f"{DRIVE_URL}/files", access_token=access_token, params=params,
@@ -147,17 +148,15 @@ def list_spreadsheets(access_token: str, *, limit: TimeLimit) -> SpreadsheetList
                 f"HTTP {answer.status} when asked for the files",
             )
         page = parse_answer(_FileListAnswer, answer)
-        spreadsheets += [
-            ListedSpreadsheet(
+        for file in page.files:
+            spreadsheets.setdefault(file.id, ListedSpreadsheet(
                 id=file.id, name=file.name,
                 is_view_only=not _can_be_written_to(file.capabilities),
-            )
-            for file in page.files
-        ]
+            ))
         if page.nextPageToken is None:
-            return SpreadsheetList(spreadsheets, is_complete=True)
+            return SpreadsheetList(list(spreadsheets.values()), is_complete=True)
         params["pageToken"] = page.nextPageToken
-    return SpreadsheetList(spreadsheets, is_complete=False)
+    return SpreadsheetList(list(spreadsheets.values()), is_complete=False)
 
 
 def check_spreadsheet(
