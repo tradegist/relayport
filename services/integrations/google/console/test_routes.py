@@ -58,9 +58,14 @@ class GoogleRoutesTestCase(ConsoleTestCase):
         fake = use_fake_google(self.google)
         fake.__enter__()
         self.addCleanup(fake.__exit__, None, None, None)
-        alert_patcher = unittest.mock.patch("integrations.google.connections.send_alert")
-        self.send_alert = alert_patcher.start()
-        self.addCleanup(alert_patcher.stop)
+        self.send_alert = unittest.mock.MagicMock(return_value="sent")
+        for target in (
+            "integrations.google.connections.send_alert",
+            "relay_core.deliveries.trade_queue.alerts.send_alert",
+        ):
+            alert_patcher = unittest.mock.patch(target, self.send_alert)
+            alert_patcher.start()
+            self.addCleanup(alert_patcher.stop)
         self.account = self.google.add_account(EMAIL)
         self.file = self.account.add_file(FILE_ID)
         await super().asyncSetUp()
@@ -392,6 +397,7 @@ class TestReconnect(GoogleRoutesTestCase):
         self.assertEqual(result["connection"]["id"], self.connection_id)
         self.assertIsNone(result["connection"]["endedAt"])
         self.assertIsNone(result["spreadsheet"])
+        self.assertEqual((result["connection"]["notifiers"], result["fileProblems"]), ([], []))
 
     async def test_another_account(self) -> None:
         other = self.google.add_account("other@example.com")

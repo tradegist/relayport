@@ -40,6 +40,7 @@ from relay_core.console_db.google_connections import (
     OwnedGoogleConnections,
     TooManyGoogleConnectionsError,
 )
+from relay_core.console_db.notifiers import OwnedNotifiers, StoreCorruptError
 from relay_core.console_db.test_support import (
     ADMIN_ID,
     ADMIN_OWNER_ID,
@@ -48,6 +49,9 @@ from relay_core.console_db.test_support import (
     StoreTestCase,
     insert_user,
 )
+from relay_core.notifier.google_sheet.record import GoogleSheetRecord
+from relay_core.notifier.google_sheet.test_support import FILE_NAME, TAB_NAME, make_record
+from relay_core.notifier.records import row_from_record
 from relay_core.owner_id import OwnerId
 
 _FILE = "file-id-0123456789"
@@ -64,9 +68,15 @@ class GoogleConnectionsTestCase(FakeGoogleTestCase, StoreTestCase):
         patcher = unittest.mock.patch.dict("os.environ", {"CONSOLE_DB_PATH": self.db_path})
         patcher.start()
         self.addCleanup(patcher.stop)
-        alert_patcher = unittest.mock.patch("integrations.google.connections.send_alert")
-        self.send_alert = alert_patcher.start()
-        self.addCleanup(alert_patcher.stop)
+        # Every email, to the host and to an owner.
+        self.send_alert = unittest.mock.MagicMock(return_value="sent")
+        for target in (
+            "integrations.google.connections.send_alert",
+            "relay_core.deliveries.trade_queue.alerts.send_alert",
+        ):
+            alert_patcher = unittest.mock.patch(target, self.send_alert)
+            alert_patcher.start()
+            self.addCleanup(alert_patcher.stop)
         with connect() as conn:
             insert_user(conn, ADMIN_ID, sign_in_name="admin", is_admin=True)
             insert_user(conn, USER_ID)
@@ -99,6 +109,10 @@ class GoogleConnectionsTestCase(FakeGoogleTestCase, StoreTestCase):
             owner_id, self.sign_in_code(account or self.account), file_id=_FILE,
         )
         return row.id
+
+    def store_notifier(self, record: GoogleSheetRecord) -> None:
+        with connect() as conn:
+            OwnedNotifiers(conn, record.owner_id).insert_notifier(row_from_record(record))
 
     def stored(self, owner_id: OwnerId = ADMIN_OWNER_ID) -> list[GoogleConnectionRow]:
         return self.connections.list_connections(owner_id)
@@ -259,7 +273,6 @@ class TestGetAccessToken(GoogleConnectionsTestCase):
         with self.assertRaises(ConnectionEndedError):
             self._get()
         self.assertEqual(self.google.calls["refresh"], calls)
-        self.send_alert.assert_not_called()
 
     def test_kept_token_is_not_used_once_another_process_saw_the_end(self) -> None:
         self._get()
@@ -306,6 +319,154 @@ class TestGetAccessToken(GoogleConnectionsTestCase):
         with self.assertRaises(GoogleClientRefusedError):
             self._get(refused=self._get())
         self.assertEqual(held, [0])
+
+
+class TestEmailWhenAccessEnds(GoogleConnectionsTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.connection_id = self.connect_account()
+
+    def _use(self, owner_id: OwnerId = ADMIN_OWNER_ID, connection_id: str = "") -> None:
+        """Ask for a new token once Google has ended the access."""
+        connection_id = connection_id or self.connection_id
+        self.connections._access_tokens.clear()
+        with self.assertRaises(ConnectionEndedError):
+            self.connections.get_access_token(owner_id, connection_id)
+
+    def _reconnect(self) -> None:
+        self.connections.reconnect_account(
+            ADMIN_OWNER_ID, self.sign_in_code(self.account), connection_id=self.connection_id,
+        )
+
+    def test_owner_gets_one_that_names_the_notifiers(self) -> None:
+        self.store_notifier(make_record(
+            "s1", owner_id=ADMIN_OWNER_ID, connection_id=self.connection_id,
+        ))
+        self.store_notifier(make_record(
+            "s2", owner_id=ADMIN_OWNER_ID, connection_id="another-connection",
+        ))
+        self.google.end_access(self.account)
+        self._use()
+        self._use()
+        self.send_alert.assert_called_once()
+        body = self.send_alert.call_args.kwargs["body"]
+        self.assertIn("Notifier s1 (s1)", body)
+        self.assertNotIn("s2", body)
+        for private in (
+            self.account.email, _FILE, FILE_NAME, TAB_NAME, *self.google.issued_secrets,
+        ):
+            self.assertNotIn(private, str(self.send_alert.call_args))
+
+    def test_each_time_it_ends_again(self) -> None:
+        self.google.end_access(self.account)
+        self._use()
+        self._reconnect()
+        self.google.end_access(self.account)
+        self._use()
+        self.assertEqual(self.send_alert.call_count, 2)
+
+    def test_sent_while_no_lock_is_held(self) -> None:
+        held: list[int] = []
+
+        def send(**_: str) -> str:
+            held.append(len(self.connections._locks._locks))
+            return "sent"
+
+        self.send_alert.side_effect = send
+        self.google.end_access(self.account)
+        self._use()
+        self.assertEqual(held, [0])
+
+    def test_of_a_user_without_an_address_is_logged_and_not_sent(self) -> None:
+        """Never to the host's mailbox, which another person reads."""
+        connection_id = self.connect_account(USER_OWNER_ID)
+        self.google.end_access(self.account)
+        with self.assertLogs("deliveries.trade_queue", logging.WARNING):
+            self._use(USER_OWNER_ID, connection_id)
+        # And not again every hour.
+        with self.assertNoLogs("deliveries.trade_queue", logging.WARNING):
+            self.connections.tell_owners_of_untold_endings()
+        self.send_alert.assert_not_called()
+
+    def test_that_could_not_be_sent_is_sent_later(self) -> None:
+        for result in ("failed", "suppressed"):
+            with self.subTest(result):
+                self.send_alert.reset_mock()
+                self.send_alert.return_value = result
+                self.google.end_access(self.account)
+                self._use()
+                self.connections.tell_owners_of_untold_endings()
+                self.assertEqual(self.send_alert.call_count, 2)
+                self.send_alert.return_value = "sent"
+                self.connections.tell_owners_of_untold_endings()
+                self.connections.tell_owners_of_untold_endings()
+                self.assertEqual(self.send_alert.call_count, 3)
+                self._reconnect()
+
+    def test_that_is_no_longer_true_is_dropped(self) -> None:
+        for repair in (
+            self._reconnect,
+            lambda: self.connections.disconnect(ADMIN_OWNER_ID, self.connection_id),
+        ):
+            self.send_alert.return_value = "failed"
+            self.google.end_access(self.account)
+            self._use()
+            repair()
+            self.send_alert.reset_mock()
+            self.connections.tell_owners_of_untold_endings()
+            self.connections.tell_owners_of_untold_endings()
+            self.send_alert.assert_not_called()
+
+    def test_notifiers_that_cannot_be_read_do_not_stop_it(self) -> None:
+        self.google.end_access(self.account)
+        with unittest.mock.patch(
+            "integrations.google.connections.list_notifiers_of_connection",
+            side_effect=StoreCorruptError("ZZ-TEXT"),
+        ), self.assertLogs("google.connections", logging.ERROR) as logs:
+            self._use()
+        self.send_alert.assert_called_once()
+        self.assertNotIn("ZZ-TEXT", f"{logs.output}{self.send_alert.call_args}")
+
+
+class TestCheckFiles(GoogleConnectionsTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.connection_id = self.connect_account()
+        self.file_ids = [_FILE]
+        for number in range(2):
+            file_id = f"file-id-000000000{number}"
+            self.account.add_file(file_id)
+            self.account.picked.add(file_id)
+            self.file_ids.append(file_id)
+        self.google.calls.clear()
+
+    def _check(self) -> dict[str, str | None]:
+        return self.connections.check_files(ADMIN_OWNER_ID, self.connection_id, self.file_ids)
+
+    def test_says_why_a_file_is_refused_and_goes_on(self) -> None:
+        self.account.picked.discard(self.file_ids[1])
+        checked = self._check()
+        self.assertEqual(list(checked), self.file_ids)
+        self.assertEqual((checked[self.file_ids[0]], checked[self.file_ids[2]]), (None, None))
+        self.assertIn("Choose the file again", checked[self.file_ids[1]] or "")
+
+    def test_stops_when_google_gives_no_usable_answer(self) -> None:
+        for answer in (httpx.ReadTimeout("slow"), drive_error(403, "accessNotConfigured")):
+            with self.subTest(str(answer)):
+                self.google.calls.clear()
+                self.google.answer("file", answer)
+                self.assertEqual(self._check(), {})
+                self.assertEqual(self.google.calls["file"], 1)
+
+    def test_the_time_is_for_all_of_them(self) -> None:
+        with unittest.mock.patch("integrations.google.connections._FILE_CHECKS_LIMIT_S", 0.0):
+            self.assertEqual(self._check(), {})
+        self.assertEqual(self.google.calls["file"], 0)
+
+    def test_connection_of_another_user_is_not_found(self) -> None:
+        with self.assertRaises(ConnectionNotFoundError):
+            self.connections.check_files(USER_OWNER_ID, self.connection_id, self.file_ids)
+        self.assertEqual(self.google.calls.total(), 0)
 
 
 class TestGetSpreadsheetTabs(GoogleConnectionsTestCase):

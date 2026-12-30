@@ -79,6 +79,17 @@ class ConnectionEndedError(GoogleError):
     """The user must reconnect this Google account."""
 
 
+class ConnectionJustEndedError(ConnectionEndedError):
+    """This request found that Google ended the access, and recorded it.
+
+    Raised once for each time an access ends.
+    """
+
+    def __init__(self, connection_id: str) -> None:
+        super().__init__("the connection has ended")
+        self.connection_id = connection_id
+
+
 class WrongAccountError(GoogleError):
     """The user reconnected with another Google account than the connection's."""
 

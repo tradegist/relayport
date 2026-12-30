@@ -47,6 +47,22 @@ class TestBuildSignInAddress(unittest.TestCase):
         parameters = self._parameters(has_file_picker=False, email=None)
         self.assertFalse({"trigger_onepick", "mimetypes", "login_hint"} & set(parameters))
 
+    def test_files_that_are_offered(self) -> None:
+        address = build_sign_in_address(
+            CLIENT, return_address=RETURN_ADDRESS, state="s", code_challenge="c",
+            has_file_picker=True, offered_file_ids=["file-1", "file-2"], email=None,
+        )
+        parameters = parse_qs(urlsplit(address).query)
+        self.assertEqual(
+            {name: parameters.get(name) for name in (
+                "trigger_onepick", "file_ids", "allow_multiple", "mimetypes",
+            )},
+            {
+                "trigger_onepick": ["true"], "file_ids": ["file-1,file-2"],
+                "allow_multiple": ["true"], "mimetypes": None,
+            },
+        )
+
     def test_code_challenge_is_the_one_of_the_standard(self) -> None:
         # RFC 7636, appendix B.
         self.assertEqual(

@@ -1,0 +1,70 @@
+"""Unit tests for finding the notifiers that write through a Google account."""
+
+from integrations.google.account_notifiers import (
+    MAX_FILES_OF_A_RECONNECTION,
+    find_files_to_ask_for,
+    list_notifiers_by_connection,
+    list_notifiers_of_connection,
+)
+from integrations.google.test_connections import GoogleConnectionsTestCase
+from relay_core.console_db.connection import connect
+from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
+from relay_core.console_db.test_support import ADMIN_OWNER_ID, USER_OWNER_ID
+from relay_core.notifier.google_sheet.test_support import make_record
+
+
+class TestListNotifiers(GoogleConnectionsTestCase):
+    def test_by_connection_and_of_one_owner(self) -> None:
+        for notifier_id, owner_id, connection_id in (
+            ("s1", ADMIN_OWNER_ID, "c1"), ("s2", ADMIN_OWNER_ID, "c2"),
+            ("s3", ADMIN_OWNER_ID, "c1"), ("s4", USER_OWNER_ID, "c1"),
+        ):
+            self.store_notifier(make_record(
+                notifier_id, owner_id=owner_id, connection_id=connection_id,
+            ))
+        found = {
+            connection_id: [notifier.id for notifier in notifiers]
+            for connection_id, notifiers in list_notifiers_by_connection(ADMIN_OWNER_ID).items()
+        }
+        self.assertEqual(found, {"c1": ["s1", "s3"], "c2": ["s2"]})
+        self.assertEqual(
+            [notifier.id for notifier in list_notifiers_of_connection(USER_OWNER_ID, "c1")],
+            ["s4"],
+        )
+        self.assertEqual(list_notifiers_of_connection(USER_OWNER_ID, "c2"), [])
+
+    def test_webhooks_are_left_out(self) -> None:
+        with connect() as conn:
+            OwnedNotifiers(conn, ADMIN_OWNER_ID).insert_notifier(NotifierRow(
+                id="w1", owner_id=ADMIN_OWNER_ID, type="webhook", name="Webhook", enabled=True,
+                relays=None, settings_json='{"url": "https://example.com/hook"}',
+                secrets_json='{"secret": "test-signing-secret-value"}',
+                created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+            ))
+        self.assertEqual(list_notifiers_by_connection(ADMIN_OWNER_ID), {})
+
+
+class TestFindFilesToAskFor(GoogleConnectionsTestCase):
+    def test_each_once_and_those_of_enabled_notifiers_first(self) -> None:
+        notifiers = [
+            make_record(owner_id=ADMIN_OWNER_ID, file_id=file_id, enabled=enabled)
+            for file_id, enabled in (
+                ("paused", False), ("both", False), ("first", True), ("both", True),
+                ("first", True),
+            )
+        ]
+        self.assertEqual(find_files_to_ask_for(notifiers), ["first", "both", "paused"])
+
+    def test_not_more_than_the_limit(self) -> None:
+        notifiers = [
+            make_record(owner_id=ADMIN_OWNER_ID, file_id=f"file-{number}")
+            for number in range(MAX_FILES_OF_A_RECONNECTION + 1)
+        ]
+        self.assertEqual(
+            find_files_to_ask_for(notifiers),
+            [f"file-{number}" for number in range(MAX_FILES_OF_A_RECONNECTION)],
+        )
+
+
+# The tests of the imported base class run in its own module.
+del GoogleConnectionsTestCase

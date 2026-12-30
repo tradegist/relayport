@@ -1,7 +1,8 @@
 """Keeps the Google connections nobody used for a week alive.
 
 Google ends a refresh token that was not used for six months. Using each
-one weekly also finds a connection that ended, before a trade needs it.
+one weekly also finds a connection that ended, before a trade needs it. The
+same look sends the emails about an ended access that could not be sent.
 """
 
 import asyncio
@@ -55,6 +56,7 @@ def refresh_quiet_connections(
     ago first, so that connections that keep failing cannot stop every look
     before it reaches the rest.
     """
+    connections.tell_owners_of_untold_endings()
     refreshed_before = int(clock()) - QUIET_AFTER_S
     with connect() as conn:
         quiet = list_quiet_google_connections_of_all_owners(

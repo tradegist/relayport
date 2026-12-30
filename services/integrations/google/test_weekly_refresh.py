@@ -51,6 +51,17 @@ class TestRefreshQuietConnections(GoogleConnectionsTestCase):
         self.assertIsNotNone(self.stored(USER_OWNER_ID)[0].ended_at)
         self.assertEqual(self._run(), 0)
 
+    def test_owner_is_told_of_an_ended_access_at_this_look_or_the_next(self) -> None:
+        self.connect_account()
+        self.now += QUIET_AFTER_S + 1
+        self.google.end_access(self.account)
+        self.send_alert.return_value = "failed"
+        self._run()
+        self.send_alert.return_value = "sent"
+        for expected_count in (2, 2):
+            self._run()
+            self.assertEqual(self.send_alert.call_count, expected_count)
+
     def test_stops_when_google_is_down(self) -> None:
         self._connect_quiet_accounts(6)
         self.google.answer("refresh", httpx.ReadTimeout("slow"))

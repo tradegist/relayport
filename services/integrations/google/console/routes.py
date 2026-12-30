@@ -2,7 +2,7 @@
 
     POST   /google/sign-in                              — start a sign-in: returns Google's address
     POST   /google/sign-in/complete                     — finish it with what Google returned
-    GET    /google/connections                          — the caller's Google accounts
+    GET    /google/connections                          — the caller's Google accounts and their notifiers
     DELETE /google/connections/{id}                     — disconnect one
     POST   /google/connections/{id}/sheets/get-tabs     — check a spreadsheet and list its tabs
 
@@ -20,8 +20,12 @@ from dataclasses import dataclass
 
 from aiohttp import web
 
+from integrations.google.account_notifiers import (
+    find_files_to_ask_for,
+    list_notifiers_by_connection,
+    list_notifiers_of_connection_if_readable,
+)
 from integrations.google.connections import GoogleConnections, SignInCode
-from integrations.google.drive import Spreadsheet
 from integrations.google.errors import FileRefusedError, GoogleNotConfiguredError
 from integrations.google.oauth import build_code_challenge, build_sign_in_address
 from relay_core.console.api import (
@@ -41,19 +45,22 @@ from relay_core.console.auth.middleware import SESSION_REQUEST_KEY, get_signed_i
 from relay_core.console.google_calls import FILE_CHECK_LIMIT_MESSAGE
 from relay_core.console.models import (
     GoogleConnectionListResponse,
-    GoogleConnectionView,
     GoogleSignInComplete,
     GoogleSignInRequest,
-    GoogleSignInResult,
     GoogleSignInStarted,
-    GoogleSpreadsheet,
     GoogleTab,
     GoogleTabsRequest,
     GoogleTabsResponse,
 )
 from relay_core.console.state import CONSOLE_STATE_KEY
-from relay_core.console_db.google_connections import GoogleConnectionRow
+from relay_core.owner_id import OwnerId
 
+from .completed_sign_ins import (
+    complete_reconnection,
+    complete_spreadsheet_choice,
+    to_connection_view,
+    to_spreadsheet_view,
+)
 from .error_mapping import SIGN_IN_NOT_VALID, google_errors_as_api_errors
 from .pending_sign_ins import (
     SIGN_IN_LIFETIME_S,
@@ -110,23 +117,31 @@ def _get_requester(request: web.Request) -> SignInRequester:
     )
 
 
-def _to_view(row: GoogleConnectionRow) -> GoogleConnectionView:
-    return GoogleConnectionView(
-        id=row.id,
-        email=row.email,
-        createdAt=to_iso(row.created_at),
-        connectedAt=to_iso(row.connected_at),
-        endedAt=None if row.ended_at is None else to_iso(row.ended_at),
-    )
+def _list_connections_sync(
+    connections: GoogleConnections, owner_id: OwnerId,
+) -> GoogleConnectionListResponse:
+    notifiers = list_notifiers_by_connection(owner_id)
+    return GoogleConnectionListResponse(connections=[
+        to_connection_view(row, notifiers.get(row.id, []))
+        for row in connections.list_connections(owner_id)
+    ])
 
 
-def _to_spreadsheet(spreadsheet: Spreadsheet) -> GoogleSpreadsheet:
-    return GoogleSpreadsheet(id=spreadsheet.id, name=spreadsheet.name)
+def _find_files_to_offer_sync(owner_id: OwnerId, connection_id: str) -> list[str]:
+    """No file when the notifiers cannot be read: the account can still be repaired."""
+    return find_files_to_ask_for(list_notifiers_of_connection_if_readable(
+        owner_id, connection_id,
+        consequence="the reconnection starts without offering their files",
+    ))
 
 
 @_google_handler
 async def handle_sign_in(request: web.Request) -> web.StreamResponse:
-    """POST /google/sign-in — return the address of Google's sign-in page."""
+    """POST /google/sign-in — return the address of Google's sign-in page.
+
+    To reconnect an account, Google's window offers the files of its
+    notifiers. Without any, or when they cannot be read, the user only signs in.
+    """
     state = request.app[_GOOGLE_STATE_KEY]
     settings = _require_settings(state)
     requester = _get_requester(request)
@@ -142,6 +157,11 @@ async def handle_sign_in(request: web.Request) -> web.StreamResponse:
         )
         email = row.email
     is_reconnect = body.purpose == "reconnect"
+    offered_file_ids: list[str] = []
+    if is_reconnect and body.connectionId is not None:
+        offered_file_ids = await asyncio.to_thread(
+            _find_files_to_offer_sync, requester.owner_id, body.connectionId,
+        )
     now = time.monotonic()
     expires_at = int(time.time()) + SIGN_IN_LIFETIME_S
     oauth_state, pending = state.pending_sign_ins.start(
@@ -153,7 +173,8 @@ async def handle_sign_in(request: web.Request) -> web.StreamResponse:
             return_address=settings.return_address,
             state=oauth_state,
             code_challenge=build_code_challenge(pending.verifier),
-            has_file_picker=not is_reconnect,
+            has_file_picker=not is_reconnect or bool(offered_file_ids),
+            offered_file_ids=offered_file_ids,
             email=email,
         ),
         expiresAt=to_iso(expires_at),
@@ -180,30 +201,27 @@ async def handle_sign_in_complete(request: web.Request) -> web.StreamResponse:
         return_address=settings.return_address, began_at=pending.began_at,
     )
     if pending.reconnected_id is not None:
-        row = await request.app[CONSOLE_STATE_KEY].google_calls.start(
-            owner_id, state.connections.reconnect_account, owner_id, code,
+        return json_response(await request.app[CONSOLE_STATE_KEY].google_calls.start(
+            owner_id, complete_reconnection, state.connections, owner_id, code,
             connection_id=pending.reconnected_id,
-        )
-        return json_response(GoogleSignInResult(connection=_to_view(row), spreadsheet=None))
+        ))
     if body.fileId is None:
         raise FileRefusedError("No Google Sheet was chosen. Start again and choose one")
-    row, spreadsheet = await request.app[CONSOLE_STATE_KEY].google_calls.start(
-        owner_id, state.connections.connect_account, owner_id, code, file_id=body.fileId,
-    )
-    return json_response(GoogleSignInResult(
-        connection=_to_view(row), spreadsheet=_to_spreadsheet(spreadsheet),
+    return json_response(await request.app[CONSOLE_STATE_KEY].google_calls.start(
+        owner_id, complete_spreadsheet_choice, state.connections, owner_id, code,
+        file_id=body.fileId,
     ))
 
 
 @_google_handler
 async def handle_list_connections(request: web.Request) -> web.StreamResponse:
-    """GET /google/connections — the caller's Google accounts, oldest first."""
+    """GET /google/connections — the caller's Google accounts, oldest first.
+
+    Each names the notifiers that write with it.
+    """
     state = request.app[_GOOGLE_STATE_KEY]
-    rows = await asyncio.to_thread(
-        state.connections.list_connections, get_signed_in_owner_id(request),
-    )
-    return json_response(GoogleConnectionListResponse(
-        connections=[_to_view(row) for row in rows],
+    return json_response(await asyncio.to_thread(
+        _list_connections_sync, state.connections, get_signed_in_owner_id(request),
     ))
 
 
@@ -254,7 +272,7 @@ async def handle_get_tabs(request: web.Request) -> web.StreamResponse:
         owner_id, request.match_info["connection_id"], body.fileId,
     )
     return json_response(GoogleTabsResponse(
-        spreadsheet=_to_spreadsheet(spreadsheet),
+        spreadsheet=to_spreadsheet_view(spreadsheet),
         tabs=[
             GoogleTab(
                 id=tab.id, title=tab.title, isHidden=tab.is_hidden, isProtected=tab.is_protected,

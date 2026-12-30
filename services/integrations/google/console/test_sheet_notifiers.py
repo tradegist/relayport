@@ -11,10 +11,12 @@ import threading
 import time
 import unittest.mock
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from aiohttp import ClientResponse
 
+from integrations.google.console import routes as google_routes
 from integrations.google.console.test_routes import (
     CONNECTIONS_PATH,
     EMAIL,
@@ -22,6 +24,7 @@ from integrations.google.console.test_routes import (
     GoogleRoutesTestCase,
 )
 from integrations.google.test_support import drive_error, sheets_error
+from integrations.google.user_messages import FILE_NOT_CHECKED
 from relay_core.console.google_calls import MAX_CALLS_PER_OWNER, MAX_FILE_CHECKS_PER_MINUTE
 from relay_core.console.notifiers.google_sheet_checks import MAX_SHEET_CHANGES_PER_MINUTE
 from relay_core.console.sandbox_code.code_runs import MAX_CONCURRENT_CODE_RUNS
@@ -32,7 +35,7 @@ from relay_core.console.test_support import (
     USER_PASSWORD,
 )
 from relay_core.console_db.connection import connect
-from relay_core.console_db.notifiers import OwnedNotifiers
+from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
 from relay_core.deliveries.store import DeliveryKey
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
@@ -40,7 +43,8 @@ from relay_core.deliveries.trade_queue.test_support import make_trades
 from relay_core.integration import Integration
 from relay_core.main import register_integrations_with_notifiers
 from relay_core.notifier.google_sheet.sheet_access import register_sheet_access
-from relay_core.notifier.google_sheet.test_support import CODE, FakeCodeRuns
+from relay_core.notifier.google_sheet.test_support import CODE, FakeCodeRuns, make_record
+from relay_core.notifier.records import row_from_record
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.user_code_sandbox.client import (
@@ -408,6 +412,154 @@ class TestDisconnectedAccount(_SheetRoutesTestCase):
         await self.assert_field_error(resp, "settings.connectionId", "not connected")
 
 
+class TestReconnectedAccount(_SheetRoutesTestCase):
+    """An account with notifiers whose access Google ended."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.account.add_file(_OTHER_FILE)
+        self.account.picked.add(_OTHER_FILE)
+        self.first = await self.create_sheet(name="First")
+        self.second = await self.create_sheet(
+            name="Second", enabled=False, settings=self.settings(fileId=_OTHER_FILE),
+        )
+        self.google.end_access(self.account)
+
+    async def _start(self) -> str:
+        return await self.start(
+            self.auth, {"purpose": "reconnect", "connectionId": self.connection_id},
+        )
+
+    async def _complete(self, address: str, *offered_file_ids: str) -> dict[str, Any]:
+        resp = await self.complete(self.auth, self.google.sign_in(
+            address, self.account, offered_file_ids=offered_file_ids,
+        ))
+        self.assertEqual(resp.status, 200, await resp.text())
+        result: dict[str, Any] = await resp.json()
+        return result
+
+    async def test_google_offers_the_files_and_each_is_checked(self) -> None:
+        self.account.picked.clear()
+        address = await self._start()
+        self.assertEqual(
+            parse_qs(urlsplit(address).query)["file_ids"], [f"{FILE_ID},{_OTHER_FILE}"],
+        )
+        result = await self._complete(address, FILE_ID, _OTHER_FILE)
+        self.assertEqual(result["fileProblems"], [])
+        self.assertEqual(result["connection"]["notifiers"], [
+            {"id": self.first["id"], "name": "First"},
+            {"id": self.second["id"], "name": "Second"},
+        ])
+        self.assertEqual(self.google.calls["file"], 2)
+
+    async def test_file_that_was_left_out_is_to_be_chosen_again(self) -> None:
+        self.account.picked.clear()
+        result = await self._complete(await self._start(), FILE_ID)
+        (problem,) = result["fileProblems"]
+        self.assertIn("Choose the file again", problem.pop("message"))
+        self.assertEqual(problem, {
+            "notifierId": self.second["id"], "notifierName": "Second", "wasChecked": True,
+        })
+
+    async def test_google_without_an_answer_leaves_the_account_reconnected(self) -> None:
+        self.google.answer("file", httpx.ReadTimeout("slow"))
+        result = await self._complete(await self._start(), FILE_ID, _OTHER_FILE)
+        self.assertIsNone(result["connection"]["endedAt"])
+        self.assertEqual(
+            [(problem["notifierName"], problem["wasChecked"], problem["message"])
+             for problem in result["fileProblems"]],
+            [(name, False, FILE_NOT_CHECKED) for name in ("First", "Second")],
+        )
+        (connection,) = await self.list_connections(self.auth)
+        self.assertIsNone(connection["endedAt"])
+
+    async def test_waiting_trades_are_due_at_once(self) -> None:
+        key = self.queue_trades(self.first["id"])
+        now = int(time.time())
+        with connect_deliveries_db() as conn:
+            queue = OwnedTradeQueue(conn, self.admin_owner_id)
+            queue.record_failure(
+                key, error="Google access ended", owner_detail="", next_attempt_at=now + 9999,
+                try_round=0, now=now,
+            )
+        await self._complete(await self._start(), FILE_ID, _OTHER_FILE)
+        with connect_deliveries_db() as conn:
+            ((next_attempt_at,),) = conn.execute("SELECT next_attempt_at FROM deliveries")
+        self.assertLess(next_attempt_at, now + 60)
+
+    async def test_notifier_that_cannot_be_read_leaves_the_account_reconnected(self) -> None:
+        address = await self._start()
+        self._store_notifier_that_cannot_be_read()
+        with self.assertLogs("google.account_notifiers", level="ERROR") as logs:
+            result = await self._complete(address, FILE_ID, _OTHER_FILE)
+        self.assertIsNone(result["connection"]["endedAt"])
+        self.assertEqual((result["connection"]["notifiers"], result["fileProblems"]), ([], []))
+        self.assertEqual(self.google.calls["file"], 0)
+        (line,) = logs.output
+        self.assertIn(f"{self.connection_id}: its notifiers could not be read", line)
+        self.assertIn("(StoreCorruptError) — the connection is stored", line)
+        self.assertNotIn("unreadable", line)
+
+    async def test_notifier_that_cannot_be_read_starts_a_reconnection_without_files(self) -> None:
+        self._store_notifier_that_cannot_be_read()
+        with self.assertLogs("google.account_notifiers", level="ERROR") as logs:
+            address = await self._start()
+        parameters = parse_qs(urlsplit(address).query)
+        self.assertNotIn("file_ids", parameters)
+        self.assertNotIn("trigger_onepick", parameters)
+        self.assertEqual(parameters["login_hint"], [EMAIL])
+        (line,) = logs.output
+        self.assertIn(f"{self.connection_id}: its notifiers could not be read", line)
+        self.assertIn("(StoreCorruptError) — the reconnection starts without", line)
+        self.assertNotIn("unreadable", line)
+        resp = await self.client.get(CONNECTIONS_PATH, headers=self.auth)
+        self.assertEqual(resp.status, 500, await resp.text())
+
+    async def test_notifier_that_cannot_be_read_leaves_a_chosen_file_connected(self) -> None:
+        back = await self.go_to_google(self.auth)
+        self._store_notifier_that_cannot_be_read()
+        with self.assertLogs("google.account_notifiers", level="ERROR"):
+            resp = await self.complete(self.auth, back)
+        self.assertEqual(resp.status, 200, await resp.text())
+        result = await resp.json()
+        self.assertIsNone(result["connection"]["endedAt"])
+        self.assertEqual(result["spreadsheet"]["id"], FILE_ID)
+        self.assertEqual((result["connection"]["notifiers"], result["fileProblems"]), ([], []))
+
+    def _store_notifier_that_cannot_be_read(self) -> None:
+        with connect(self.db_path) as conn:
+            OwnedNotifiers(conn, self.admin_owner_id).insert_notifier(NotifierRow(
+                id="unreadable", owner_id=self.admin_owner_id, type="no_such_type",
+                name="Unreadable", enabled=True, relays=None, settings_json="{}",
+                secrets_json="{}", created_at="2026-01-01T00:00:00Z",
+                updated_at="2026-01-01T00:00:00Z",
+            ))
+
+    async def test_nothing_private_is_logged_or_emailed(self) -> None:
+        with self.assertLogs(level="DEBUG") as logs:
+            await self.client.get(CONNECTIONS_PATH, headers=self.auth)
+            # A new relay process: no token is in memory.
+            self.app[google_routes._GOOGLE_STATE_KEY].connections._access_tokens.clear()
+            resp = await self.client.post(
+                f"{CONNECTIONS_PATH}/{self.connection_id}/sheets/get-tabs",
+                json={"fileId": FILE_ID}, headers=self.auth,
+            )
+            self.assertEqual(resp.status, 409)
+            self.account.picked.clear()
+            await self._complete(await self._start(), FILE_ID)
+        self.send_alert.assert_called_once()
+        said = [
+            line for line in logs.output if ":httpx:" not in line and ":httpcore" not in line
+        ]
+        self.assertTrue(any("reconnected" in line for line in said))
+        for line in (*said, str(self.send_alert.call_args)):
+            for private in (
+                CODE, FILE_ID, _OTHER_FILE, "Trades 2026", "Sheet1", EMAIL,
+                *self.google.issued_secrets,
+            ):
+                self.assertNotIn(private, line)
+
+
 class TestLimits(_SheetRoutesTestCase):
     async def test_file_checks_share_their_limit_with_the_lists_of_tabs(self) -> None:
         path = f"{CONNECTIONS_PATH}/{self.connection_id}/sheets/get-tabs"
@@ -606,6 +758,30 @@ class TestSheetsOfAnotherUser(_SheetRoutesTestCase):
         resp = await self.client.post(f"{path}/test", json=body, headers=self.user)
         self.assertFalse((await resp.json())["ok"])
         self.assertEqual((self.google.calls.total(), self.file.rows), (0, {}))
+
+    async def test_notifiers_of_one_user_are_not_named_to_the_other(self) -> None:
+        """Both connected the same Google account."""
+        await self.create_sheet(name="Of the admin")
+        own_id = await self.connect_account(self.user)
+        # No save allows it. A stored one would still not be told to the admin.
+        with connect(self.db_path) as conn:
+            OwnedNotifiers(conn, self.user_owner_id).insert_notifier(row_from_record(make_record(
+                "s9", owner_id=self.user_owner_id, connection_id=self.connection_id,
+                file_id=_OTHER_FILE,
+            )))
+        (users_view,) = await self.list_connections(self.user)
+        self.assertEqual(users_view["notifiers"], [])
+        (admins_view,) = await self.list_connections(self.auth)
+        self.assertEqual([n["name"] for n in admins_view["notifiers"]], ["Of the admin"])
+        address = await self.start(
+            self.auth, {"purpose": "reconnect", "connectionId": self.connection_id},
+        )
+        self.assertEqual(parse_qs(urlsplit(address).query)["file_ids"], [FILE_ID])
+        address = await self.start(self.user, {"purpose": "reconnect", "connectionId": own_id})
+        self.assertNotIn("file_ids", address)
+        resp = await self.complete(self.user, self.google.sign_in(address, self.account))
+        result = await resp.json()
+        self.assertEqual((result["connection"]["notifiers"], result["fileProblems"]), ([], []))
 
     async def test_file_only_another_account_was_given(self) -> None:
         other = self.google.add_account("other@google.example.com")

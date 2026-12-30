@@ -16,6 +16,10 @@ import httpx
 
 from integrations.google import sheet_access
 from integrations.google.connections import GoogleConnections, SignInCode
+from integrations.google.console.completed_sign_ins import (
+    complete_reconnection,
+    complete_spreadsheet_choice,
+)
 from integrations.google.settings import GoogleClient
 from integrations.google.sheet_access import GoogleSheetAccess
 from integrations.google.test_support import (
@@ -26,6 +30,7 @@ from integrations.google.test_support import (
     sheets_error,
     use_fake_google,
 )
+from relay_core.console.models import GoogleSignInResult
 from relay_core.console_db.connection import connect as connect_console_db
 from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.console_db.test_support import ADMIN_ID, USER_ID, insert_user
@@ -116,6 +121,12 @@ class _SheetNotifierTestCase(QueueTestCase):
         sign_in = self.sign_in(account or self.account)
         row, _ = self.connections.connect_account(owner_id, sign_in, file_id=_FILE)
         return row.id
+
+    def reconnect(self) -> GoogleSignInResult:
+        return complete_reconnection(
+            self.connections, OWNER, self.sign_in(self.account),
+            connection_id=self.connection_id,
+        )
 
     def sign_in(self, account: FakeAccount) -> SignInCode:
         return SignInCode(
@@ -262,14 +273,52 @@ class TestTradesThatWait(_SheetNotifierTestCase):
         self.work()
         self.assertEqual((self.states(), self.google.calls["append"]), (["waiting"], 0))
         self.assertEqual(
-            self.email_subjects(), ["[relayport] Notifier s1: a trade could not be written"],
+            self.email_subjects(), ["[relayport] The access to a Google account ended"],
         )
-        self.connections.reconnect_account(
-            OWNER, self.sign_in(self.account), connection_id=self.connection_id,
-        )
-        self.clock.advance(60)
+        result = self.reconnect()
+        self.assertEqual(result.fileProblems, [])
+        # At once: the clock stands still.
         self.work()
         self.assertEqual((self.rows(), self.states()), (_order_ids(2), ["delivered"]))
+
+    def test_choosing_any_file_with_the_account_repairs_it_too(self) -> None:
+        self.google.end_access(self.account)
+        self.start_relay()
+        self.dispatch(self.record, make_trades(2))
+        self.work()
+        complete_spreadsheet_choice(
+            self.connections, OWNER, self.sign_in(self.account), file_id=_FILE,
+        )
+        self.work()
+        self.assertEqual(self.rows(), _order_ids(2))
+
+    def test_file_lost_with_the_access_is_named_and_its_trades_wait_for_it(self) -> None:
+        self.google.end_access(self.account)
+        self.account.picked.clear()
+        self.start_relay()
+        self.dispatch(self.record, make_trades(2))
+        self.work()
+        (problem,) = self.reconnect().fileProblems
+        self.assertEqual((problem.notifierId, problem.wasChecked), ("s1", True))
+        self.work()
+        self.assertEqual(self.states(), ["waiting"])
+        # What is wrong now is another matter than the access.
+        self.assertEqual(len(self.emails), 2)
+        self.account.picked.add(_FILE)
+        self.save()
+        self.work()
+        self.assertEqual(self.rows(), _order_ids(2))
+
+    def test_access_that_ends_during_a_direct_send_is_emailed_once(self) -> None:
+        self.google.end_access(self.account)
+        self.start_relay()
+        record = self.save("s0", keep_unsent_days=0)
+        for _ in range(2):
+            with self.assertRaises(NotificationError):
+                self.dispatch(record, make_trades(1))
+        self.assertEqual(
+            self.email_subjects(), ["[relayport] The access to a Google account ended"],
+        )
 
     def test_account_that_is_disconnected_keeps_them_until_the_sheet_is_chosen_again(self) -> None:
         self.connections.disconnect(OWNER, self.connection_id)

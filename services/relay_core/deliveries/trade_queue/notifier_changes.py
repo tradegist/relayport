@@ -1,11 +1,11 @@
 """What a change to a notifier does to its waiting trades.
 
-Called by the code that saves or deletes a notifier, right after its own
-commit to the console db. The two files cannot be written in one
-transaction, so each function here can fail or be skipped by a crash: the
-upkeep pass then does the same within a minute (deleted notifiers, the days
-a trade is kept), and a failed "try at once" only means the next try comes
-on schedule.
+Called by the code that saves or deletes a notifier, or repairs what it
+writes through, right after its own commit to the console db. The two files
+cannot be written in one transaction, so each function here can fail or be
+skipped by a crash: the upkeep pass then does the same within a minute
+(deleted notifiers, the days a trade is kept), and a failed "try at once"
+only means the next try comes on schedule.
 
 Bound to one owner throughout: nothing here reads another owner's rows.
 """
@@ -28,7 +28,8 @@ def try_waiting_trades_at_once(
 ) -> None:
     """Have the notifier's waiting trades tried now, with its current settings.
 
-    For a queued notifier that was just saved: its owner may have fixed it.
+    For a queued notifier that was just saved, or whose account was connected
+    again: its owner may have fixed it.
     *keep_unsent_days* is how long it now keeps unsent trades, None to leave
     until when they are kept as it is. Blocking (SQLite). Never raises.
     """
@@ -41,7 +42,7 @@ def try_waiting_trades_at_once(
     except (sqlite3.Error, OSError, SchemaVersionError) as exc:
         # The type only: the message can hold a file path.
         log.error(
-            "Notifier %s was saved, but its waiting trades could not be made due (%s) — "
+            "The waiting trades of notifier %s could not be made due (%s) — "
             "they are tried on schedule",
             notifier_id, type(exc).__name__,
         )

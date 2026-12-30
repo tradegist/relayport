@@ -133,7 +133,7 @@ _FAILURES_BEFORE_THE_WRITE = [
              "not_sent", "deployment", "refuses this RelayPort",
              "Google: HTTP 403 accessNotConfigured", is_reported=True),
     _Failure("the access ended", lambda test: test.google.end_access(test.account),
-             "not_sent", "destination", "Reconnect it", "Google access ended"),
+             "not_sent", "destination", "Reconnect it", "Google access ended", is_reported=True),
     _Failure("the account was disconnected",
              lambda test: test.connections.disconnect(ADMIN_OWNER_ID, test.connection_id),
              "not_sent", "destination", "Choose the Google Sheet again",
