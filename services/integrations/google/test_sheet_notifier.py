@@ -123,10 +123,27 @@ class _SheetNotifierTestCase(QueueTestCase):
         return row.id
 
     def reconnect(self) -> GoogleSignInResult:
-        return complete_reconnection(
+        result = complete_reconnection(
             self.connections, OWNER, self.sign_in(self.account),
             connection_id=self.connection_id,
         )
+        self.catch_up_with_real_time()
+        return result
+
+    def choose_file(self) -> None:
+        complete_spreadsheet_choice(
+            self.connections, OWNER, self.sign_in(self.account), file_id=_FILE,
+        )
+        self.catch_up_with_real_time()
+
+    def catch_up_with_real_time(self) -> None:
+        """Bring the worker's clock up to the real second.
+
+        The relay reads the real time for what it queues and for what it makes
+        due, which can be a second later than the worker's clock: the worker
+        would not find it due yet.
+        """
+        self.clock.now = max(self.clock.now, int(time.time()))
 
     def sign_in(self, account: FakeAccount) -> SignInCode:
         return SignInCode(
@@ -162,9 +179,7 @@ class _SheetNotifierTestCase(QueueTestCase):
             relay_id=IBKR, owner_id=record.owner_id,
             record_deliveries=send_kind == "regular", send_kind=send_kind,
         )
-        # notify() reads the real time, which can be a second later than the
-        # start of the test: what it queued would not be due yet.
-        self.clock.now = max(self.clock.now, int(time.time()))
+        self.catch_up_with_real_time()
 
     def work(self) -> None:
         self.work_until_idle(self.worker)
@@ -277,7 +292,7 @@ class TestTradesThatWait(_SheetNotifierTestCase):
         )
         result = self.reconnect()
         self.assertEqual(result.fileProblems, [])
-        # At once: the clock stands still.
+        # At once: no wait for the next try on schedule.
         self.work()
         self.assertEqual((self.rows(), self.states()), (_order_ids(2), ["delivered"]))
 
@@ -286,9 +301,7 @@ class TestTradesThatWait(_SheetNotifierTestCase):
         self.start_relay()
         self.dispatch(self.record, make_trades(2))
         self.work()
-        complete_spreadsheet_choice(
-            self.connections, OWNER, self.sign_in(self.account), file_id=_FILE,
-        )
+        self.choose_file()
         self.work()
         self.assertEqual(self.rows(), _order_ids(2))
 
