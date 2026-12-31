@@ -88,13 +88,16 @@ class TestRunChecks(unittest.TestCase):
     def setUp(self) -> None:
         self.steps: list[str] = []
         self.failing_step = ""
+        self.rewriting_step = ""
+        self.dirty_from_the_start = False
 
     def _fake_run(self, cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
         step = " ".join(cmd)
         if step == "git rev-parse --abbrev-ref HEAD":
             return subprocess.CompletedProcess(cmd, 0, stdout="main\n")
         if step == "git status --porcelain":
-            return subprocess.CompletedProcess(cmd, 0, stdout="")
+            dirty = self.dirty_from_the_start or self.rewriting_step in self.steps
+            return subprocess.CompletedProcess(cmd, 0, stdout=" M README.md\n" if dirty else "")
         self.steps.append(step)
         if step == self.failing_step:
             raise subprocess.CalledProcessError(1, cmd)
@@ -125,6 +128,22 @@ class TestRunChecks(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     self._run(skip_e2e=False)
                 self.assertEqual(self.steps[-1], failing_step)
+
+    def test_uncommitted_changes_stop_the_deploy_before_any_check(self) -> None:
+        self.dirty_from_the_start = True
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            self._run(skip_e2e=False)
+        self.assertIn("uncommitted changes", stderr.getvalue())
+        self.assertEqual(self.steps, [])
+
+    def test_files_rewritten_by_lint_stop_the_deploy(self) -> None:
+        self.rewriting_step = "make lint"
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+            self._run(skip_e2e=False)
+        self.assertIn(" M README.md", stderr.getvalue())
+        self.assertEqual(self.steps, ["make typecheck", "make lint"])
 
 
 class TestSyncLocalFiles(unittest.TestCase):

@@ -37,8 +37,18 @@ def _test_subprocess_env(cfg: CoreConfig) -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in cfg.test_env_strip}
 
 
+def _uncommitted_changes(cfg: CoreConfig) -> str:
+    """Return git's short status of the working tree, empty when it is clean."""
+    return subprocess.run(
+        ["git", "status", "--porcelain"],
+        capture_output=True, text=True, check=True, cwd=cfg.project_dir,
+    ).stdout.rstrip()
+
+
 def _run_checks(skip_e2e: bool) -> None:
-    """Run pre-deploy checks: branch, clean tree, typecheck, tests, E2E, build."""
+    """Run pre-deploy checks: branch, clean tree (before and after lint), typecheck,
+    lint, tests, E2E, build.
+    """
     cfg = config()
 
     # Must be on main branch
@@ -50,11 +60,7 @@ def _run_checks(skip_e2e: bool) -> None:
         die(f"Cannot sync: on branch '{branch}', switch to 'main' first")
 
     # Working tree must be clean
-    dirty = subprocess.run(
-        ["git", "status", "--porcelain"],
-        capture_output=True, text=True, check=True, cwd=cfg.project_dir,
-    ).stdout.strip()
-    if dirty:
+    if _uncommitted_changes(cfg):
         die("Cannot sync: uncommitted changes — commit or stash first")
 
     test_env = _test_subprocess_env(cfg)
@@ -64,6 +70,13 @@ def _run_checks(skip_e2e: bool) -> None:
 
     print("Running linter...")
     subprocess.run(["make", "lint"], check=True, cwd=cfg.project_dir, env=test_env)
+
+    # `make lint` formats files: rsync would ship them as rewritten, under the
+    # SHA of a commit that does not contain them.
+    rewritten = _uncommitted_changes(cfg)
+    if rewritten:
+        die("Cannot sync: files changed while the checks ran (`make lint` formats files) "
+            f"— commit them first:\n{rewritten}")
 
     print("Running unit tests...")
     subprocess.run(["make", "test"], check=True, cwd=cfg.project_dir, env=test_env)

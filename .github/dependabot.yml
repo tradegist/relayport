@@ -69,6 +69,11 @@ updates:
       user-code-sandbox:
         patterns:
           - "*"
+    ignore:
+      # Bumped manually, here and in the web console, together with
+      # PRETTIER_VERSION in ibkr_bridge's Makefile: both repos must format
+      # Markdown with the same version.
+      - dependency-name: "prettier"
     commit-message:
       prefix: "deps"
     labels:
@@ -84,6 +89,9 @@ updates:
       console:
         patterns:
           - "*"
+    ignore:
+      # Bumped manually, see the user code sandbox's entry above.
+      - dependency-name: "prettier"
     commit-message:
       prefix: "deps"
     labels:

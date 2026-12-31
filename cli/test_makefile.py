@@ -16,3 +16,14 @@ class TestComposeCommands(unittest.TestCase):
         for command in commands:
             with self.subTest(command=command):
                 self.assertRegex(command, r"^docker compose -f docker-compose\.yml ")
+
+
+class TestMarkdownFormat(unittest.TestCase):
+    def test_skips_a_tracked_file_that_was_deleted(self) -> None:
+        """git still lists it until the deletion is staged, and Prettier fails on it."""
+        makefile = (PROJECT_DIR / "Makefile").read_text()
+        commands = re.findall(r"^.*/prettier --write .*$", makefile, flags=re.MULTILINE)
+        self.assertTrue(commands)
+        for command in commands:
+            with self.subTest(command=command):
+                self.assertIn(" --no-error-on-unmatched-pattern", command)
