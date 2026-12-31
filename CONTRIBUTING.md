@@ -319,7 +319,7 @@ make typecheck   # strict mypy checking, plus tsc
 make lint        # run ruff, plus Prettier and ESLint on the web console and the user code sandbox, and Prettier on the Markdown files
 ```
 
-`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it, and every Markdown file of the repo (`make markdown-format`, with Prettier's defaults, which is what an editor that formats on save applies) — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted code cannot pass. A second CI job runs `make user-code-sandbox-attack`, also once a week, because a new version of the base image can come out while nothing changes here; the rest of the E2E tests run only on your machine.
+`make lint` **formats** the web console (`services/console_ui/`) and the user code sandbox (`services/user_code_sandbox/`) with Prettier before linting it, and every Markdown file of the repo (`make markdown-format`, with the settings in the root `.prettierrc`, which an editor that formats on save applies too) — it rewrites files, so run it before you commit. CI runs lint, typecheck and tests and then fails if any tracked file changed, so a pull request with unformatted code cannot pass. A second CI job runs `make user-code-sandbox-attack`, also once a week, because a new version of the base image can come out while nothing changes here; the rest of the E2E tests run only on your machine.
 
 Node.js 24.12 or later is needed for the web console and the user code sandbox. Their packages are installed on first use.
 

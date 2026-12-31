@@ -88,7 +88,7 @@ Controlled by `DEPLOY_MODE` in `.env.droplet` (required, validated before any de
 ## Deployment Model (MANDATORY)
 
 - **`make sync LOCAL_FILES=1` uses rsync** to transfer files from the local working tree to `/opt/relayport/` on the droplet. Does NOT use git on the droplet — no clone, no deploy keys, no GitHub access needed from the server.
-- **Guards:** Must be on `main` branch with a clean working tree. Ensures rsync deploys a known committed state.
+- **Guards:** Must be on `main` branch with a clean working tree. Ensures rsync deploys a known committed state. `_run_checks` looks at the tree again after `make lint`, which formats files: if any changed, the deploy stops and names them, to be committed first.
 - **`--delete` flag:** rsync removes files on the droplet that no longer exist locally. Correct for renames/deletions, dangerous for server-generated files.
 - **Invariant: the project directory (`/opt/relayport/`) contains only source files.** No service or container may write into the project directory. All runtime-generated data (databases, caches, logs, certificates) MUST use Docker named volumes (`dedup-data:/data/dedup`, `relay-meta:/data/meta`, `relay-logs:/data/logs`, `relay-config:/data/config`, `caddy-data:/data`). Docker volumes live under `/var/lib/docker/volumes/`, safe from rsync `--delete`. A path inside the container that is not on a volume is wiped on every deploy (containers are recreated) — the fill audit log lost its history that way until `relay-logs` was added.
 - **When adding new runtime data**, create a Docker named volume in `docker-compose.yml` and mount it. Never write to a path inside `/opt/relayport/`.

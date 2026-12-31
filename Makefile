@@ -219,11 +219,13 @@ console-lint: $(CONSOLE_DEPS) ## Format (Prettier, rewrites files) then lint (ES
 
 # Every Markdown file that git tracks or would track, except those of the two
 # Node projects, which their own lint formats. With the web console's Prettier,
-# so that the repo has one version of it, and with its defaults: what an editor
-# that formats on save applies.
+# so that the repo has one version of it (ibkr_bridge pins the same one: bump it
+# in both repos together), and with the settings of .prettierrc, which an editor
+# that formats on save applies too. git still lists a tracked file that was
+# deleted or renamed without staging it: Prettier must skip it, not fail.
 markdown-format: $(CONSOLE_DEPS) ## Format the Markdown files (Prettier, rewrites files)
 	@git ls-files -z --cached --others --exclude-standard -- '*.md' ':!$(CONSOLE_DIR)' ':!$(USER_CODE_SANDBOX_DIR)' \
-		| xargs -0 $(CONSOLE_DIR)/node_modules/.bin/prettier --write --log-level warn
+		| xargs -0 $(CONSOLE_DIR)/node_modules/.bin/prettier --write --log-level warn --no-error-on-unmatched-pattern
 
 console-typecheck: $(CONSOLE_DEPS) ## Type-check the web console (tsc)
 	cd $(CONSOLE_DIR) && npm run --silent typecheck
