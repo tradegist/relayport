@@ -183,9 +183,9 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 2. The notifier is read as it is stored now, so a correction, a pause or a deletion applies to the next part.
 3. `prepare_part` runs the user's code. For a Google Sheet it also gets the access token, checks the file and takes the file's turn (one write at a time per file). Nothing has left the relay yet, so this step can be repeated any number of times.
 4. `begin_send` commits that the part is about to be sent. It succeeds only if the delivery still waits and its time is not up, which is what keeps expiry, a deletion and a second sender out.
-5. `write_part` makes the one request to the destination. `release_part` then gives back what step 3 took.
+5. `write_part` makes the one request to the destination.
 6. The part is deleted and its trades are counted in one commit: a trade is deleted as soon as it is written.
-7. The user is released. A failure is recorded instead of step 6, and the part is tried again after 1, 5 and 15 minutes, 1 hour, then every 6 hours.
+7. `release_part` gives back what step 3 took, and the user is released. A failure is recorded instead of step 6, and the part is tried again after 1, 5 and 15 minutes, 1 hour, then every 6 hours. After a send without an answer the wait is at least 15 minutes, then 1 hour.
 
 **What a crash can do.** Before step 4 and after step 6, nothing: the part is still there, or it is gone. Between 4 and 6 nobody can know whether the destination wrote the part, so it is sent again, and after three sends in a row without an answer it is given up and recorded as not delivered. That is the one place where a trade can be written twice, three times at most.
 

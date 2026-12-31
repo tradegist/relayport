@@ -181,6 +181,11 @@ export class FakeApi {
     detail: "Delivered",
     durationMs: 42,
   };
+  /**
+   * What a try of the waiting trades changes on a Google Sheet notifier, as its
+   * answer shows it. Nothing by default: the try shows no outcome in time.
+   */
+  outcomeOfTry: Partial<Pick<GoogleSheetNotifier, "lastProblem" | "waitingTradeCount">> = {};
   readonly calls: Call[] = [];
   private readonly canned = new Map<string, Canned>();
   private readonly held = new Map<string, Promise<void>>();
@@ -310,6 +315,19 @@ export class FakeApi {
       return json(201, created);
     }
     if (method === "POST" && path === "/notifiers/test") return json(200, this.testResult);
+
+    const triedId = /^\/notifiers\/([^/]+)\/try-waiting-trades$/.exec(path)?.[1];
+    if (method === "POST" && triedId !== undefined) {
+      const tried = this.notifiers.find((notifier) => notifier.id === triedId);
+      if (tried === undefined) return json(404, { error: "Notifier not found" });
+      // As the real API: only a notifier that keeps trades waiting can be asked.
+      if (tried.type !== "google_sheet") {
+        return json(400, { error: "This type of notifier keeps no trades waiting" });
+      }
+      const after = { ...tried, ...this.outcomeOfTry };
+      this.notifiers = this.notifiers.map((notifier) => (notifier === tried ? after : notifier));
+      return json(200, after);
+    }
 
     const match = /^\/notifiers\/([^/]+)(\/test)?$/.exec(path);
     const id = match?.[1];

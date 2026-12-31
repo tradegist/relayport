@@ -113,6 +113,10 @@ def _describe_unsent(error: GoogleError) -> QueuedSendError:
     )
 
 
+def to_checked_sheet(checked: SheetToWrite) -> CheckedSheet:
+    return CheckedSheet(file_name=checked.spreadsheet.name, sheet_name=checked.sheet.title)
+
+
 class _GoogleSheetAppend:
     """Rows that are ready, with the turn of their file. Implements ``SheetAppend``."""
 
@@ -133,6 +137,7 @@ class _GoogleSheetAppend:
         self._sheet = checked.sheet
         self._access_token = checked.access_token
         self._has_written = False
+        self.names = to_checked_sheet(checked)
 
     def send(self, *, limit_s: float | None) -> None:
         limit = TimeLimit(limit_s)
@@ -232,9 +237,7 @@ class GoogleSheetAccess:
         except GoogleError as error:
             log.warning("A Google Sheet could not be checked: %s", error)
             raise SheetCheckError("unavailable", GOOGLE_UNAVAILABLE) from None
-        return CheckedSheet(
-            file_name=checked.spreadsheet.name, sheet_name=checked.sheet.title,
-        )
+        return to_checked_sheet(checked)
 
     def prepare_append(
         self,

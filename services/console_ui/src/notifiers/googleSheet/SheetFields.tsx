@@ -2,6 +2,7 @@ import { Alert, Input, Stack, Text } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
 import { useId, useState } from "react";
 
 import { isApiError } from "../../api/client";
@@ -35,10 +36,17 @@ interface StartedSignIn {
 interface SheetFieldsProps {
   form: UseFormReturnType<GoogleSheetFormValues>;
   test: TestDeliveryParts;
+  /**
+   * What last kept the trades from being written, if anything. Left out while
+   * the fields find themselves that the account or the file cannot be used:
+   * they then say what is wrong now, and a new try would fail the same way.
+   * Left out too until that is known, so that it does not show and then go.
+   */
+  lastProblem: ReactNode;
 }
 
 /** The Google account, the file and the sheet the rows go to, and the test of all three. */
-export function SheetFields({ form, test }: SheetFieldsProps) {
+export function SheetFields({ form, test, lastProblem }: SheetFieldsProps) {
   const queryClient = useQueryClient();
   const testLabelId = useId();
   const { connectionId, fileId, fileName, sheetId, sheetName } = form.values;
@@ -121,8 +129,13 @@ export function SheetFields({ form, test }: SheetFieldsProps) {
   const accountError = form.errors.connectionId;
   const fileError = form.errors.fileId;
 
+  // The file was read just now, or Google could not be asked about it.
+  const isFileCheckOver = sheets.data !== undefined || (sheets.isError && !needsOtherFile);
+  const showsLastProblem = !isDisconnected && !hasEnded && isFileCheckOver;
+
   return (
     <>
+      {showsLastProblem && lastProblem}
       <FormSectionTitle>Google Sheet</FormSectionTitle>
       <Stack gap="sm">
         <Text size="sm">
@@ -130,7 +143,9 @@ export function SheetFields({ form, test }: SheetFieldsProps) {
           no other file. RelayPort only adds rows, and reads the names of these files and of their
           sheets, not your cells. Your Google email address, the names of the file and sheet you
           choose, and the access Google gives are stored encrypted (AES-256) and used only for this.
-          You can disconnect the account on the dashboard at any time.
+          Google gives this access to the account: someone else who connects the same Google account
+          to this RelayPort finds these files too. You can disconnect the account on the dashboard
+          at any time.
         </Text>
 
         <FileSelect

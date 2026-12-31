@@ -1,4 +1,6 @@
-/** What happens to the trades that wait to be written, in the words of the confirmations. */
+/** What happens to the trades that wait to be written, in the words the console uses. */
+
+import type { GoogleSheetNotifier } from "../../api/types";
 
 /** *count* is null when it could not be read. */
 export function describeSheetPause(count: number | null): string {
@@ -70,4 +72,45 @@ export function describeSheetPauseInstead(count: number | null): string {
     ? "Pausing instead keeps the notifier and its code. New trades are not added while it is paused."
     : "Pausing instead keeps the notifier, its code and the trades that wait. New trades are not " +
         "added while it is paused.";
+}
+
+/**
+ * What became of a try of the waiting trades that the user asked for.
+ *
+ * - `written`: no trade waits any more.
+ * - `beingWritten`: some were written, or nothing that waits has failed.
+ * - `failedAgain`: the try ended with a problem of its own.
+ * - `notKnownYet`: the answer came before the try showed anything.
+ */
+export type TryOutcome = "written" | "beingWritten" | "failedAgain" | "notKnownYet";
+
+/** *before* is the notifier when the try was asked for, *after* as the answer gave it. */
+export function findTryOutcome(
+  before: GoogleSheetNotifier,
+  after: GoogleSheetNotifier,
+): TryOutcome {
+  const waitedBefore = before.waitingTradeCount;
+  const waitsNow = after.waitingTradeCount;
+  // The number could not be read: nothing is claimed.
+  if (waitsNow === null) return "notKnownYet";
+  if (after.lastProblem === null) return waitsNow === 0 ? "written" : "beingWritten";
+  if (waitedBefore !== null && waitsNow < waitedBefore) return "beingWritten";
+  const isSameProblem =
+    before.lastProblem !== null &&
+    before.lastProblem.at === after.lastProblem.at &&
+    before.lastProblem.message === after.lastProblem.message;
+  return isSameProblem ? "notKnownYet" : "failedAgain";
+}
+
+const TRY_OUTCOME_TEXTS: Record<TryOutcome, string> = {
+  written: "The waiting trades were written.",
+  beingWritten: "It works again: the waiting trades are being written.",
+  failedAgain: "Tried again, and it failed again.",
+  notKnownYet:
+    "The waiting trades are being tried. Close this form to see on the dashboard what became " +
+    "of them.",
+};
+
+export function describeTryOutcome(outcome: TryOutcome): string {
+  return TRY_OUTCOME_TEXTS[outcome];
 }

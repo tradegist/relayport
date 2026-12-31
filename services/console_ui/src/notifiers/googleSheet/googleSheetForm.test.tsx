@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { openSignInChannel } from "../../googleAccounts/signIn/signInChannel";
 import { MAX_CODE_BYTES } from "../../components/codeEditor/codeSize";
 import { findCodeEditor, readCode, writeCode } from "../../test/codeBox";
+import type { GoogleSheetNotifier } from "../../api/types";
 import type { FakeApi } from "../../test/fakeApi";
 import { envRelay, installFakeApi, makeContext, makeGoogleSheetNotifier } from "../../test/fakeApi";
 import {
@@ -140,6 +141,9 @@ describe("adding a Google Sheet notifier", () => {
     const notice = screen.getByText(/read and change the whole of each file you choose/);
     expect(notice).toHaveTextContent("and no other file");
     expect(notice).toHaveTextContent("stored encrypted (AES-256) and used only for this");
+    expect(notice).toHaveTextContent(
+      "someone else who connects the same Google account to this RelayPort finds these files too",
+    );
     expect(notice).toHaveTextContent("You can disconnect the account");
 
     await chooseFile(user, popups);
@@ -511,6 +515,23 @@ describe("the sheet of the chosen file", () => {
     expect(await sheetField()).toHaveAccessibleDescription(
       'You cannot edit the sheet "Journal sheet". Choose another one.',
     );
+  });
+
+  it("keeps the reload button next to the field when an error is under it", async () => {
+    await openSavedForm(undefined, {
+      prepare: (api) => {
+        api.google.sheets = [{ id: 0, title: "Journal sheet", isHidden: false, isProtected: true }];
+      },
+    });
+    const field = await sheetField();
+    expect(field).toHaveAccessibleDescription(/You cannot edit the sheet/);
+
+    // The row of the field and the button holds neither the label nor the
+    // error, so the error cannot move the button down.
+    const row = button("Reload sheets").parentElement;
+    expect(row).toContainElement(field);
+    expect(row).not.toHaveTextContent("You cannot edit the sheet");
+    expect(row).not.toContainElement(screen.getByText("Sheet", { selector: "label" }));
   });
 
   it("says what to do when the file has none left, and finds a new one", async () => {
@@ -1241,10 +1262,167 @@ describe("editing a Google Sheet notifier", () => {
         lastProblem: { at: new Date().toISOString(), message: `The sheet ${HTML} is gone` },
       }),
     );
-    expect(screen.getByRole("note", { name: /^Last problem/ })).toHaveTextContent(
+    expect(await screen.findByRole("note", { name: /^Last problem/ })).toHaveTextContent(
       `The sheet ${HTML} is gone`,
     );
     expect(document.querySelector("img")).toBeNull();
+  });
+
+  describe("the trades that wait after a problem", () => {
+    const TRY = "POST /notifiers/s1/try-waiting-trades";
+    const failing = (overrides: Partial<GoogleSheetNotifier> = {}) =>
+      makeGoogleSheetNotifier({
+        lastProblem: { at: new Date().toISOString(), message: "You cannot edit this file" },
+        waitingTradeCount: 3,
+        ...overrides,
+      });
+    /** The callout, which comes once the file is checked. */
+    const findProblem = async () =>
+      within(await screen.findByRole("note", { name: /^Last problem/ }));
+
+    it("are tried when asked, and the problem goes once they are written", async () => {
+      const { api, user } = await openSavedForm(failing(), {
+        prepare: (fake) => {
+          fake.outcomeOfTry = { lastProblem: null, waitingTradeCount: 0 };
+        },
+      });
+      await user.click((await findProblem()).getByRole("button", { name: "Try again now" }));
+      expect(await screen.findByText("The waiting trades were written.")).toBeInTheDocument();
+      expect(screen.queryByRole("note", { name: /^Last problem/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again now" })).not.toBeInTheDocument();
+      expect(api.callsTo(TRY)).toHaveLength(1);
+    });
+
+    it("say that it works again while the rest is being written", async () => {
+      const { user } = await openSavedForm(failing(), {
+        prepare: (fake) => {
+          fake.outcomeOfTry = { lastProblem: null, waitingTradeCount: 1 };
+        },
+      });
+      await user.click((await findProblem()).getByRole("button", { name: "Try again now" }));
+      expect(
+        await screen.findByText("It works again: the waiting trades are being written."),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("note", { name: /^Last problem/ })).not.toBeInTheDocument();
+    });
+
+    it("show the new problem when the try failed again", async () => {
+      const { user } = await openSavedForm(failing(), {
+        prepare: (fake) => {
+          fake.outcomeOfTry = {
+            lastProblem: { at: new Date(Date.now() + 1000).toISOString(), message: "Still no" },
+          };
+        },
+      });
+      await user.click((await findProblem()).getByRole("button", { name: "Try again now" }));
+      const problem = await findProblem();
+      expect(await problem.findByRole("status")).toHaveTextContent(
+        "Tried again, and it failed again.",
+      );
+      expect(problem.getByText("Still no")).toBeInTheDocument();
+      expect(problem.getByRole("button", { name: "Try again now" })).toBeInTheDocument();
+    });
+
+    it("say where to look when the try shows nothing in time", async () => {
+      const { user } = await openSavedForm(failing());
+      await user.click((await findProblem()).getByRole("button", { name: "Try again now" }));
+      expect(await (await findProblem()).findByRole("status")).toHaveTextContent(
+        "The waiting trades are being tried. Close this form to see on the dashboard",
+      );
+    });
+
+    it("say that the try takes time while it is going on", async () => {
+      let release: () => void = () => undefined;
+      const { user } = await openSavedForm(failing(), {
+        prepare: (fake) => {
+          release = fake.holdOnce(TRY);
+        },
+      });
+      await user.click((await findProblem()).getByRole("button", { name: "Try again now" }));
+      expect(
+        await (await findProblem()).findByText("Trying. This can take up to 10 seconds."),
+      ).toBeInTheDocument();
+      release();
+      expect(await (await findProblem()).findByRole("status")).toBeInTheDocument();
+    });
+
+    it("say why they are not tried", async () => {
+      const refusal =
+        "The last write got no answer, so its trades may already be written. The next try comes on its own";
+      const { user } = await openSavedForm(failing(), {
+        prepare: (api) => {
+          api.respondOnce(TRY, { status: 409, body: { error: refusal } });
+        },
+      });
+      await user.click((await findProblem()).getByRole("button", { name: "Try again now" }));
+      expect(await (await findProblem()).findByRole("alert")).toHaveTextContent(refusal);
+      expect((await findProblem()).queryByRole("status")).not.toBeInTheDocument();
+    });
+
+    it("cannot be tried when none waits", async () => {
+      await openSavedForm(failing({ waitingTradeCount: 0 }));
+      expect(
+        (await findProblem()).queryByRole("button", { name: "Try again now" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("cannot be tried while the notifier is off", async () => {
+      await openSavedForm(failing({ enabled: false }));
+      expect(
+        (await findProblem()).queryByRole("button", { name: "Try again now" }),
+      ).not.toBeInTheDocument();
+    });
+
+    it("leave the word to the check of the file while it is refused", async () => {
+      const refusal = "This Google account can only view this Google Sheet";
+      const { user } = await openSavedForm(
+        failing({ lastProblem: { at: new Date().toISOString(), message: refusal } }),
+        {
+          prepare: (api) => {
+            api.respondOnce(SHEETS, { status: 400, body: { error: refusal } });
+          },
+        },
+      );
+      // Said once, with the one button that checks the file again.
+      expect(await screen.findByText(refusal)).toBeInTheDocument();
+      expect(screen.queryByRole("note", { name: /^Last problem/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Try again now" })).not.toBeInTheDocument();
+
+      await user.click(button("Try again"));
+      expect(await sheetField()).toHaveValue("Journal sheet");
+      expect(
+        (await findProblem()).getByRole("button", { name: "Try again now" }),
+      ).toBeInTheDocument();
+    });
+
+    it("leave the word to the account while its access has ended", async () => {
+      await openSavedForm(failing(), { endedAt: "2026-05-01T00:00:00Z" });
+      expect(
+        await screen.findByText("RelayPort no longer has access to this Google account."),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("note", { name: /^Last problem/ })).not.toBeInTheDocument();
+    });
+
+    it("leave the word to the account while it is not connected", async () => {
+      await openSavedForm(failing(), {
+        prepare: (api) => {
+          api.google.accounts = [];
+        },
+      });
+      expect(
+        await screen.findByText(
+          "This Google account is not connected. Choose the Google Sheet again.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.queryByRole("note", { name: /^Last problem/ })).not.toBeInTheDocument();
+    });
+
+    it("can be tried when their number is not known", async () => {
+      await openSavedForm(failing({ waitingTradeCount: null }));
+      expect(
+        (await findProblem()).getByRole("button", { name: "Try again now" }),
+      ).toBeInTheDocument();
+    });
   });
 
   it("says what fewer days do to the trades that wait, and what is kept elsewhere", async () => {

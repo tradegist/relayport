@@ -28,6 +28,7 @@ from integrations.google.sheet_access import GoogleSheetAccess
 from integrations.google.test_support import drive_error, sheets_error
 from integrations.google.user_messages import FILE_NOT_CHECKED
 from relay_core.console.google_calls import MAX_CALLS_PER_OWNER, MAX_FILE_CHECKS_PER_MINUTE
+from relay_core.console.notifiers import routes as notifier_routes
 from relay_core.console.notifiers.google_sheet_checks import MAX_SHEET_CHANGES_PER_MINUTE
 from relay_core.console.sandbox_code.code_runs import MAX_CONCURRENT_CODE_RUNS
 from relay_core.console.state import CONSOLE_STATE_KEY
@@ -691,6 +692,107 @@ class TestTestRow(_SheetRoutesTestCase):
         with unittest.mock.patch("integrations.google.file_turns.MIN_GAP_S", 0.0):
             result = await self._send(path)
         self.assertIn("This sheet is gone", result["detail"])
+
+
+class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
+    """The answer to "try now" says what became of the try, when the queue shows it in time."""
+
+    _ROUTES = "relay_core.console.notifiers.routes"
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.notifier_id: str = (await self.create_sheet())["id"]
+        self.looks = 0
+
+    def _queue_trades_that_failed(self, *, count: int = 1) -> DeliveryKey:
+        key = self.queue_trades(self.notifier_id, count=count)
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
+                key, error="HTTP 403", owner_detail="You can only view this file",
+                next_attempt_at=int(time.time()) + 3600, try_round=0, now=1_800_000_000,
+            )
+        return key
+
+    def _write_part(self, key: DeliveryKey) -> None:
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_part_written(
+                key, 0, now=int(time.time()),
+            )
+
+    def _fail_again(self, key: DeliveryKey) -> None:
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
+                key, error="HTTP 403", owner_detail="You can only view this file",
+                next_attempt_at=int(time.time()) + 60, try_round=1, now=1_800_000_060,
+            )
+
+    async def _try_now(
+        self, *, worker_does: Any = None, at_look: int = 2, wait_s: float = 30.0,
+    ) -> dict[str, Any]:
+        """Ask for a try. *worker_does* runs just before the queue is read for the *at_look*-th time."""
+        read_statuses = notifier_routes._read_queue_statuses_sync
+
+        def read_after_the_worker(*args: Any) -> Any:
+            self.looks += 1
+            if worker_does is not None and self.looks == at_look:
+                worker_does()
+            return read_statuses(*args)
+
+        with unittest.mock.patch(
+            f"{self._ROUTES}._read_queue_statuses_sync", read_after_the_worker,
+        ), unittest.mock.patch(f"{self._ROUTES}._TRY_OUTCOME_WAIT_S", wait_s), unittest.mock.patch(
+            f"{self._ROUTES}._TRY_OUTCOME_LOOK_INTERVAL_S", 0.01,
+        ):
+            resp = await self.client.post(
+                f"{NOTIFIERS_PATH}/{self.notifier_id}/try-waiting-trades", headers=self.auth,
+            )
+        self.assertEqual(resp.status, 200, await resp.text())
+        view: dict[str, Any] = await resp.json()
+        return view
+
+    async def test_trades_that_were_written_leave_no_problem(self) -> None:
+        key = self._queue_trades_that_failed()
+        view = await self._try_now(worker_does=lambda: self._write_part(key))
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 0))
+        # Once before the try, and once after it: nothing was waited for.
+        self.assertEqual(self.looks, 2)
+
+    async def test_answer_waits_for_the_worker(self) -> None:
+        key = self._queue_trades_that_failed()
+        view = await self._try_now(worker_does=lambda: self._write_part(key), at_look=5)
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 0))
+        self.assertEqual(self.looks, 5)
+
+    async def test_try_that_failed_again_answers_with_the_new_problem(self) -> None:
+        key = self._queue_trades_that_failed()
+        view = await self._try_now(worker_does=lambda: self._fail_again(key), at_look=3)
+        self.assertEqual(view["lastProblem"], {
+            "message": "You can only view this file", "at": "2027-01-15T08:01:00Z",
+        })
+        self.assertEqual((view["waitingTradeCount"], self.looks), (1, 3))
+
+    async def test_first_part_that_is_written_is_enough_to_answer(self) -> None:
+        key = self._queue_trades_that_failed(count=30)
+        view = await self._try_now(worker_does=lambda: self._write_part(key), at_look=3)
+        self.assertEqual((view["waitingTradeCount"], self.looks), (5, 3))
+
+    async def test_try_that_shows_nothing_in_time_answers_the_notifier_as_it_is(self) -> None:
+        self._queue_trades_that_failed()
+        view = await self._try_now(wait_s=0.05)
+        self.assertEqual(view["lastProblem"], {
+            "message": "You can only view this file", "at": "2027-01-15T08:00:00Z",
+        })
+        self.assertEqual(view["waitingTradeCount"], 1)
+        self.assertGreater(self.looks, 2)
+
+    async def test_queue_that_cannot_be_read_is_not_waited_for(self) -> None:
+        self._queue_trades_that_failed()
+        with unittest.mock.patch(
+            f"{self._ROUTES}.connect_deliveries_db",
+            side_effect=sqlite3.OperationalError("locked"),
+        ):
+            view = await self._try_now()
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, None))
 
 
 class TestLastProblem(_SheetRoutesTestCase):

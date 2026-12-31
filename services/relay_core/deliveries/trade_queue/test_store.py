@@ -16,7 +16,10 @@ from relay_core.deliveries.trade_queue.limits import (
     DEPLOYMENT_RETRY_DELAY_S,
     MAX_PART_BYTES,
     MAX_PART_TRADES,
+    MAX_UNANSWERED_SENDS,
+    UNANSWERED_SEND_DELAYS_S,
     retry_delay_s,
+    unanswered_send_delay_s,
 )
 from relay_core.deliveries.trade_queue.store import (
     HoldCause,
@@ -538,6 +541,44 @@ class TestFailuresAndTries(_StoreTestCase):
         for key in (self.key, other):
             self.assertEqual(self.delivery(key)["next_attempt_at"], NOW + 5)
 
+    def test_try_that_minds_unanswered_sends_changes_nothing_after_one(self) -> None:
+        self._fail(next_attempt_at=NOW + 3600)
+        self.queue_store.record_notifier_failure(
+            "q1", hold_cause="destination", try_round=0, now=NOW,
+        )
+        self.assertTrue(self.queue_store.begin_send(
+            self.key, 0, seen_unanswered_send_count=0, now=NOW,
+        ))
+        self.queue_store.end_send(self.key, 0, "no_answer")
+        self.assertIsNone(
+            self.queue_store.try_at_once("q1", now=NOW + 5, unless_send_unanswered=True),
+        )
+        state = self.queue_store.get_notifier_state("q1")
+        self.assertEqual((state.try_round, state.held_until), (0, NOW + 60))
+        self.assertEqual(self.delivery(self.key)["next_attempt_at"], NOW + 3600)
+        # A save still tries at once.
+        self.assertEqual(self.queue_store.try_at_once("q1", now=NOW + 5), 1)
+
+    def test_try_that_minds_unanswered_sends_goes_on_when_every_send_was_answered(self) -> None:
+        self._fail(next_attempt_at=NOW + 3600)
+        self.assertTrue(self.queue_store.begin_send(
+            self.key, 0, seen_unanswered_send_count=0, now=NOW,
+        ))
+        self.queue_store.end_send(self.key, 0, "refused")
+        # Another owner's part without an answer, and another notifier's, do not count.
+        for notifier in (
+            RecordingQueuedNotifier("q1", owner_id=OTHER_OWNER), RecordingQueuedNotifier("q2"),
+        ):
+            self.queue(notifier, [make_trade(1)], delivery_id="unanswered")
+        self.execute(
+            "UPDATE trade_queue_parts SET unanswered_send_count = 1"
+            " WHERE delivery_id = 'unanswered'",
+        )
+        self.assertEqual(
+            self.queue_store.try_at_once("q1", now=NOW + 5, unless_send_unanswered=True), 1,
+        )
+        self.assertEqual(self.delivery(self.key)["next_attempt_at"], NOW + 5)
+
     def test_try_at_once_leaves_other_notifiers_and_owners_alone(self) -> None:
         others_notifier = RecordingQueuedNotifier("q1", owner_id=OTHER_OWNER)
         others_key = self.queue(others_notifier, [make_trade(1)])
@@ -596,6 +637,35 @@ class TestNotifierState(_StoreTestCase):
             self._fail("destination")
             state = self.queue_store.get_notifier_state("q1")
             self.assertEqual((state.held_until, state.hold_cause), (NOW + delay_s, "destination"))
+
+    def test_hold_is_never_shorter_than_asked(self) -> None:
+        schedule_delays_s: tuple[tuple[HoldCause, int], ...] = (
+            ("destination", 60), ("deployment", DEPLOYMENT_RETRY_DELAY_S),
+        )
+        for cause, delay_s in schedule_delays_s:
+            with self.subTest(cause=cause):
+                self.queue_store.record_notifier_success("q1", now=NOW)
+                self.queue_store.record_notifier_failure(
+                    "q1", hold_cause=cause, try_round=0, now=NOW, min_hold_s=delay_s + 840,
+                )
+                self.assertEqual(
+                    self.queue_store.get_notifier_state("q1").held_until, NOW + delay_s + 840,
+                )
+
+    def test_longer_hold_of_the_schedule_is_kept(self) -> None:
+        for _ in range(5):
+            self.queue_store.record_notifier_failure(
+                "q1", hold_cause="destination", try_round=0, now=NOW, min_hold_s=900,
+            )
+        self.assertEqual(self.queue_store.get_notifier_state("q1").held_until, NOW + 21600)
+
+    def test_sends_without_an_answer_wait_fifteen_minutes_then_an_hour(self) -> None:
+        self.assertEqual(len(UNANSWERED_SEND_DELAYS_S), MAX_UNANSWERED_SENDS - 1)
+        self.assertEqual(
+            [unanswered_send_delay_s(count) for count in (1, 2, 3)], [900, 3600, 3600],
+        )
+        with self.assertRaises(ValueError):
+            unanswered_send_delay_s(0)
 
     def test_only_the_first_failure_since_a_success_says_so(self) -> None:
         first = self._fail("code")

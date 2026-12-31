@@ -62,6 +62,7 @@ from .limits import (
     WORKER_LOOK_INTERVAL_S,
     WORKER_THREAD_COUNT,
     retry_delay_s,
+    unanswered_send_delay_s,
 )
 from .notifier_lookup import LoadNotifier, StoredNotifier, load_stored_notifier
 from .store import (
@@ -497,16 +498,19 @@ class TradeQueueWorker:
     ) -> None:
         key = delivery.key
         unanswered_send_count = self._record_send_end(owner_id, key, part, error.outcome)
-        if (
-            error.outcome == "no_answer"
-            and unanswered_send_count is not None
-            and unanswered_send_count >= MAX_UNANSWERED_SENDS
-        ):
-            # Its trades are recorded as lost, which their owner is told. The
-            # delivery's other parts are not delayed by it.
-            self._give_up_part(owner_id, key, part.part_number)
-            return
-        self._record_failure(queue, owner_id, delivery, error, try_round)
+        min_delay_s = 0
+        if error.outcome == "no_answer" and unanswered_send_count is not None:
+            if unanswered_send_count >= MAX_UNANSWERED_SENDS:
+                # Its trades are recorded as lost, which their owner is told. The
+                # delivery's other parts are not delayed by it.
+                self._give_up_part(owner_id, key, part.part_number)
+                return
+            # The part has few sends left: the next one comes late enough for
+            # a destination that does not answer to work again.
+            min_delay_s = unanswered_send_delay_s(unanswered_send_count)
+        self._record_failure(
+            queue, owner_id, delivery, error, try_round, min_delay_s=min_delay_s,
+        )
 
     def _record_failure(
         self,
@@ -515,7 +519,14 @@ class TradeQueueWorker:
         delivery: WaitingDelivery,
         error: QueuedSendError,
         try_round: int,
+        *,
+        min_delay_s: int = 0,
     ) -> None:
+        """Record a failed attempt and when the next one comes.
+
+        *min_delay_s*: the next attempt comes no sooner than this, whatever
+        the schedule says.
+        """
         key = delivery.key
         now = int(self._clock())
         hold_cause: HoldCause | None = None if error.cause == "trade" else error.cause
@@ -525,7 +536,7 @@ class TradeQueueWorker:
                 queue.record_failure(
                     key, error=error.reason, owner_detail=error.owner_detail,
                     next_attempt_at=(
-                        now + retry_delay_s(delivery.failure_count + 1)
+                        now + max(retry_delay_s(delivery.failure_count + 1), min_delay_s)
                         if hold_cause is None else None
                     ),
                     try_round=try_round, now=now,
@@ -537,7 +548,7 @@ class TradeQueueWorker:
                 )
         recorded = queue.record_notifier_failure(
             key.notifier_id, hold_cause=hold_cause, try_round=try_round, now=now,
-            is_reported=error.is_reported,
+            is_reported=error.is_reported, min_hold_s=min_delay_s,
         )
         # The reason only: the error's own text can quote the destination,
         # the user's code or a trade.

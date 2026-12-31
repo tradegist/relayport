@@ -16,6 +16,7 @@ from relay_core.deliveries.trade_queue.test_support import (
 from relay_core.notifier.google_sheet.notifier import GoogleSheetNotifier
 from relay_core.notifier.google_sheet.record import build_google_sheet_notifier
 from relay_core.notifier.google_sheet.sheet_access import (
+    CheckedSheet,
     SheetTarget,
     find_sheet_access,
     register_sheet_access,
@@ -23,6 +24,7 @@ from relay_core.notifier.google_sheet.sheet_access import (
 from relay_core.notifier.google_sheet.test_support import (
     CELL,
     FILE_NAME,
+    SHEET_NAME,
     FakeCodeRuns,
     FakeSheetAccess,
     make_record,
@@ -118,6 +120,43 @@ class TestWritingAPart(_NotifierTestCase):
         shown = repr(self.notifier._config) + repr(self.notifier.prepare_part(self.trades))
         for private in (FILE_NAME, "ZZ-CODE", CELL, "file-id-0123456789"):
             self.assertNotIn(private, shown)
+
+
+class TestNamesGivenByGoogle(_NotifierTestCase):
+    """The names of the file and the sheet are read with each write."""
+
+    _STORE = "relay_core.notifier.google_sheet.notifier.store_names_given_by_google"
+
+    def _write_a_part(self, store_names: MagicMock) -> None:
+        # Nothing is held any more when the names are stored.
+        store_names.side_effect = lambda *_args: self.assertEqual(self.access.held_count, 0)
+        prepared = self.notifier.prepare_part(self.trades)
+        try:
+            self.notifier.write_part(prepared)
+            store_names.assert_not_called()
+        finally:
+            self.notifier.release_part(prepared)
+
+    def test_new_names_are_stored_once_the_part_is_released(self) -> None:
+        renamed = CheckedSheet(file_name=FILE_NAME, sheet_name="ZZ-NEW-SHEET-NAME")
+        self.access.names = renamed
+        with patch(self._STORE) as store_names:
+            self._write_a_part(store_names)
+        store_names.assert_called_once_with(OWNER, "s1", SheetTarget(
+            connection_id="connection-1", file_id="file-id-0123456789", sheet_id=4,
+        ), renamed)
+
+    def test_new_names_are_stored_when_the_write_failed_too(self) -> None:
+        self.access.names = CheckedSheet(file_name="ZZ-NEW-FILE-NAME", sheet_name=SHEET_NAME)
+        self.access.send_errors = [send_failure("refused", "destination")]
+        with patch(self._STORE) as store_names, self.assertRaises(QueuedSendError):
+            self._write_a_part(store_names)
+        store_names.assert_called_once()
+
+    def test_names_that_did_not_change_are_not_stored(self) -> None:
+        with patch(self._STORE) as store_names:
+            self._write_a_part(store_names)
+        store_names.assert_not_called()
 
 
 class TestTestRow(_NotifierTestCase):

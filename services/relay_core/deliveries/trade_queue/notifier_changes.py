@@ -1,7 +1,8 @@
 """What a change to a notifier does to its waiting trades.
 
 Called by the code that saves or deletes a notifier, or repairs what it
-writes through, right after its own commit to the console db. The two files
+writes through, right after its own commit to the console db, and when the
+owner of a notifier asks for a try. The two files
 cannot be written in one transaction, so each function here can fail or be
 skipped by a crash: the upkeep pass then does the same within a minute
 (deleted notifiers, the days a trade is kept), and a failed "try at once"
@@ -13,6 +14,7 @@ Bound to one owner throughout: nothing here reads another owner's rows.
 import logging
 import sqlite3
 import time
+from typing import Literal
 
 from relay_core.owner_id import OwnerId
 from relay_core.versioned_db import SchemaVersionError
@@ -22,6 +24,13 @@ from .store import DELETED_NOTIFIER_ERROR, OwnedTradeQueue
 from .wake import wake_trade_queue
 
 log = logging.getLogger("deliveries.trade_queue")
+
+# What became of an owner's request to try a notifier's waiting trades now.
+#   trying — they are due now.
+#   send_unanswered — a part was sent without an answer: nothing changed.
+#   queue_not_writable — the deliveries db could not be written: nothing changed.
+RequestedTryOutcome = Literal["trying", "send_unanswered", "queue_not_writable"]
+
 
 def try_waiting_trades_at_once(
     owner_id: OwnerId, notifier_id: str, *, keep_unsent_days: int | None,
@@ -49,6 +58,32 @@ def try_waiting_trades_at_once(
         return
     if waiting_count:
         wake_trade_queue()
+
+
+def try_waiting_trades_on_request(owner_id: OwnerId, notifier_id: str) -> RequestedTryOutcome:
+    """Have the notifier's waiting trades tried now, because its owner asked.
+
+    Unlike a save, this leaves alone a notifier with a part that was sent
+    without an answer: a request can be repeated at once, and three sends in
+    a row without an answer give a part up. Blocking (SQLite). Never raises.
+    """
+    try:
+        with connect() as conn:
+            waiting_count = OwnedTradeQueue(conn, owner_id).try_at_once(
+                notifier_id, now=int(time.time()), unless_send_unanswered=True,
+            )
+    except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+        # The type only: the message can hold a file path.
+        log.error(
+            "The waiting trades of notifier %s could not be made due on request (%s)",
+            notifier_id, type(exc).__name__,
+        )
+        return "queue_not_writable"
+    if waiting_count is None:
+        return "send_unanswered"
+    if waiting_count:
+        wake_trade_queue()
+    return "trying"
 
 
 def end_waiting_trades_of_deleted_notifier(owner_id: OwnerId, notifier_id: str) -> None:

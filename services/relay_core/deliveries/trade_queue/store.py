@@ -25,7 +25,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, get_args
+from typing import Literal, get_args, overload
 
 from pydantic import ValidationError
 
@@ -1018,14 +1018,15 @@ class OwnedTradeQueue:
 
     def record_notifier_failure(
         self, notifier_id: str, *, hold_cause: HoldCause | None, try_round: int, now: int,
-        is_reported: bool = False,
+        is_reported: bool = False, min_hold_s: int = 0,
     ) -> RecordedFailure | None:
         """Record that a write for the notifier failed, and hold it back if asked.
 
         With a *hold_cause*, none of its trades is tried until a delay has
         passed: a minute for ``deployment``, else the queue's schedule over
-        its failures in a row. ``deployment`` is not the notifier's failure
-        and leaves its record of failures alone.
+        its failures in a row, and *min_hold_s* when that is longer.
+        ``deployment`` is not the notifier's failure and leaves its record of
+        failures alone.
 
         *is_reported*: its owner was emailed about this one by the notifier.
         It is not the first failure then, so that a later one of another kind
@@ -1040,7 +1041,7 @@ class OwnedTradeQueue:
             if state.try_round != try_round:
                 return None
             if hold_cause == "deployment":
-                deployment_held_until = now + DEPLOYMENT_RETRY_DELAY_S
+                deployment_held_until = now + max(DEPLOYMENT_RETRY_DELAY_S, min_hold_s)
                 self._conn.execute(
                     "UPDATE trade_queue_notifiers SET held_until = ?, hold_cause = ?"
                     " WHERE owner_id = ? AND notifier_id = ?",
@@ -1048,7 +1049,9 @@ class OwnedTradeQueue:
                 )
                 return RecordedFailure(is_first_failure=False, held_until=deployment_held_until)
             hold_failure_count = state.hold_failure_count + (hold_cause is not None)
-            held_until = None if hold_cause is None else now + retry_delay_s(hold_failure_count)
+            held_until = None if hold_cause is None else (
+                now + max(retry_delay_s(hold_failure_count), min_hold_s)
+            )
             self._conn.execute(
                 "UPDATE trade_queue_notifiers SET"
                 "  held_until = ?, hold_cause = ?, hold_failure_count = ?,"
@@ -1075,14 +1078,35 @@ class OwnedTradeQueue:
                 (now, self._owner_id, notifier_id),
             )
 
-    def try_at_once(self, notifier_id: str, *, now: int) -> int:
+    @overload
+    def try_at_once(self, notifier_id: str, *, now: int) -> int: ...
+
+    @overload
+    def try_at_once(
+        self, notifier_id: str, *, now: int, unless_send_unanswered: bool,
+    ) -> int | None: ...
+
+    def try_at_once(
+        self, notifier_id: str, *, now: int, unless_send_unanswered: bool = False,
+    ) -> int | None:
         """Make every waiting trade of the notifier due now. Returns how many deliveries.
 
         For a save of the notifier, or a reconnection of what it writes
         through: the owner may just have fixed it. A failure of an attempt
         that began before this does not delay the try (``try_round``).
+
+        With *unless_send_unanswered*, nothing changes and None is returned
+        while a part of the notifier was sent without an answer: each further
+        send without one brings it closer to being given up, so its next try
+        keeps its time.
         """
         with write_transaction(self._conn):
+            if unless_send_unanswered and self._conn.execute(
+                "SELECT 1 FROM trade_queue_parts"
+                " WHERE owner_id = ? AND notifier_id = ? AND unanswered_send_count > 0 LIMIT 1",
+                (self._owner_id, notifier_id),
+            ).fetchone() is not None:
+                return None
             self._create_notifier_state_if_missing(notifier_id)
             self._conn.execute(
                 "UPDATE trade_queue_notifiers SET try_round = try_round + 1,"

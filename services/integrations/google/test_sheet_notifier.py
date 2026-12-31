@@ -51,7 +51,10 @@ from relay_core.deliveries.trade_queue.test_support import (
 from relay_core.deliveries.trade_queue.worker import TradeQueueWorker
 from relay_core.main import hide_request_urls_in_logs
 from relay_core.notifier import NotificationError, notify
-from relay_core.notifier.google_sheet.record import GoogleSheetRecord
+from relay_core.notifier.google_sheet.record import (
+    GoogleSheetRecord,
+    google_sheet_record_from_row,
+)
 from relay_core.notifier.google_sheet.sheet_access import register_sheet_access
 from relay_core.notifier.google_sheet.test_support import (
     CELL,
@@ -394,6 +397,47 @@ class TestTradesThatWait(_SheetNotifierTestCase):
         self.assertEqual(self.emails, [])
 
 
+class TestRenamedAtGoogle(_SheetNotifierTestCase):
+    def _stored_names(self) -> tuple[str, str]:
+        with connect_console_db() as conn:
+            row = OwnedNotifiers(conn, OWNER).get_notifier("s1")
+        if row is None:
+            raise AssertionError("The notifier is gone")
+        settings = google_sheet_record_from_row(row).settings
+        return settings.fileName, settings.sheetName
+
+    def test_write_stores_what_google_now_calls_the_file_and_the_sheet(self) -> None:
+        record = self.save()
+        self.assertEqual(self._stored_names(), (FILE_NAME, SHEET_NAME))
+        self.file.name = "ZZ-RENAMED-FILE"
+        self.file.sheets = [
+            {"properties": {"sheetId": 0, "title": "ZZ-RENAMED-SHEET", "sheetType": "GRID"}},
+        ]
+        self.dispatch(record, make_trades(2))
+        self.work()
+        self.assertEqual(self.rows(), _order_ids(2))
+        self.assertEqual(self._stored_names(), ("ZZ-RENAMED-FILE", "ZZ-RENAMED-SHEET"))
+        said = [line for line in self.log_lines if "new name" in line]
+        self.assertEqual(len(said), 1, said)
+        self.assertNotIn("ZZ-", said[0])
+
+    def test_names_of_a_sheet_chosen_meanwhile_are_left_alone(self) -> None:
+        record = self.save()
+        self.file.sheets = [
+            {"properties": {"sheetId": 0, "title": "ZZ-RENAMED-SHEET", "sheetType": "GRID"}},
+            {"properties": {"sheetId": 7, "title": "Another", "sheetType": "GRID"}},
+        ]
+
+        def choose_the_other_sheet() -> None:
+            self.google.after.pop("append")
+            self.save(sheet_id=7)
+
+        self.google.after["append"] = choose_the_other_sheet
+        self.dispatch(record, make_trades(1))
+        self.work()
+        self.assertEqual(self._stored_names(), (FILE_NAME, SHEET_NAME))
+
+
 class TestStopsAndLostAnswers(_SheetNotifierTestCase):
     def _lose_answers(self) -> None:
         def lose() -> None:
@@ -417,6 +461,20 @@ class TestStopsAndLostAnswers(_SheetNotifierTestCase):
         # The rows are there three times, never more, and the owner is told.
         self.assertEqual(self.rows(), _order_ids(2) * 3)
         self.assertEqual(self.states(), ["failed"])
+
+    def test_some_minutes_of_503_to_the_write_lose_no_trade(self) -> None:
+        # The file and the sheet can be read all along: only the write fails.
+        self.google.answer("append", sheets_error(503, "UNAVAILABLE"))
+        self.dispatch(self.save(), make_trades(2))
+        outage_ends_at = self.clock.now + 7 * 60
+        while self.clock.now < outage_ends_at:
+            self.work()
+            self.clock.advance(30)
+        del self.google.before["append"]
+        for _ in range(8):
+            self.work()
+            self.clock.advance(15 * 60)
+        self.assertEqual((self.states(), self.rows()), (["delivered"], _order_ids(2)))
 
     def test_direct_send_stopped_halfway(self) -> None:
         record = self.save(keep_unsent_days=0)

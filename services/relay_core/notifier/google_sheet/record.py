@@ -8,7 +8,7 @@ from relay_core.console_db.notifiers import NotifierRow
 from ..base_record import BaseNotifierRecord, relay_ids_from_stored
 from .notifier import GoogleSheetConfig, GoogleSheetNotifier
 from .settings import GoogleSheetChoice, GoogleSheetSettings, NoSecrets
-from .sheet_access import SheetTarget
+from .sheet_access import CheckedSheet, SheetTarget
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +50,9 @@ def build_google_sheet_notifier(record: GoogleSheetRecord) -> GoogleSheetNotifie
     return GoogleSheetNotifier(
         GoogleSheetConfig(
             target=to_sheet_target(record.settings),
+            stored_names=CheckedSheet(
+                file_name=record.settings.fileName, sheet_name=record.settings.sheetName,
+            ),
             sandbox_code=record.settings.sandboxCode,
             keep_unsent_days=record.settings.keepUnsentDays,
         ),

@@ -273,7 +273,10 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 "record_notifier_success": lambda: queue.record_notifier_success(
                     "q1", now=_NOW,
                 ),
-                "try_at_once": lambda: queue.try_at_once("q1", now=_NOW),
+                "try_at_once": lambda: [
+                    queue.try_at_once("q1", now=_NOW),
+                    queue.try_at_once("q1", now=_NOW, unless_send_unanswered=True),
+                ],
                 "apply_keep_unsent_days": lambda: queue.apply_keep_unsent_days("q1", 3),
                 "is_email_due": lambda: queue.is_email_due(
                     "q1", "first_failure", interval_s=60, now=_NOW,

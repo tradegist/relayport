@@ -1,4 +1,4 @@
-import type { Notifier, NotifierListResponse } from "../api/types";
+import type { GoogleAccount, Notifier, NotifierListResponse } from "../api/types";
 
 /**
  * What the notifiers list says about a notifier's deliveries.
@@ -6,6 +6,10 @@ import type { Notifier, NotifierListResponse } from "../api/types";
  * - `unknown`: the delivery records could not be read. Never shown as "no
  *   deliveries": that would claim something the console does not know.
  * - `paused`: the notifier is off; trades received meanwhile are skipped.
+ * - `accountNotConnected`: the Google account it writes with is not among the
+ *   user's accounts, so nothing can be written until a sheet is chosen again.
+ * - `accountAccessEnded`: Google ended the access of that account, so nothing
+ *   can be written until it is reconnected.
  * - `noDeliveries`: nothing was ever sent to it (within the retention period).
  * - `retrying`: at least one delivery failed and is waiting for its next retry.
  * - `failing`: its most recent delivery failed and is not being retried.
@@ -14,6 +18,8 @@ import type { Notifier, NotifierListResponse } from "../api/types";
 export type DeliveryStatus =
   | { kind: "unknown" }
   | { kind: "paused" }
+  | { kind: "accountNotConnected" }
+  | { kind: "accountAccessEnded" }
   | { kind: "noDeliveries" }
   | { kind: "retrying"; retryingCount: number; notDeliveredLast24hCount: number }
   | { kind: "failing"; lastAt: string; notDeliveredLast24hCount: number }
@@ -21,12 +27,32 @@ export type DeliveryStatus =
 
 export type DeliveryStatusKind = DeliveryStatus["kind"];
 
+/**
+ * What the account of a notifier keeps it from delivering. Null when nothing
+ * does, for a notifier that writes with no account, and while the accounts
+ * are not known: the console then claims nothing about them.
+ */
+function findAccountStatus(
+  notifier: Notifier,
+  googleAccounts: readonly GoogleAccount[] | null,
+): DeliveryStatus | null {
+  if (notifier.type !== "google_sheet" || googleAccounts === null) return null;
+  const account = googleAccounts.find((item) => item.id === notifier.settings.connectionId);
+  if (account === undefined) return { kind: "accountNotConnected" };
+  return account.endedAt === null ? null : { kind: "accountAccessEnded" };
+}
+
 export function findDeliveryStatus(
   notifier: Notifier,
   deliverySummaries: NotifierListResponse["deliverySummaries"],
+  /** The Google accounts the user connected. Null while they are not known. */
+  googleAccounts: readonly GoogleAccount[] | null,
 ): DeliveryStatus {
   // Paused comes first: it is true whatever the records say.
   if (!notifier.enabled) return { kind: "paused" };
+  // Then the account: its last delivery says nothing about the next one.
+  const accountStatus = findAccountStatus(notifier, googleAccounts);
+  if (accountStatus !== null) return accountStatus;
   if (deliverySummaries === null) return { kind: "unknown" };
 
   const summary = deliverySummaries[notifier.id];
@@ -53,6 +79,8 @@ export function findDeliveryStatus(
 const STATUS_LABELS: Record<DeliveryStatusKind, string> = {
   unknown: "Unknown",
   paused: "Paused",
+  accountNotConnected: "Not connected",
+  accountAccessEnded: "Access ended",
   noDeliveries: "No deliveries yet",
   retrying: "Retrying",
   failing: "Failing",
@@ -77,6 +105,10 @@ export function describeDeliveryStatus(status: DeliveryStatus, lastAgo: string):
       return "Delivery records could not be read";
     case "paused":
       return "Trades received while paused are not sent later";
+    case "accountNotConnected":
+      return "Its Google account was disconnected. Choose the Google Sheet again";
+    case "accountAccessEnded":
+      return "Google ended the access of its account. Reconnect it under Google accounts";
     case "noDeliveries":
       return "Nothing has been sent to it yet";
     case "retrying":
@@ -93,9 +125,7 @@ export function describeDeliveryStatus(status: DeliveryStatus, lastAgo: string):
  * marked processed and this notifier never got them. Null when there is none.
  */
 export function describeNotDelivered(status: DeliveryStatus): string | null {
-  if (status.kind === "unknown" || status.kind === "paused" || status.kind === "noDeliveries") {
-    return null;
-  }
+  if (!("notDeliveredLast24hCount" in status)) return null;
   if (status.notDeliveredLast24hCount <= 0) return null;
   return `${plural(status.notDeliveredLast24hCount, "lost delivery", "lost deliveries")} in the last 24 h`;
 }

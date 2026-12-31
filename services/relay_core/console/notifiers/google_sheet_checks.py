@@ -80,10 +80,13 @@ _ResultT = TypeVar("_ResultT")
 
 
 def enforce_change_limit(state: ConsoleState, owner_id: OwnerId) -> None:
-    """Count a save or a test row. Raises ``ApiError`` (429) when there were too many."""
+    """Count a save, a test row or a requested try of the waiting trades.
+
+    Raises ``ApiError`` (429) when there were too many.
+    """
     enforce_limit(
         state.google_sheet_change_limit, owner_id,
-        "Too many saves and tests — try again in a minute",
+        "Too many saves, tests and tries — try again in a minute",
     )
 
 

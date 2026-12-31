@@ -4,6 +4,7 @@ import {
   IconCircleCheck,
   IconCircleDashed,
   IconPlayerPause,
+  IconPlugConnectedX,
   IconQuestionMark,
   IconRefresh,
 } from "@tabler/icons-react";
@@ -29,6 +30,8 @@ interface Appearance {
 const APPEARANCE: Record<DeliveryStatusKind, Appearance> = {
   unknown: { icon: IconQuestionMark, color: "gray" },
   paused: { icon: IconPlayerPause, color: "gray" },
+  accountNotConnected: { icon: IconPlugConnectedX, color: "red" },
+  accountAccessEnded: { icon: IconPlugConnectedX, color: "red" },
   noDeliveries: { icon: IconCircleDashed, color: "gray" },
   retrying: { icon: IconRefresh, color: "yellow" },
   failing: { icon: IconAlertTriangle, color: "red" },
