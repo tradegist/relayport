@@ -1,12 +1,19 @@
 """Test delivery — one marked payload sent to a notifier on request."""
 
 import logging
+import math
+import sqlite3
 import time
+from collections.abc import Callable
 
+from relay_core.deliveries.store import connect
+from relay_core.deliveries.trade_queue.limits import MAX_ROWS_PER_HOUR
+from relay_core.deliveries.trade_queue.store import OwnedTradeQueue
 from relay_core.notifier.base import NotifierSendError
 from relay_core.notifier.models import WebhookPayloadTrades
-from relay_core.notifier.queued_notifier import QueuedNotifier
+from relay_core.notifier.queued_notifier import QueuedNotifier, QueuedSendError
 from relay_core.notifier.records import NotifierRecord, build_notifier, now_iso
+from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import RelayName
 
@@ -15,8 +22,57 @@ from ..models import NotifierTestResult
 log = logging.getLogger("console.notifiers.delivery_tester")
 
 
+def _hourly_limit_reached(wait_s: int) -> QueuedSendError:
+    minutes = max(math.ceil(wait_s / 60), 1)
+    return QueuedSendError(
+        "The limit on rows is reached", reason="A limit on writes was reached",
+        outcome="not_sent", cause="destination", reached_limit="rows_per_hour",
+        owner_detail=(
+            f"Not added: at most {MAX_ROWS_PER_HOUR:,} rows are written per hour. "
+            f"Try again in {minutes} minute{'' if minutes == 1 else 's'}"
+        ),
+    )
+
+
+def _write_test_row(
+    notifier: QueuedNotifier[object], owner_id: OwnerId, text: str, *, now: int,
+) -> None:
+    """Write *text*, which counts as one row of the owner's hour once it may be written.
+
+    Raises:
+        QueuedSendError: It was not written, or may not have been.
+    """
+    if not notifier.counts_rows:
+        notifier.write_test(text)
+        return
+    with connect() as conn:
+        queue = OwnedTradeQueue(conn, owner_id)
+        room_at = queue.count_rows(1, now=now)
+        if room_at is not None:
+            raise _hourly_limit_reached(room_at - now)
+        try:
+            notifier.write_test(text)
+        except QueuedSendError as error:
+            if error.outcome != "no_answer":
+                _give_back_row(queue, counted_at=now)
+            raise
+
+
+def _give_back_row(queue: OwnedTradeQueue, *, counted_at: int) -> None:
+    try:
+        queue.give_back_rows(1, counted_at=counted_at)
+    except sqlite3.Error as exc:
+        log.error(
+            "A test row that was not written stays counted for an hour (%s)", type(exc).__name__,
+        )
+
+
 def send_test(
-    record: NotifierRecord, broker: RelayName, relay_id: RelayId,
+    record: NotifierRecord,
+    broker: RelayName,
+    relay_id: RelayId,
+    *,
+    clock: Callable[[], float] = time.time,
 ) -> NotifierTestResult:
     """Deliver one clearly-marked test and report what happened.
 
@@ -37,8 +93,10 @@ def send_test(
     try:
         notifier = build_notifier(record)
         if isinstance(notifier, QueuedNotifier):
-            notifier.write_test(
+            _write_test_row(
+                notifier, record.owner_id,
                 f"RelayPort test sent {sent_at} from the web console — not a trade",
+                now=int(clock()),
             )
         else:
             notifier.send(WebhookPayloadTrades(

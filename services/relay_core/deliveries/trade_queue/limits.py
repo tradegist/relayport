@@ -1,5 +1,12 @@
 """Every number of the trade queue. Constants until the admin can change limits."""
 
+from typing import Literal
+
+# A limit that keeps trades waiting. Reaching one is not a failure.
+#   writes_per_minute — writes to the destination.
+#   rows_per_hour     — trades written for one owner.
+WriteLimit = Literal["writes_per_minute", "rows_per_hour"]
+
 # A part holds at most this many trades: what one run of the user's code takes.
 MAX_PART_TRADES = 25
 # And at most this much stored JSON, so that it fits in one request to the
@@ -54,6 +61,10 @@ NEARLY_FULL_EMAIL_INTERVAL_S = 24 * 3600
 
 CODE_RUN_RETENTION_DAYS = 30
 MAX_CODE_RUNS_PER_OWNER = 10_000
+
+# Trades written for one owner in an hour. Counted per minute of the clock, so
+# one can count for up to a minute longer.
+MAX_ROWS_PER_HOUR = 1_000
 
 # How long a stop of the relay waits for the writes that are going on.
 # Docker kills the process 10 s after its stop signal.

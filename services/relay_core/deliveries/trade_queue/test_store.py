@@ -1,6 +1,7 @@
 """Unit tests for the store of the trade queue."""
 
 import sqlite3
+import threading
 from collections.abc import Sequence
 from typing import cast
 from unittest.mock import patch
@@ -11,10 +12,14 @@ from relay_core.deliveries.store import (
     SentDeliveryState,
     connect,
 )
-from relay_core.deliveries.trade_queue.all_owners import truncate_write_ahead_file
+from relay_core.deliveries.trade_queue.all_owners import (
+    prune_trade_queue_of_all_owners,
+    truncate_write_ahead_file,
+)
 from relay_core.deliveries.trade_queue.limits import (
     MAX_PART_BYTES,
     MAX_PART_TRADES,
+    MAX_ROWS_PER_HOUR,
     MAX_UNANSWERED_SENDS,
     SERVER_FAILURE_RETRY_DELAY_S,
     UNANSWERED_SEND_DELAYS_S,
@@ -24,6 +29,7 @@ from relay_core.deliveries.trade_queue.limits import (
 from relay_core.deliveries.trade_queue.store import (
     HoldCause,
     LastProblem,
+    LimitWait,
     OwnedTradeQueue,
     RecordedFailure,
     TradesToQueue,
@@ -1026,3 +1032,136 @@ class TestLimits(_StoreTestCase):
     def test_part_holds_what_one_run_of_the_code_takes(self) -> None:
         self.assertEqual(MAX_PART_TRADES, MAX_TRADES)
         self.assertLess(MAX_PART_BYTES + MAX_CODE_BYTES * 6 + 4096, MAX_REQUEST_BYTES)
+
+
+class TestRowsPerHour(_StoreTestCase):
+    """``NOW`` is the first second of a minute."""
+
+    def _count(self, row_count: int, *, now: int = NOW) -> int | None:
+        return self.queue_store.count_rows(row_count, now=now)
+
+    def test_exact_edge(self) -> None:
+        self.assertIsNone(self._count(MAX_ROWS_PER_HOUR - 25))
+        self.assertIsNotNone(self._count(26))
+        self.assertIsNone(self._count(25))
+        self.assertIsNotNone(self._count(1))
+
+    def test_rows_count_until_the_whole_minute_is_an_hour_old(self) -> None:
+        self.assertEqual(NOW % 60, 0)
+        self._count(MAX_ROWS_PER_HOUR, now=NOW + 59)
+        self.assertEqual(self._count(1, now=NOW + 59), NOW + 61 * 60)
+        self.assertEqual(self._count(1, now=NOW + 61 * 60 - 1), NOW + 61 * 60)
+        self.assertIsNone(self._count(1, now=NOW + 61 * 60))
+
+    def test_time_is_when_there_is_room_for_all_of_them(self) -> None:
+        self._count(10, now=NOW)
+        self._count(10, now=NOW + 60)
+        self._count(MAX_ROWS_PER_HOUR - 20, now=NOW + 120)
+        self.assertEqual(self._count(10, now=NOW + 180), NOW + 61 * 60)
+        self.assertEqual(self._count(11, now=NOW + 180), NOW + 62 * 60)
+        self.assertEqual(self._count(21, now=NOW + 180), NOW + 63 * 60)
+
+    def test_refused_rows_are_not_counted(self) -> None:
+        self._count(MAX_ROWS_PER_HOUR - 1)
+        for _ in range(3):
+            self.assertIsNotNone(self._count(2))
+        self.assertIsNone(self._count(1))
+
+    def test_rows_given_back_make_room_in_the_minute_they_were_counted_in(self) -> None:
+        self._count(MAX_ROWS_PER_HOUR)
+        self.queue_store.give_back_rows(5, counted_at=NOW + 59)
+        self.assertIsNone(self._count(5, now=NOW + 120))
+        self.assertIsNotNone(self._count(1, now=NOW + 120))
+        # Never more than what was counted.
+        self.queue_store.give_back_rows(99, counted_at=NOW + 120)
+        self.assertIsNone(self._count(5, now=NOW + 120))
+        self.assertIsNotNone(self._count(1, now=NOW + 120))
+
+    def test_another_owner_has_an_hour_of_their_own(self) -> None:
+        self._count(MAX_ROWS_PER_HOUR)
+        self.assertIsNone(self.others_queue.count_rows(MAX_ROWS_PER_HOUR, now=NOW))
+        self.others_queue.give_back_rows(MAX_ROWS_PER_HOUR, counted_at=NOW)
+        self.assertIsNotNone(self._count(1))
+
+    def test_many_threads_never_pass_it(self) -> None:
+        counted: list[int] = []
+
+        def count_parts() -> None:
+            with connect() as conn:
+                queue = OwnedTradeQueue(conn, OWNER)
+                while queue.count_rows(7, now=NOW) is None:
+                    counted.append(7)
+
+        threads = [threading.Thread(target=count_parts) for _ in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(sum(counted), MAX_ROWS_PER_HOUR // 7 * 7)
+
+    def test_more_rows_than_the_limit_can_never_be_written(self) -> None:
+        with self.assertRaises(RuntimeError):
+            self._count(MAX_ROWS_PER_HOUR + 1)
+
+    def test_pruning_leaves_the_minutes_that_count(self) -> None:
+        self._count(MAX_ROWS_PER_HOUR - 1, now=NOW)
+        for now, room_at in ((NOW + 61 * 60 - 1, NOW + 61 * 60), (NOW + 61 * 60, None)):
+            prune_trade_queue_of_all_owners(
+                self.conn, now=now, seen_trade_days=30, code_run_days=30,
+            )
+            self.assertEqual(self._count(2, now=now), room_at)
+        self.assertEqual(self.count_rows("trade_queue_row_counts"), 1)
+
+
+class TestWaits(_StoreTestCase):
+    def test_wait_keeps_the_failures_in_a_row(self) -> None:
+        self.queue_store.record_notifier_failure(
+            "q1", hold_cause="destination", try_round=0, now=NOW,
+        )
+        before = self.queue_store.get_notifier_state("q1")
+        self.queue_store.hold_for_wait(
+            "q1", cause="writes_per_minute", until=NOW + 90, try_round=0, now=NOW + 60,
+        )
+        state = self.queue_store.get_notifier_state("q1")
+        self.assertEqual((state.held_until, state.hold_cause), (NOW + 90, "writes_per_minute"))
+        self.assertEqual(
+            (state.hold_failure_count, state.first_failure_at, state.last_failure_at),
+            (before.hold_failure_count, before.first_failure_at, before.last_failure_at),
+        )
+
+    def test_wait_lasts_a_second_at_least(self) -> None:
+        self.queue_store.hold_for_wait("q1", cause="turn", until=NOW, try_round=0, now=NOW)
+        self.assertEqual(self.queue_store.get_notifier_state("q1").held_until, NOW + 1)
+
+    def test_save_ends_it_and_an_attempt_that_began_before_does_not_bring_it_back(self) -> None:
+        self.queue(self.notifier, make_trades(1))
+
+        def hold() -> None:
+            self.queue_store.hold_for_wait(
+                "q1", cause="rows_per_hour", until=NOW + 600, try_round=0, now=NOW,
+            )
+
+        hold()
+        self.assertIsNotNone(self.queue_store.find_limit_wait("q1", now=NOW))
+        self.queue_store.try_at_once("q1", now=NOW)
+        self.assertIsNone(self.queue_store.find_limit_wait("q1", now=NOW))
+        hold()
+        self.assertIsNone(self.queue_store.find_limit_wait("q1", now=NOW))
+
+    def test_limit_that_is_waited_for(self) -> None:
+        self.assertIsNone(self.queue_store.find_limit_wait("q1", now=NOW))
+        self.queue_store.hold_for_wait(
+            "q1", cause="rows_per_hour", until=NOW + 600, try_round=0, now=NOW,
+        )
+        self.assertEqual(
+            self.queue_store.find_limit_wait("q1", now=NOW + 599),
+            LimitWait(limit="rows_per_hour", until=NOW + 600),
+        )
+        self.assertIsNone(self.queue_store.find_limit_wait("q1", now=NOW + 600))
+        self.assertIsNone(self.others_queue.find_limit_wait("q1", now=NOW))
+
+    def test_turn_and_failures_are_no_limit(self) -> None:
+        self.queue_store.hold_for_wait("q1", cause="turn", until=NOW + 5, try_round=0, now=NOW)
+        self.assertIsNone(self.queue_store.find_limit_wait("q1", now=NOW))
+        self.queue_store.record_notifier_failure("q2", hold_cause="code", try_round=0, now=NOW)
+        self.assertIsNone(self.queue_store.find_limit_wait("q2", now=NOW))

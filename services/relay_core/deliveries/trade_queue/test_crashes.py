@@ -32,7 +32,7 @@ from relay_core.deliveries.trade_queue.test_support import (
 from relay_core.deliveries.trade_queue.worker import TradeQueueWorker
 from relay_core.encryption import loaded_key
 from relay_core.encryption.test_support import TEST_KEY
-from relay_core.notifier.queued_notifier import QueuedNotifier, QueuedTrade
+from relay_core.notifier.queued_notifier import QueuedNotifier, QueuedTrade, WritePlace
 from relay_core.owner_id import OwnerId
 
 _KEY = DeliveryKey(relay_id=IBKR, delivery_id="d1", notifier_id="q1")
@@ -61,7 +61,7 @@ class _FileNotifier(QueuedNotifier[list[QueuedTrade]]):
         return "a file of the tests"
 
     def prepare_part(
-        self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+        self, trades: Sequence[QueuedTrade], *, place: WritePlace, limit_s: float | None = None,
     ) -> list[QueuedTrade]:
         self._prepared_count += 1
         if self._kill_at == "while_preparing":

@@ -17,6 +17,7 @@ from .errors import (
     GoogleAnswerCutOffError,
     GoogleError,
     GoogleNoAnswerError,
+    GoogleTooManyRequestsError,
     GoogleUnavailableError,
     RowsRefusedError,
     SheetRefusedError,
@@ -271,6 +272,8 @@ def _append_error_from_status(status: int) -> GoogleError:
         return AccessTokenRefusedError(description)
     if status in _STATUSES_THAT_MAY_FOLLOW_A_WRITE:
         return GoogleNoAnswerError(description)
+    if status == 429:
+        return GoogleTooManyRequestsError(description)
     return GoogleUnavailableError(description)
 
 

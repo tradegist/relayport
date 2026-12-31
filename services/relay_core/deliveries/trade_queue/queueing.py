@@ -83,6 +83,7 @@ class TradeQueueDispatch:
         self._queue = None if conn is None else OwnedTradeQueue(conn, dispatched.owner_id)
         self._dispatched = dispatched
         self._clock = clock
+        self._rows_counted_at = 0
 
     def _key(self, notifier_id: str) -> DeliveryKey:
         return DeliveryKey(
@@ -192,6 +193,38 @@ class TradeQueueDispatch:
                 self._dispatched.delivery_id, notifier_id, type(exc).__name__,
             )
             return 0
+
+    def count_rows(self, row_count: int) -> int | None:
+        """Count rows that are about to be written directly (``OwnedTradeQueue.count_rows``).
+
+        Returns None when they were counted, else the seconds until there is room.
+
+        Raises:
+            TradesNotQueuedError: They could not be counted. Nothing may be sent.
+        """
+        if self._queue is None:
+            raise self._not_queued("write the trade queue", None)
+        now = int(self._clock())
+        try:
+            room_at = self._queue.count_rows(row_count, now=now)
+        except sqlite3.Error as exc:
+            raise self._not_queued("write the trade queue", exc) from exc
+        if room_at is None:
+            self._rows_counted_at = now
+            return None
+        return room_at - now
+
+    def give_back_rows(self, row_count: int) -> None:
+        """Undo the last ``count_rows``, whose rows were not written. Logs when it cannot."""
+        if self._queue is None:
+            return
+        try:
+            self._queue.give_back_rows(row_count, counted_at=self._rows_counted_at)
+        except sqlite3.Error as exc:
+            log.error(
+                "Delivery %s: rows that were not written stay counted for an hour (%s)",
+                self._dispatched.delivery_id, type(exc).__name__,
+            )
 
     def record_trades_sent_directly(self, notifier_id: str, trades: Sequence[Trade]) -> None:
         """Record that a direct send wrote *trades*. Logs when it cannot.

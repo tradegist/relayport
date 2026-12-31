@@ -21,6 +21,7 @@ from pydantic import (
 )
 from pydantic.config import JsonDict
 
+from relay_core.deliveries.trade_queue.limits import WriteLimit
 from relay_core.notifier.base_record import NotifierType
 from relay_core.notifier.google_sheet.settings import (
     GoogleConnectionId,
@@ -235,6 +236,16 @@ class NotifierProblem(BaseModel):
     at: str
 
 
+class NotifierLimitWait(BaseModel):
+    """The limit that a notifier's trades wait for. Nothing is wrong."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    limit: WriteLimit
+    # When the next ones can be written. ISO-8601 UTC.
+    until: str
+
+
 class GoogleSheetNotifierCreate(_NotifierCreateBase):
     # No validation error may quote the code or an id.
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
@@ -267,6 +278,8 @@ class GoogleSheetNotifierView(_NotifierViewBase):
     lastProblem: NotifierProblem | None
     # Trades that wait to be written. Null when the deliveries db cannot be read.
     waitingTradeCount: int | None
+    # Null when they wait for no limit, and when the deliveries db cannot be read.
+    limitWait: NotifierLimitWait | None
     createdAt: str
     updatedAt: str
 

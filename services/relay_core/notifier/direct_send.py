@@ -19,6 +19,7 @@ import time
 from collections.abc import Sequence
 from typing import Literal
 
+from relay_core.deliveries.trade_queue.limits import WriteLimit
 from relay_core.deliveries.trade_queue.queueing import (
     OWNER_DIRECT_SENDS,
     DirectSendTurnNotTakenError,
@@ -34,10 +35,13 @@ from .models import WebhookPayloadTrades
 from .queued_notifier import (
     DIRECT_SEND_LIMIT_S,
     MIN_DIRECT_WRITE_S,
+    OUT_OF_TIME_REASON,
     PartMustWaitError,
+    PartOutcome,
     QueuedNotifier,
     QueuedSendError,
     QueuedTrade,
+    WritePlace,
 )
 
 log = logging.getLogger("notifier")
@@ -86,7 +90,7 @@ def send_directly(
             return _DirectSend(notifier, payload, trade_queue, ends_at=ends_at).send(trades)
     except DirectSendTurnNotTakenError as exc:
         return QueuedSendError(
-            str(exc), reason="Another direct send was going on",
+            str(exc), reason="Other trades were still being written, so these were not.",
             outcome="not_sent", cause="trade",
         )
 
@@ -151,6 +155,31 @@ class _DirectSend:
         return error
 
     def _try_part(self, trades: Sequence[Trade]) -> QueuedSendError | None:
+        try:
+            place = self._notifier.take_write_place()
+        except PartMustWaitError as wait:
+            return _to_send_error(wait)
+        except QueuedSendError as error:
+            return error
+        try:
+            if not self._notifier.counts_rows:
+                return self._prepare_and_write(trades, place)
+            if self._trade_queue.count_rows(len(trades)) is not None:
+                return _limit_reached("rows_per_hour")
+            may_be_written = False
+            try:
+                failure = self._prepare_and_write(trades, place)
+                may_be_written = failure is None or failure.outcome == "no_answer"
+                return failure
+            finally:
+                if not may_be_written:
+                    self._trade_queue.give_back_rows(len(trades))
+        finally:
+            place.release()
+
+    def _prepare_and_write(
+        self, trades: Sequence[Trade], place: WritePlace,
+    ) -> QueuedSendError | None:
         prepare_limit_s = self._left_s() - MIN_DIRECT_WRITE_S
         if prepare_limit_s <= 0:
             return _out_of_time()
@@ -163,13 +192,10 @@ class _DirectSend:
                     )
                     for trade in trades
                 ],
-                limit_s=prepare_limit_s,
+                place=place, limit_s=prepare_limit_s,
             )
-        except PartMustWaitError:
-            return QueuedSendError(
-                "The part had to wait", reason="No turn came in time",
-                outcome="not_sent", cause="destination",
-            )
+        except PartMustWaitError as wait:
+            return _to_send_error(wait)
         except QueuedSendError as error:
             return error
         except Exception as exc:
@@ -191,6 +217,8 @@ class _DirectSend:
         self._trade_queue.begin_direct_send(notifier_id, trades)
         try:
             self._notifier.write_part(prepared, limit_s=max(self._left_s(), 1.0))
+        except PartMustWaitError as wait:
+            error = _to_send_error(wait, outcome="refused")
         except QueuedSendError as exc:
             error = exc
         except Exception as exc:
@@ -210,8 +238,32 @@ class _DirectSend:
         return None if given_up_count == len(trades) else error
 
 
+def _limit_reached(
+    limit: WriteLimit, *, outcome: PartOutcome = "not_sent",
+) -> QueuedSendError:
+    return QueuedSendError(
+        "A limit on writes is reached",
+        reason="Too many rows were sent, so the trades were not written.",
+        # The next part would meet the same limit.
+        outcome=outcome, cause="destination", reached_limit=limit,
+    )
+
+
+def _to_send_error(
+    wait: PartMustWaitError, *, outcome: PartOutcome = "not_sent",
+) -> QueuedSendError:
+    """A direct send does not wait: what the queue would wait for ends it."""
+    if wait.reached_limit is not None:
+        return _limit_reached(wait.reached_limit, outcome=outcome)
+    return QueuedSendError(
+        "The part had to wait",
+        reason="The file was busy with other writes, so the trades were not written.",
+        outcome=outcome, cause="destination",
+    )
+
+
 def _out_of_time() -> QueuedSendError:
     return QueuedSendError(
-        "No time was left to write", reason="Out of time",
+        "No time was left to write", reason=OUT_OF_TIME_REASON,
         outcome="not_sent", cause="destination",
     )

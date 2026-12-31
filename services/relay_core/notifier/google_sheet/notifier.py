@@ -11,10 +11,13 @@ from ..debug_inbox import debug_webhook_url
 from ..queued_notifier import (
     DIRECT_SEND_LIMIT_S,
     MIN_DIRECT_WRITE_S,
+    OUT_OF_TIME_REASON,
     PartMustWaitError,
     QueuedNotifier,
     QueuedSendError,
     QueuedTrade,
+    UnlimitedWritePlace,
+    WritePlace,
 )
 from .code_rows import build_rows
 from .debug_rows import send_rows_to_debug_inbox
@@ -72,17 +75,31 @@ class GoogleSheetNotifier(QueuedNotifier[PreparedRows]):
         # Without the file's name: logs and alert emails show this.
         return "a Google Sheet"
 
+    @property
+    def counts_rows(self) -> bool:
+        # The debug inbox is no sheet.
+        return not debug_webhook_url()
+
+    def take_write_place(self) -> WritePlace:
+        access = None if debug_webhook_url() else find_sheet_access()
+        if access is None:
+            # Google is not contacted. The next step says so when it should be.
+            return UnlimitedWritePlace()
+        return access.take_write_place(self._owner_id, self._config.target)
+
     def prepare_part(
-        self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+        self, trades: Sequence[QueuedTrade], *, place: WritePlace, limit_s: float | None = None,
     ) -> PreparedRows:
         ends_at = None if limit_s is None else time.monotonic() + limit_s
         rows = build_rows(
             self._config.sandbox_code, trades,
             owner_id=self._owner_id, notifier_id=self.instance_label, limit_s=limit_s,
         )
-        return self._prepare_rows(rows, ends_at=ends_at)
+        return self._prepare_rows(rows, place=place, ends_at=ends_at)
 
-    def _prepare_rows(self, rows: list[list[Cell]], *, ends_at: float | None) -> PreparedRows:
+    def _prepare_rows(
+        self, rows: list[list[Cell]], *, place: WritePlace, ends_at: float | None,
+    ) -> PreparedRows:
         debug_url = debug_webhook_url()
         if debug_url:
             # Google is not contacted at all, not even to check the file.
@@ -97,12 +114,12 @@ class GoogleSheetNotifier(QueuedNotifier[PreparedRows]):
         limit_s = None if ends_at is None else ends_at - time.monotonic()
         if limit_s is not None and limit_s <= 0:
             raise QueuedSendError(
-                "No time was left to ask Google", reason="Out of time",
+                "No time was left to ask Google", reason=OUT_OF_TIME_REASON,
                 outcome="not_sent", cause="destination",
                 owner_detail="The code took all the time there was to write the row",
             )
         return PreparedRows(rows, append=access.prepare_append(
-            self._owner_id, self._config.target, rows, limit_s=limit_s,
+            self._owner_id, self._config.target, rows, place=place, limit_s=limit_s,
         ))
 
     def write_part(self, prepared: PreparedRows, *, limit_s: float | None = None) -> None:
@@ -137,8 +154,21 @@ class GoogleSheetNotifier(QueuedNotifier[PreparedRows]):
 
     def _write_test_row(self, text: str, ends_at: float) -> None:
         try:
-            prepared = self._prepare_rows([[text]], ends_at=ends_at - MIN_DIRECT_WRITE_S)
-        except PartMustWaitError:
+            place = self.take_write_place()
+            try:
+                self._write_test_row_with(place, text, ends_at)
+            finally:
+                place.release()
+        except PartMustWaitError as wait:
+            if wait.reached_limit is not None:
+                raise QueuedSendError(
+                    "A limit on writes is reached", reason="A limit on writes was reached",
+                    outcome="not_sent", cause="destination", reached_limit=wait.reached_limit,
+                    owner_detail=(
+                        "Not added: too many rows were sent in the last minute. "
+                        "Try again in a minute"
+                    ),
+                ) from None
             raise QueuedSendError(
                 "The file had no turn", reason="Another write was going on",
                 outcome="not_sent", cause="destination",
@@ -146,6 +176,11 @@ class GoogleSheetNotifier(QueuedNotifier[PreparedRows]):
                     "Other rows are being added to this Google Sheet. Try again in a few seconds"
                 ),
             ) from None
+
+    def _write_test_row_with(self, place: WritePlace, text: str, ends_at: float) -> None:
+        prepared = self._prepare_rows(
+            [[text]], place=place, ends_at=ends_at - MIN_DIRECT_WRITE_S,
+        )
         try:
             self.write_part(prepared, limit_s=ends_at - time.monotonic())
         finally:

@@ -46,8 +46,10 @@ from ..store import DeliveryKey
 from .limits import (
     MAX_PART_BYTES,
     MAX_PART_TRADES,
+    MAX_ROWS_PER_HOUR,
     MAX_UNANSWERED_SENDS,
     SERVER_FAILURE_RETRY_DELAY_S,
+    WriteLimit,
     retry_delay_s,
 )
 from .trade_ids import hash_trade
@@ -58,6 +60,12 @@ _HASHES_PER_STATEMENT = 500
 # Why a notifier's trades are all held back. ``server`` is the host's to
 # fix, and does not count against the notifier.
 HoldCause = Literal["code", "destination", "server"]
+
+# Why they wait without a failure: a limit, or the turn of a destination that
+# takes one request at a time.
+WaitCause = WriteLimit | Literal["turn"]
+
+_WRITE_LIMITS: tuple[WriteLimit, ...] = get_args(WriteLimit)
 
 # What became of a send that did not write its part (see ``PartOutcome`` in
 # ``relay_core.notifier.queued_notifier``).
@@ -152,7 +160,7 @@ class NotifierQueueState:
 
     try_round: int
     held_until: int | None
-    hold_cause: HoldCause | None
+    hold_cause: HoldCause | WaitCause | None
     hold_failure_count: int
     first_failure_at: int | None
     # Of any cause, also one that is not the notifier's.
@@ -196,16 +204,25 @@ class LastProblem:
     at: int
 
 
+@dataclass(frozen=True, slots=True)
+class LimitWait:
+    """The limit that a notifier's trades wait for, and until when."""
+
+    limit: WriteLimit
+    until: int
+
+
 class UnreadablePartError(Exception):
     """The stored trades of a part cannot be read, now or ever."""
 
 
-def _to_hold_cause(raw: str | None) -> HoldCause | None:
+def _to_hold_cause(raw: str | None) -> HoldCause | WaitCause | None:
     if raw is None:
         return None
-    for cause in ("code", "destination", "server"):
+    for cause in get_args(HoldCause) + _WRITE_LIMITS + ("turn",):
         if raw == cause:
-            return cause
+            known: HoldCause | WaitCause = cause
+            return known
     raise RuntimeError(f"Deliveries db holds an unknown reason {raw!r} to hold a notifier back")
 
 
@@ -1084,6 +1101,74 @@ class OwnedTradeQueue:
             is_first_failure=state.first_failure_at is None and not is_reported,
             held_until=held_until,
         )
+
+    def hold_for_wait(
+        self, notifier_id: str, *, cause: WaitCause, until: int, try_round: int, now: int,
+    ) -> None:
+        """Try none of the notifier's trades before *until*, without a failure.
+
+        Its failures in a row stay as they are. Not applied when the owner
+        saved the notifier meanwhile (see ``record_notifier_failure``).
+        """
+        with write_transaction(self._conn):
+            self._create_notifier_state_if_missing(notifier_id)
+            self._conn.execute(
+                "UPDATE trade_queue_notifiers SET held_until = ?, hold_cause = ?"
+                " WHERE owner_id = ? AND notifier_id = ? AND try_round = ?",
+                (max(until, now + 1), cause, self._owner_id, notifier_id, try_round),
+            )
+
+    def find_limit_wait(self, notifier_id: str, *, now: int) -> LimitWait | None:
+        """Return the limit that the notifier waits for now. None when it waits for none."""
+        state = self.get_notifier_state(notifier_id)
+        if state.held_until is None or state.held_until <= now:
+            return None
+        for limit in _WRITE_LIMITS:
+            if state.hold_cause == limit:
+                return LimitWait(limit=limit, until=state.held_until)
+        return None
+
+    # ── The limit on rows ────────────────────────────────────────────
+
+    def count_rows(self, row_count: int, *, now: int) -> int | None:
+        """Count rows that are about to be written, if the limit per hour allows them.
+
+        Returns None when they were counted. Otherwise nothing changed, and
+        the result is when there is room for them. One transaction checks and
+        counts, so two threads of one owner cannot pass the limit together.
+        """
+        minute = now // 60
+        # A minute counts until all of it is an hour old.
+        oldest_minute = minute - 60
+        with write_transaction(self._conn):
+            counts: list[tuple[int, int]] = self._conn.execute(
+                "SELECT counted_minute, row_count FROM trade_queue_row_counts"
+                " WHERE owner_id = ? AND counted_minute >= ? ORDER BY counted_minute",
+                (self._owner_id, oldest_minute),
+            ).fetchall()
+            too_many = sum(count for _, count in counts) + row_count - MAX_ROWS_PER_HOUR
+            if too_many <= 0:
+                self._conn.execute(
+                    "INSERT INTO trade_queue_row_counts (owner_id, counted_minute, row_count)"
+                    " VALUES (?, ?, ?) ON CONFLICT (owner_id, counted_minute)"
+                    " DO UPDATE SET row_count = row_count + excluded.row_count",
+                    (self._owner_id, minute, row_count),
+                )
+                return None
+        for counted_minute, count in counts:
+            too_many -= count
+            if too_many <= 0:
+                return (counted_minute + 61) * 60
+        raise RuntimeError(f"{row_count} rows can never be written: the limit is lower")
+
+    def give_back_rows(self, row_count: int, *, counted_at: int) -> None:
+        """Undo ``count_rows`` for rows that were not written. *counted_at* is its *now*."""
+        with write_transaction(self._conn):
+            self._conn.execute(
+                "UPDATE trade_queue_row_counts SET row_count = MAX(row_count - ?, 0)"
+                " WHERE owner_id = ? AND counted_minute = ?",
+                (row_count, self._owner_id, counted_at // 60),
+            )
 
     def record_notifier_success(self, notifier_id: str, *, now: int) -> None:
         """Record that a part was written: the notifier is no longer held back."""

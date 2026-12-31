@@ -1464,6 +1464,43 @@ describe("editing a Google Sheet notifier", () => {
     });
   });
 
+  describe("the trades that wait for a limit", () => {
+    const limitWait = { limit: "writes_per_minute", until: "2026-06-01T12:00:00Z" } as const;
+
+    it("are nothing to worry about", async () => {
+      await openSavedForm(makeGoogleSheetNotifier({ limitWait, waitingTradeCount: 40 }));
+      expect(await screen.findByRole("note", { name: "Waiting" })).toHaveTextContent(
+        "40 trades wait. Too many rows were sent in the last minute. They are written shortly. Nothing is wrong, and you do not have to do anything.",
+      );
+      expect(screen.queryByRole("button", { name: "Try again now" })).not.toBeInTheDocument();
+    });
+
+    it("are not written shortly while the notifier is off", async () => {
+      await openSavedForm(
+        makeGoogleSheetNotifier({ limitWait, waitingTradeCount: 40, enabled: false }),
+      );
+      expect(await sheetField()).toHaveValue("Journal sheet");
+      expect(screen.queryByRole("note", { name: "Waiting" })).not.toBeInTheDocument();
+    });
+
+    it("were not tried when the user asks for it", async () => {
+      const { user } = await openSavedForm(
+        makeGoogleSheetNotifier({
+          lastProblem: { at: new Date().toISOString(), message: "You cannot edit this file" },
+          waitingTradeCount: 3,
+        }),
+        {
+          prepare: (fake) => {
+            fake.outcomeOfTry = { limitWait };
+          },
+        },
+      );
+      await user.click(await screen.findByRole("button", { name: "Try again now" }));
+      expect(await screen.findByText(/^Not tried yet, because too many rows/)).toBeInTheDocument();
+      expect(screen.getByRole("note", { name: "Waiting" })).toBeInTheDocument();
+    });
+  });
+
   it("says what fewer days do to the trades that wait, and what is kept elsewhere", async () => {
     const saved = makeGoogleSheetNotifier({ waitingTradeCount: 4 });
     const { user } = await openSavedForm(saved);

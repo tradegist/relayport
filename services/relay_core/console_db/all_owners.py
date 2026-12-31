@@ -156,3 +156,32 @@ def list_quiet_google_connections_of_all_owners(
             (refreshed_before,),
         )
     ]
+
+
+def list_owners_with_enabled_notifier(
+    conn: sqlite3.Connection, notifier_type: str,
+) -> frozenset[OwnerId]:
+    """Return the owners who have at least one enabled notifier of a type."""
+    return frozenset(
+        OwnerId(owner_id) for (owner_id,) in conn.execute(
+            f"SELECT DISTINCT owner_id FROM {_NOTIFIERS_TABLE}"
+            " WHERE type = ? AND enabled = 1",
+            (notifier_type,),
+        )
+    )
+
+
+def list_owners_of_google_account(
+    conn: sqlite3.Connection, google_account_hash: str,
+) -> frozenset[OwnerId]:
+    """Return the owners who connected a Google account and whose access still works.
+
+    For the limits on what is sent to Google only. The answer never reaches a user.
+    """
+    return frozenset(
+        OwnerId(owner_id) for (owner_id,) in conn.execute(
+            f"SELECT DISTINCT owner_id FROM {GOOGLE_CONNECTIONS_TABLE}"
+            " WHERE google_account_hash = ? AND ended_at IS NULL",
+            (google_account_hash,),
+        )
+    )

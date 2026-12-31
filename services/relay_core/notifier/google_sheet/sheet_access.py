@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal, Protocol
 
+from relay_core.notifier.queued_notifier import WritePlace
 from relay_core.owner_id import OwnerId
 from relay_core.user_code_sandbox.reply import Cell
 
@@ -40,10 +41,11 @@ class CheckedSheet:
 #   access_ended   — the user must reconnect the account.
 #   not_set_up     — this deployment has no Google client.
 #   client_refused — Google refuses this deployment's client.
+#   too_many_requests — a limit on requests is reached, for a minute at most.
 #   unavailable    — temporary.
 SheetProblem = Literal[
     "file_refused", "sheet_refused", "not_connected", "access_ended", "not_set_up",
-    "client_refused", "unavailable",
+    "client_refused", "too_many_requests", "unavailable",
 ]
 
 
@@ -95,12 +97,22 @@ class SheetAccess(Protocol):
         """
         ...
 
+    def take_write_place(self, owner_id: OwnerId, target: SheetTarget) -> WritePlace:
+        """Take the right to make one write. Sends nothing and never waits.
+
+        Raises:
+            PartMustWaitError: A limit on writes is reached.
+            QueuedSendError: The limits could not be looked at.
+        """
+        ...
+
     def prepare_append(
         self,
         owner_id: OwnerId,
         target: SheetTarget,
         rows: Sequence[Sequence[Cell]],
         *,
+        place: WritePlace,
         limit_s: float | None,
     ) -> SheetAppend:
         """Do everything that can fail or wait before *rows* are added.
@@ -108,7 +120,8 @@ class SheetAccess(Protocol):
         Whoever gets the result must call its ``release``.
 
         Raises:
-            PartMustWaitError: The turn of the file did not come.
+            PartMustWaitError: The turn of the file did not come, or too many
+                requests were sent.
             QueuedSendError: With the outcome ``not_sent``.
         """
         ...

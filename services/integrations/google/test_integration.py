@@ -32,6 +32,13 @@ class TestBuildGoogleIntegration(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(connections, GoogleConnections)
         self.assertIs(register.call_args.kwargs["connections"], connections)
 
+    def test_host_is_told_when_the_total_is_reached(self) -> None:
+        with patch.dict(os.environ, _CLIENT), \
+             patch("integrations.google.integration.TotalReachedEmails") as emails, \
+             patch("integrations.google.integration.RequestLimits") as limits:
+            build_google_integration()
+        self.assertIs(limits.call_args.kwargs["on_total_reached"], emails.return_value.tell_host)
+
     def test_without_a_client_nothing_runs_in_the_background(self) -> None:
         with patch.dict(os.environ, _NO_CLIENT):
             integration = build_google_integration()

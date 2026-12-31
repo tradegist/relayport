@@ -21,6 +21,7 @@ from ..models import (
     GoogleSheetNotifierCreate,
     GoogleSheetNotifierPatch,
     GoogleSheetNotifierView,
+    NotifierLimitWait,
     NotifierProblem,
 )
 
@@ -32,6 +33,8 @@ class TradeQueueStatus:
     last_problem: NotifierProblem | None
     # None when it cannot be read.
     waiting_trade_count: int | None
+    # The limit that they wait for. None when there is none, and when it cannot be read.
+    limit_wait: NotifierLimitWait | None = None
 
 
 UNKNOWN_QUEUE_STATUS = TradeQueueStatus(last_problem=None, waiting_trade_count=None)
@@ -127,6 +130,7 @@ def to_google_sheet_view(
         settings=record.settings,
         lastProblem=queue_status.last_problem,
         waitingTradeCount=queue_status.waiting_trade_count,
+        limitWait=queue_status.limit_wait,
         createdAt=record.created_at,
         updatedAt=record.updated_at,
     )

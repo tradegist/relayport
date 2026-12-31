@@ -14,6 +14,10 @@ from dataclasses import dataclass
 import httpx
 
 from integrations.google.file_turns import FileTurns
+from integrations.google.request_limits import (
+    MAX_OTHER_READS_PER_ACCOUNT,
+    MAX_WRITES_PER_ACCOUNT,
+)
 from integrations.google.sheet_access import GoogleSheetAccess
 from integrations.google.sheets import APPEND_DEADLINE_S
 from integrations.google.test_connections import GoogleConnectionsTestCase
@@ -30,13 +34,16 @@ from relay_core.notifier.queued_notifier import (
     PartMustWaitError,
     PartOutcome,
     QueuedSendError,
+    UnlimitedWritePlace,
+    WritePlace,
 )
+from relay_core.owner_id import OwnerId
 from relay_core.user_code_sandbox.reply import Cell
 
 _FILE = "file-id-0123456789"
 _ROWS: list[list[Cell]] = [["ZZ-CELL", 1.5]]
 _SHEETS_OF_GOOGLE: list[dict[str, object]] = [{"properties": {"sheetId": 0, "title": "Sheet1", "sheetType": "GRID"}}]
-_OTHER_SHEET = [{"properties": {"sheetId": 5, "title": "Other", "sheetType": "GRID"}}]
+_OTHER_SHEET: list[dict[str, object]] = [{"properties": {"sheetId": 5, "title": "Other", "sheetType": "GRID"}}]
 _PROTECTED_SHEET = [{**_SHEETS_OF_GOOGLE[0], "protectedRanges": [{"range": {}}]}]
 _RENAMED_SHEET: list[dict[str, object]] = [{"properties": {"sheetId": 0, "title": "ZZ-RENAMED", "sheetType": "GRID"}}]
 
@@ -64,7 +71,7 @@ class _SheetAccessTestCase(GoogleConnectionsTestCase):
     def prepare(
         self, rows: Sequence[Sequence[Cell]] = _ROWS, *, limit_s: float | None = None,
     ) -> SheetAppend:
-        return self.access.prepare_append(ADMIN_OWNER_ID, self.target(), rows, limit_s=limit_s)
+        return self.access.prepare_append(ADMIN_OWNER_ID, self.target(), rows, place=UnlimitedWritePlace(), limit_s=limit_s)
 
     def error_of_prepare(self) -> QueuedSendError:
         with self.assertRaises(QueuedSendError) as raised:
@@ -149,8 +156,6 @@ _FAILURES_BEFORE_THE_WRITE = [
              "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ConnectError)"),
     _Failure("Drive fails", _google_answers("file", drive_error(500, "internalError")),
              "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 500"),
-    _Failure("the quota of Drive", _google_answers("file", drive_error(403, "rateLimitExceeded")),
-             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 403 rateLimitExceeded"),
     _Failure("Drive refuses each new token",
              _google_answers("file", drive_error(401, "authError")),
              "not_sent", "destination", _UNAVAILABLE,
@@ -169,9 +174,6 @@ _FAILURES_BEFORE_THE_WRITE = [
              "not_sent", "destination", "This sheet is protected", "The sheet cannot be used"),
     _Failure("Sheets fails", _google_answers("sheets", sheets_error(500, "INTERNAL")),
              "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 500"),
-    _Failure("the quota of Sheets",
-             _google_answers("sheets", sheets_error(429, "RESOURCE_EXHAUSTED")),
-             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 429"),
     _Failure("Sheets gives no answer", _google_answers("sheets", httpx.ReadTimeout("ZZ-URL")),
              "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ReadTimeout)"),
 ]
@@ -194,11 +196,6 @@ _FAILURES_OF_THE_WRITE = [
     _Failure("the file went away",
              _just_before_the_write(lambda test: test.account.files.clear()),
              "refused", "destination", "cannot open this file", "The Google Sheet cannot be used"),
-    _Failure("the quota", _google_answers("append", sheets_error(429, "RESOURCE_EXHAUSTED")),
-             "refused", "destination", _UNAVAILABLE, "Google: HTTP 429"),
-    _Failure("the quota as a 403",
-             _google_answers("append", drive_error(403, "rateLimitExceeded")),
-             "refused", "destination", _UNAVAILABLE, "Google: HTTP 403 rateLimitExceeded"),
     _Failure("a failure of Sheets", _google_answers("append", sheets_error(500, "INTERNAL")),
              "refused", "destination", _UNAVAILABLE, "Google: HTTP 500"),
     _Failure("the API went off",
@@ -335,7 +332,7 @@ class TestAppend(_SheetAccessTestCase):
 
     def test_another_users_connection_is_as_good_as_gone(self) -> None:
         with self.assertRaises(QueuedSendError) as raised:
-            self.access.prepare_append(USER_OWNER_ID, self.target(), _ROWS, limit_s=None)
+            self.access.prepare_append(USER_OWNER_ID, self.target(), _ROWS, place=UnlimitedWritePlace(), limit_s=None)
         self.assertEqual(raised.exception.reason, "Google account disconnected")
         self.assertEqual(self.google.calls["file"], 0)
 
@@ -352,15 +349,15 @@ class TestFileTurn(_SheetAccessTestCase):
         users_target = SheetTarget(connection_id=users_connection, file_id=_FILE, sheet_id=0)
         append = self.prepare()
         with self.assertRaises(PartMustWaitError) as raised:
-            self.access.prepare_append(USER_OWNER_ID, users_target, _ROWS, limit_s=None)
+            self.access.prepare_append(USER_OWNER_ID, users_target, _ROWS, place=UnlimitedWritePlace(), limit_s=None)
         self.assertEqual(raised.exception.wait_s, 5.0)
         append.send(limit_s=None)
         append.release()
         # One request per second for a file.
         with self.assertRaises(PartMustWaitError):
-            self.access.prepare_append(USER_OWNER_ID, users_target, _ROWS, limit_s=None)
+            self.access.prepare_append(USER_OWNER_ID, users_target, _ROWS, place=UnlimitedWritePlace(), limit_s=None)
         self.now_of_turns += 1
-        self.access.prepare_append(USER_OWNER_ID, users_target, _ROWS, limit_s=None).release()
+        self.access.prepare_append(USER_OWNER_ID, users_target, _ROWS, place=UnlimitedWritePlace(), limit_s=None).release()
 
     def test_part_that_was_not_written_leaves_no_pause(self) -> None:
         self.prepare().release()
@@ -479,3 +476,177 @@ class TestCheckTarget(_SheetAccessTestCase):
 
 # The tests of the imported base class run in its own module.
 del GoogleConnectionsTestCase
+
+
+class TestTooManyRequests(_SheetAccessTestCase):
+    """Google says so itself: a wait of a minute, not a failure of the notifier."""
+
+    _QUOTA_ANSWERS = (
+        ("Drive", "file", drive_error(403, "rateLimitExceeded")),
+        ("Drive, for a user", "file", drive_error(403, "userRateLimitExceeded")),
+        ("Sheets", "sheets", sheets_error(429, "RESOURCE_EXHAUSTED")),
+    )
+
+    def _assert_wait(self, wait: PartMustWaitError) -> None:
+        self.assertEqual((wait.wait_s, wait.reached_limit), (60, "writes_per_minute"))
+
+    def _assert_host_was_told_once(self) -> None:
+        self.send_alert.assert_called_once()
+        email = self.send_alert.call_args.kwargs
+        self.assertEqual(email["key"], "google-too-many-requests")
+        for private in ("ZZ-", _FILE, self.account.email, self.connection_id):
+            self.assertNotIn(private, email["subject"] + email["body"])
+        self.send_alert.reset_mock()
+
+    def test_before_the_write(self) -> None:
+        for name, endpoint, answer in self._QUOTA_ANSWERS:
+            with self.subTest(name):
+                self.google.answer(endpoint, answer)
+                with self.assertRaises(PartMustWaitError) as raised:
+                    self.prepare()
+                self._assert_wait(raised.exception)
+                self._assert_host_was_told_once()
+                self.assertEqual(self.google.calls["append"], 0)
+                self.access._turns.take(_FILE, wait_limit_s=0)
+                self.access._turns.give_back(_FILE, has_written=False)
+
+    def test_of_the_write(self) -> None:
+        for answer in (
+            sheets_error(429, "RESOURCE_EXHAUSTED"), drive_error(403, "rateLimitExceeded"),
+        ):
+            with self.subTest(status=answer.status_code):
+                self.google.answer("append", answer)
+                append = self.prepare()
+                with self.assertRaises(PartMustWaitError) as raised:
+                    append.send(limit_s=None)
+                self._assert_wait(raised.exception)
+                # An email takes time, and the refusal is not recorded yet.
+                self.send_alert.assert_not_called()
+                append.release()
+                self._assert_host_was_told_once()
+                self.assertEqual(self.file.rows, {})
+                self.now_of_turns += 10
+
+    def test_check_of_the_form(self) -> None:
+        self.google.answer("sheets", sheets_error(429, "RESOURCE_EXHAUSTED"))
+        with self.assertRaises(SheetCheckError) as raised:
+            self.access.check_target(ADMIN_OWNER_ID, self.target())
+        self.assertEqual(raised.exception.problem, "too_many_requests")
+        self._assert_host_was_told_once()
+
+
+class TestOwnLimits(_SheetAccessTestCase):
+    """What counts as a write and as a read. The limits: ``test_request_limits.py``."""
+
+    def take_place(self, owner_id: OwnerId = ADMIN_OWNER_ID, connection_id: str = "") -> WritePlace:
+        return self.access.take_write_place(owner_id, SheetTarget(
+            connection_id=connection_id or self.connection_id, file_id=_FILE, sheet_id=0,
+        ))
+
+    def write(self) -> None:
+        """One part, as the queue writes it."""
+        place = self.take_place()
+        try:
+            append = self.access.prepare_append(
+                ADMIN_OWNER_ID, self.target(), _ROWS, place=place, limit_s=None,
+            )
+            try:
+                append.send(limit_s=None)
+            finally:
+                append.release()
+                self.now_of_turns += 10
+        finally:
+            place.release()
+
+    def left_places(self) -> int:
+        """How many writes the account has left. Uses them up."""
+        for count in range(MAX_WRITES_PER_ACCOUNT + 1):
+            try:
+                self.take_place().mark_used()
+            except PartMustWaitError:
+                return count
+        raise AssertionError("nothing limits the writes")
+
+    def test_writes_of_an_account_stop_at_its_limit_and_google_is_not_asked(self) -> None:
+        for _ in range(MAX_WRITES_PER_ACCOUNT):
+            self.write()
+        requests = self.google.calls.total()
+        with self.assertRaises(PartMustWaitError) as raised:
+            self.write()
+        self.assertEqual(
+            (raised.exception.wait_s, raised.exception.reached_limit), (60, "writes_per_minute"),
+        )
+        self.assertEqual(self.google.calls.total(), requests)
+        # The host can do nothing about the limit of one account.
+        self.send_alert.assert_not_called()
+        self.monotonic_now += 60
+        self.write()
+
+    def test_nothing_that_was_sent_to_google_sheets_leaves_the_place_free(self) -> None:
+        self.google.answer("file", drive_error(500, "internalError"))
+        with self.assertRaises(QueuedSendError):
+            self.write()
+        self.assertEqual(self.left_places(), MAX_WRITES_PER_ACCOUNT)
+
+    def test_read_without_its_write_uses_the_place(self) -> None:
+        self.file.sheets = _OTHER_SHEET
+        with self.assertRaises(QueuedSendError):
+            self.write()
+        self.assertEqual(self.left_places(), MAX_WRITES_PER_ACCOUNT - 1)
+
+    def test_second_try_after_a_refused_token_uses_a_second_place(self) -> None:
+        self.google.before["append"] = lambda: self.google.access_tokens.clear()
+        with self.assertRaises(QueuedSendError) as raised:
+            self.write()
+        self.assertTrue(raised.exception.can_retry_now)
+        self.google.before.clear()
+        self.write()
+        self.assertEqual(self.left_places(), MAX_WRITES_PER_ACCOUNT - 2)
+
+    def test_two_users_with_one_google_account_share_it_and_neither_is_shut_out(self) -> None:
+        users_connection = self.connect_account(USER_OWNER_ID)
+        self.assertEqual(self.left_places(), MAX_WRITES_PER_ACCOUNT - 5)
+        for _ in range(5):
+            self.take_place(USER_OWNER_ID, users_connection).mark_used()
+        with self.assertRaises(PartMustWaitError):
+            self.take_place(USER_OWNER_ID, users_connection)
+
+    def test_reads_of_the_form_do_not_use_up_the_writes(self) -> None:
+        for _ in range(MAX_OTHER_READS_PER_ACCOUNT):
+            self.access.check_target(ADMIN_OWNER_ID, self.target())
+        reads = self.google.calls["sheets"]
+        with self.assertRaises(SheetCheckError) as raised:
+            self.access.check_target(ADMIN_OWNER_ID, self.target())
+        self.assertEqual(raised.exception.problem, "too_many_requests")
+        self.assertEqual(self.google.calls["sheets"], reads)
+        self.send_alert.assert_not_called()
+        self.assertEqual(self.left_places(), MAX_WRITES_PER_ACCOUNT)
+
+    def test_why_rows_were_refused_is_not_asked_without_a_read_left(self) -> None:
+        for _ in range(MAX_OTHER_READS_PER_ACCOUNT):
+            self.connections.count_other_read(ADMIN_OWNER_ID, self.connection_id)
+        self.google.answer("append", sheets_error(400, "INVALID_ARGUMENT"))
+        reads = self.google.calls["sheets"]
+        error = self.error_of_send()
+        self.assertEqual((error.outcome, error.reason), ("refused", "Google: HTTP 400"))
+        # The one that came with the write.
+        self.assertEqual(self.google.calls["sheets"], reads + 1)
+
+    def test_restart_forgets_the_last_minute(self) -> None:
+        self.assertEqual(self.left_places(), MAX_WRITES_PER_ACCOUNT)
+        self.access = self.make_access()
+        self.assertEqual(self.left_places(), MAX_WRITES_PER_ACCOUNT)
+
+    def test_account_that_is_gone_or_another_users_takes_nothing(self) -> None:
+        for owner_id in (USER_OWNER_ID, ADMIN_OWNER_ID):
+            if owner_id == ADMIN_OWNER_ID:
+                self.connections.disconnect(ADMIN_OWNER_ID, self.connection_id)
+            self.assertIsInstance(self.take_place(owner_id), UnlimitedWritePlace)
+
+    def test_console_db_that_cannot_be_read_is_the_hosts(self) -> None:
+        with unittest.mock.patch(
+            "integrations.google.connections.connect",
+            side_effect=sqlite3.OperationalError("ZZ-PATH"),
+        ), self.assertRaises(QueuedSendError) as raised:
+            self.take_place()
+        self.assertEqual((raised.exception.outcome, raised.exception.cause), ("not_sent", "server"))

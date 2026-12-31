@@ -3,6 +3,7 @@
 Implements ``SheetAccess`` of ``relay_core.notifier.google_sheet``. What the
 requests of an append cost, and in which order they are made:
 
+    take_write_place — nothing: it only looks at the limits (``request_limits``).
     prepare_append — the access token (from memory, or one request), then the
                      check of the file (one request): Google accepts rows for
                      a file in the bin, so only that check refuses one. Then
@@ -31,7 +32,11 @@ from relay_core.notifier.google_sheet.sheet_access import (
     SheetCheckError,
     SheetTarget,
 )
-from relay_core.notifier.queued_notifier import PartMustWaitError, QueuedSendError
+from relay_core.notifier.queued_notifier import (
+    PartMustWaitError,
+    QueuedSendError,
+    WritePlace,
+)
 from relay_core.owner_id import OwnerId
 from relay_core.user_code_sandbox.reply import Cell
 from relay_core.versioned_db import SchemaVersionError
@@ -47,10 +52,13 @@ from .errors import (
     GoogleNoAnswerError,
     GoogleNotConfiguredError,
     GoogleNotReachedError,
+    GoogleTooManyRequestsError,
     RowsRefusedError,
     SheetRefusedError,
 )
 from .file_turns import FileTurnNotTakenError, FileTurns
+from .request_limit_alerts import tell_host_google_refused_requests
+from .request_limits import RequestLimitError
 from .sheets import APPEND_DEADLINE_S, append_rows, check_sheet
 from .time_limit import TimeLimit
 from .user_messages import (
@@ -60,6 +68,7 @@ from .user_messages import (
     GOOGLE_NOT_SET_UP,
     GOOGLE_UNAVAILABLE,
     ROWS_REFUSED,
+    TOO_MANY_REQUESTS,
     WRITE_NOT_ANSWERED,
 )
 
@@ -76,6 +85,18 @@ _SHEET_CANNOT_BE_USED = "The sheet cannot be used"
 
 def _to_reason(error: GoogleError) -> str:
     return f"Google: {error}"
+
+
+def _to_wait(error: GoogleTooManyRequestsError) -> PartMustWaitError:
+    return PartMustWaitError(error.wait_s, reached_limit="writes_per_minute")
+
+
+def _describe_unreadable_account(error: Exception) -> QueuedSendError:
+    return QueuedSendError(
+        "The connected account cannot be read",
+        reason=f"The console db cannot be read ({type(error).__name__})",
+        outcome="not_sent", cause="server",
+    )
 
 
 def _describe_unsent(error: GoogleError) -> QueuedSendError:
@@ -137,6 +158,7 @@ class _GoogleSheetAppend:
         self._sheet = checked.sheet
         self._access_token = checked.access_token
         self._has_written = False
+        self._was_refused_for_too_many = False
         self.names = to_checked_sheet(checked)
 
     def send(self, *, limit_s: float | None) -> None:
@@ -152,11 +174,18 @@ class _GoogleSheetAppend:
                 self._access_token, target.file_id, self._sheet, self._rows,
                 deadline_s=deadline_s,
             )
+        except GoogleTooManyRequestsError as error:
+            log.warning("A write was refused: %s", error)
+            self._was_refused_for_too_many = True
+            raise _to_wait(error) from None
         except GoogleError as error:
             raise self._describe_failed_write(error, limit) from None
 
     def release(self) -> None:
         self._turns.give_back(self._target.file_id, has_written=self._has_written)
+        if self._was_refused_for_too_many:
+            # Here: between a write and the record of it, nothing may take time.
+            tell_host_google_refused_requests()
 
     def _describe_failed_write(self, error: GoogleError, limit: TimeLimit) -> QueuedSendError:
         if isinstance(error, GoogleNotReachedError):
@@ -196,6 +225,7 @@ class _GoogleSheetAppend:
     ) -> tuple[str, str]:
         """Google answers a sheet that is gone and one that is protected alike."""
         try:
+            self._connections.count_other_read(self._owner_id, self._target.connection_id)
             check_sheet(
                 self._access_token, self._target.file_id, self._target.sheet_id,
                 deadline_s=limit.request_deadline_s(_SHEET_CHECK_DEADLINE_S),
@@ -234,10 +264,23 @@ class GoogleSheetAccess:
             raise SheetCheckError("sheet_refused", refused.user_message) from None
         except FileRefusedError as refused:
             raise SheetCheckError("file_refused", refused.user_message) from None
+        except GoogleTooManyRequestsError as error:
+            log.warning("A Google Sheet could not be checked: %s", error)
+            if not isinstance(error, RequestLimitError):
+                tell_host_google_refused_requests()
+            raise SheetCheckError("too_many_requests", TOO_MANY_REQUESTS) from None
         except GoogleError as error:
             log.warning("A Google Sheet could not be checked: %s", error)
             raise SheetCheckError("unavailable", GOOGLE_UNAVAILABLE) from None
         return to_checked_sheet(checked)
+
+    def take_write_place(self, owner_id: OwnerId, target: SheetTarget) -> WritePlace:
+        try:
+            return self._connections.take_write_place(owner_id, target.connection_id)
+        except RequestLimitError as error:
+            raise _to_wait(error) from None
+        except (sqlite3.Error, OSError, SchemaVersionError) as error:
+            raise _describe_unreadable_account(error) from None
 
     def prepare_append(
         self,
@@ -245,22 +288,25 @@ class GoogleSheetAccess:
         target: SheetTarget,
         rows: Sequence[Sequence[Cell]],
         *,
+        place: WritePlace,
         limit_s: float | None,
     ) -> _GoogleSheetAppend:
         limit = TimeLimit(limit_s)
         try:
             checked = self._connections.check_sheet_to_write(
-                owner_id, target.connection_id, target.file_id, target.sheet_id, limit=limit,
+                owner_id, target.connection_id, target.file_id, target.sheet_id,
+                place=place, limit=limit,
             )
             left_s = limit.left_s()
+        except GoogleTooManyRequestsError as error:
+            log.warning("A sheet could not be checked before a write: %s", error)
+            if not isinstance(error, RequestLimitError):
+                tell_host_google_refused_requests()
+            raise _to_wait(error) from None
         except GoogleError as error:
             raise _describe_unsent(error) from None
         except (sqlite3.Error, OSError, SchemaVersionError) as error:
-            raise QueuedSendError(
-                "The connected account cannot be read",
-                reason=f"The console db cannot be read ({type(error).__name__})",
-                outcome="not_sent", cause="server",
-            ) from None
+            raise _describe_unreadable_account(error) from None
         try:
             self._turns.take(target.file_id, wait_limit_s=(
                 _FILE_TURN_WAIT_S if left_s is None else min(_FILE_TURN_WAIT_S, left_s)

@@ -135,6 +135,8 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 │ trade_queue_seen_trades a hash per trade that was queued       │
 │ trade_queue_notifiers   held until when, failures in a row     │
 │ trade_queue_direct_sends  direct sends without an answer       │
+│ trade_queue_row_counts  rows per user and minute, for the      │
+│                         limit of an hour                       │
 └────────────────────────────────────────────────────────────────┘
         ▲ │ reads and commits                  ▲ │ reads and commits
         │ ▼                                    │ ▼
@@ -168,26 +170,29 @@ A webhook receives a payload while the relay polls or listens. A destination tha
        ├────────────────────────►│                   │              │
        │  2. read the notifier (console db) and the first part      │
        ├────────────────────────►│                   │              │
-       │  3. prepare_part: build the rows            │              │
+       │  3. take a write and the rows within the limits             │
+       ├────────────────────────►│                   │              │
+       │  4. prepare_part: build the rows            │              │
        ├────────────────────────────────────────────►│              │
-       │  4. begin_send: "about to send", committed  │              │
+       │  5. begin_send: "about to send", committed  │              │
        ├────────────────────────►│                   │              │
-       │  5. write_part: one request                 │              │
+       │  6. write_part: one request                 │              │
        ├───────────────────────────────────────────────────────────►│
-       │  6. delete the part and count its trades, in one commit    │
+       │  7. delete the part and count its trades, in one commit    │
        ├────────────────────────►│                   │              │
-       │  7. release the user: the next one has its turn            │
+       │  8. release the user: the next one has its turn            │
 ```
 
 1. A thread claims a user who has something due and whom no other thread serves. Of those, the user served longest ago.
 2. The notifier is read as it is stored now, so a correction, a pause or a deletion applies to the next part.
-3. `prepare_part` runs the user's code. For a Google Sheet it also gets the access token, checks the file and takes the file's turn (one write at a time per file). Nothing has left the relay yet, so this step can be repeated any number of times.
-4. `begin_send` commits that the part is about to be sent. It succeeds only if the delivery still waits and its time is not up, which is what keeps expiry, a deletion and a second sender out.
-5. `write_part` makes the one request to the destination.
-6. The part is deleted and its trades are counted in one commit: a trade is deleted as soon as it is written.
-7. `release_part` gives back what step 3 took, and the user is released. A failure is recorded instead of step 6, and the part is tried again after 1, 5 and 15 minutes, 1 hour, then every 6 hours. After a send without an answer the wait is at least 15 minutes, then 1 hour.
+3. The limits are checked: `take_write_place` asks for the right to make one write (for a Google Sheet, `integrations/google/request_limits.py`), and the part's trades are added to the user's rows of the hour. Over a limit, the whole notifier is held back until there is room. It is not a failure, and nothing was run or asked for it. The check never waits, so it holds no thread.
+4. `prepare_part` runs the user's code. For a Google Sheet it also gets the access token, checks the file and takes the file's turn (one write at a time per file). Nothing has left the relay yet, so this step can be repeated any number of times.
+5. `begin_send` commits that the part is about to be sent. It succeeds only if the delivery still waits and its time is not up, which is what keeps expiry, a deletion and a second sender out.
+6. `write_part` makes the one request to the destination.
+7. The part is deleted and its trades are counted in one commit: a trade is deleted as soon as it is written.
+8. `release_part` gives back what step 4 took, the place of the write ends, rows that were not written are given back, and the user is released. A failure is recorded instead of step 7, and the part is tried again after 1, 5 and 15 minutes, 1 hour, then every 6 hours. After a send without an answer the wait is at least 15 minutes, then 1 hour.
 
-**What a crash can do.** Before step 4 and after step 6, nothing: the part is still there, or it is gone. Between 4 and 6 nobody can know whether the destination wrote the part, so it is sent again, and after three sends in a row without an answer it is given up and recorded as not delivered. That is the one place where a trade can be written twice, three times at most.
+**What a crash can do.** Before step 5 and after step 7, no trade is lost or written twice: the part is still there, or it is gone. (Rows that were counted stay counted for an hour.) Between 5 and 7 nobody can know whether the destination wrote the part, so it is sent again, and after three sends in a row without an answer it is given up and recorded as not delivered. That is the one place where a trade can be written twice, three times at most.
 
 **A trade is queued once.** The poller and the listener can both send the same trade, in payloads that hold different trades. So the queue remembers each trade by a hash of the identifiers its broker gave it, and the check is in the same transaction as the commit.
 

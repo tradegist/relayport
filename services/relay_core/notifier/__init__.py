@@ -37,7 +37,7 @@ from .base import BaseNotifier, EnvBuildableNotifier, NotifierSendError, describ
 from .debug_inbox import debug_webhook_url
 from .direct_send import send_directly
 from .models import WebhookPayloadTrades
-from .queued_notifier import QueuedNotifier, SendKind
+from .queued_notifier import QueuedNotifier, QueuedSendError, SendKind
 from .webhook.notifier import WebhookNotifier
 
 log = logging.getLogger("notifier")
@@ -260,7 +260,9 @@ def _format_alert_subject(
     notifier_name: str, exc: Exception, relay_id: RelayId | None,
 ) -> str:
     relay_part = f" ({relay_id})" if relay_id else ""
-    return f"[relayport] {notifier_name}{relay_part} failed: {short_failure_reason(exc)}"
+    # Some reasons are sentences: a subject has no final dot.
+    reason = short_failure_reason(exc).removesuffix(".")
+    return f"[relayport] {notifier_name}{relay_part} failed: {reason}"
 
 
 def _format_alert_body(
@@ -561,6 +563,11 @@ def notify(
             )
 
 
+def _met_a_limit(error: Exception) -> bool:
+    """Whether a direct send was stopped by a limit, which is not a failure."""
+    return isinstance(error, QueuedSendError) and error.reached_limit is not None
+
+
 def _send_or_queue(
     queued_notifiers: Sequence[QueuedNotifier[object]],
     payload: BaseModel,
@@ -609,11 +616,18 @@ def _send_or_queue(
             )
         outcome = send_directly(notifier, payload, trade_queue, owner_id=notifier.owner_id)
         if isinstance(outcome, Exception):
+            failed.append((notifier, outcome, 1))
+            if _met_a_limit(outcome):
+                # Whether trades are lost, and someone is told, is not known yet.
+                log.warning(
+                    "Notifier %s: a limit on writes stopped a direct send",
+                    describe_notifier(notifier),
+                )
+                continue
             log.error(
                 "Notifier %s failed a direct send: %s",
                 describe_notifier(notifier), _describe_failure(notifier, outcome),
             )
-            failed.append((notifier, outcome, 1))
             if not outcome.is_reported:
                 _alert_failure(notifier, outcome, relay_id=relay_id, attempts=1)
             continue
@@ -719,6 +733,8 @@ def _dispatch(
             # Nothing is marked, so the engine sends these fills again.
             if recorder is not None:
                 for notifier, failure, attempts_made in failed:
+                    if _met_a_limit(failure):
+                        continue
                     recorder.record_failed(
                         notifier.instance_label, _recorded_name(notifier),
                         attempts=attempts_made, error=short_failure_reason(failure),
@@ -736,8 +752,10 @@ def _dispatch(
     if succeeded == 0:
         if recorder is not None:
             # Nothing is marked, so the engine sends these fills again;
-            # no retry is queued as well.
+            # no retry is queued as well. What a limit stopped did not fail.
             for notifier, exc, attempts_made in failed:
+                if _met_a_limit(exc):
+                    continue
                 recorder.record_failed(
                     notifier.instance_label, _recorded_name(notifier),
                     attempts=attempts_made, error=short_failure_reason(exc),
@@ -747,6 +765,12 @@ def _dispatch(
 
     if not failed:
         return
+
+    for notifier, exc, attempts_made in failed:
+        if _met_a_limit(exc):
+            # Another notifier has these trades, so nobody sends them again:
+            # the ones the limit stopped are lost for this notifier.
+            _alert_failure(notifier, exc, relay_id=relay_id, attempts=attempts_made)
 
     names = ", ".join(name for name, _ in failures)
     if recorder is None:

@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from unittest.mock import patch
 
 from relay_core.deliveries.store import connect
-from relay_core.deliveries.trade_queue.limits import MAX_UNANSWERED_SENDS
+from relay_core.deliveries.trade_queue.limits import MAX_ROWS_PER_HOUR, MAX_UNANSWERED_SENDS
 from relay_core.deliveries.trade_queue.queueing import TradesNotQueuedError
 from relay_core.deliveries.trade_queue.store import NO_ANSWER_ERROR, OwnedTradeQueue
 from relay_core.deliveries.trade_queue.test_support import (
@@ -19,11 +19,13 @@ from relay_core.deliveries.trade_queue.test_support import (
 from relay_core.notifier import NotificationError
 from relay_core.notifier.queued_notifier import (
     MIN_DIRECT_WRITE_S,
+    OUT_OF_TIME_REASON,
     PartMustWaitError,
     QueuedSendError,
     QueuedTrade,
+    WritePlace,
 )
-from relay_core.notifier.test_trade_queue_dispatch import _DispatchTestCase
+from relay_core.notifier.test_trade_queue_dispatch import _DispatchTestCase, _Webhook
 from shared import Trade
 
 
@@ -137,16 +139,16 @@ class TestTime(_DirectSendTestCase):
         prepare = self.notifier.prepare_part
 
         def prepare_slowly(
-            trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+            trades: Sequence[QueuedTrade], *, place: WritePlace, limit_s: float | None = None,
         ) -> list[QueuedTrade]:
             self.now += 15 - MIN_DIRECT_WRITE_S + 0.1
-            return prepare(trades, limit_s=limit_s)
+            return prepare(trades, place=place, limit_s=limit_s)
 
         with patch.object(self.notifier, "prepare_part", prepare_slowly):
             self.assertFalse(self.send(make_trades(2)))
         self.assertEqual((self.notifier.sent_directly, self.counts()), ([], []))
         self.assertEqual(self.notifier.held_part_count, 0)
-        self.assertEqual(self._rows()["q0"]["last_error"], "Out of time")
+        self.assertEqual(self._rows()["q0"]["last_error"], OUT_OF_TIME_REASON)
 
     def test_time_runs_out_between_two_parts(self) -> None:
         def write_slowly(_part: list[QueuedTrade]) -> None:
@@ -162,7 +164,7 @@ class TestTime(_DirectSendTestCase):
         self.notifier.prepare_errors = [PartMustWaitError(5)]
         self.assertFalse(self.send(make_trades(2)))
         self.assertEqual((self.counts(), self._rows()["q0"]["last_error"]), (
-            [], "No turn came in time",
+            [], "The file was busy with other writes, so the trades were not written.",
         ))
 
 
@@ -286,3 +288,110 @@ class TestWhoIsTold(_DirectSendTestCase):
 
 # The tests of the imported base class run in its own module.
 del _DispatchTestCase
+
+
+class TestLimits(_DirectSendTestCase):
+    """A limit stops a direct send, which does not wait for it."""
+
+    def _over_the_limit(self) -> PartMustWaitError:
+        return PartMustWaitError(40, reached_limit="writes_per_minute")
+
+    def _row_count(self) -> int:
+        with connect() as conn:
+            [count] = conn.execute(
+                "SELECT COALESCE(SUM(row_count), 0) FROM trade_queue_row_counts",
+            ).fetchone()
+        return int(count)
+
+    def _let_an_hour_pass(self) -> None:
+        self.execute("UPDATE trade_queue_row_counts SET counted_minute = counted_minute - 61")
+
+    def _use_rows(self, row_count: int) -> None:
+        with connect() as conn:
+            OwnedTradeQueue(conn, OWNER).count_rows(row_count, now=int(self.clock()))
+
+    def test_alone_the_engine_sends_them_again_and_nobody_is_told(self) -> None:
+        self.notifier.place_errors = [self._over_the_limit()]
+        self.assertFalse(self.send(make_trades(2)))
+        self.assertEqual((self.notifier.direct_limits_s, self.counts()), ([], []))
+        # No "Failing" in the list either: what a limit stops did not fail.
+        self.assertEqual((self._rows(), self.emails), ({}, []))
+        self.assertTrue(self.send(make_trades(2)))
+        self.assertEqual(len(self.notifier.sent_directly), 1)
+
+    def test_in_the_middle_what_was_written_is_not_written_again(self) -> None:
+        self._use_rows(MAX_ROWS_PER_HOUR - 30)
+        self.assertFalse(self.send(make_trades(60)))
+        self.assertEqual([part[0] for part in self.notifier.sent_directly], ["ORD1"])
+        self._let_an_hour_pass()
+        self.assertTrue(self.send(make_trades(60)))
+        self.assertEqual(
+            [order_id for part in self.notifier.sent_directly for order_id in part],
+            [trade.orderId for trade in make_trades(60)],
+        )
+        self.assertEqual(self.emails, [])
+
+    def test_first_poll_with_more_trades_than_an_hour_allows(self) -> None:
+        trades = make_trades(MAX_ROWS_PER_HOUR + 40)
+        self.assertFalse(self.send(trades))
+        self.assertEqual(
+            sum(len(part) for part in self.notifier.sent_directly), MAX_ROWS_PER_HOUR,
+        )
+        # Each poll until then writes none and runs no code.
+        runs = len(self.notifier.direct_limits_s)
+        self.assertFalse(self.send(trades))
+        self.assertEqual(len(self.notifier.direct_limits_s), runs)
+        self._let_an_hour_pass()
+        self.assertTrue(self.send(trades))
+        written = [order_id for part in self.notifier.sent_directly for order_id in part]
+        self.assertEqual(written, [trade.orderId for trade in trades])
+        self.assertEqual(self.emails, [])
+
+    def test_next_to_a_webhook_that_got_them_they_are_lost_and_the_owner_is_told(self) -> None:
+        self.notifier.place_errors = [self._over_the_limit()]
+        self._notify([_Webhook("w1"), self.notifier], make_payload(*make_trades(2)))
+        row = self._rows()["q0"]
+        self.assertEqual(
+            (row["state"], row["is_resent_by_engine"], row["last_error"]),
+            ("failed", 0, "Too many rows were sent, so the trades were not written."),
+        )
+        [(subject, _body)] = self.emails
+        self.assertTrue(subject.endswith("so the trades were not written"), subject)
+
+    def test_next_to_a_webhook_that_failed_too_only_that_one_is_recorded(self) -> None:
+        self.notifier.place_errors = [self._over_the_limit()]
+        webhook = _Webhook("w1", errors=[send_failure()] * 3)
+        with self.assertRaises(NotificationError):
+            self._notify([webhook, self.notifier], make_payload(*make_trades(2)))
+        self.assertEqual(self._states(), {"w1": "failed"})
+
+    def test_full_queue_stops_in_the_same_way(self) -> None:
+        self.notifier = RecordingQueuedNotifier("q1")
+        self._fill_queue()
+        self._use_rows(MAX_ROWS_PER_HOUR)
+        self.assertFalse(self.send(make_trades(2)))
+        self.assertEqual((self.notifier.direct_limits_s, self.emails), ([], []))
+
+    def test_only_what_may_be_written_counts_as_rows(self) -> None:
+        for error, expected in (
+            (send_failure("refused"), 0), (send_failure("not_sent"), 0),
+            (self._over_the_limit(), 0), (send_failure("no_answer"), 2), (None, 4),
+        ):
+            with self.subTest(error=error):
+                self.notifier.direct_errors = [] if error is None else [error]
+                self.send(make_trades(2))
+                self.assertEqual(self._row_count(), expected)
+
+    def test_refusal_of_the_destination_for_a_limit_is_an_answer(self) -> None:
+        self.notifier.direct_errors = [self._over_the_limit()] * (MAX_UNANSWERED_SENDS + 1)
+        for _ in range(MAX_UNANSWERED_SENDS + 1):
+            self.assertFalse(self.send(make_trades(2)))
+        self.assertEqual((self.counts(), self.given_up_rows(), self.emails), ([], [], []))
+        self.assertTrue(self.send(make_trades(2)))
+
+    def test_rows_that_cannot_be_counted_are_not_sent(self) -> None:
+        with patch.object(
+            OwnedTradeQueue, "count_rows", side_effect=sqlite3.OperationalError("disk is full"),
+        ):
+            self.assertFalse(self.send(make_trades(2)))
+        self.assertEqual(self.notifier.direct_limits_s, [])

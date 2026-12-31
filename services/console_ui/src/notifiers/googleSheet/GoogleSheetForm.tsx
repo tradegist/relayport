@@ -18,6 +18,7 @@ import {
 } from "./googleSheetValues";
 import { KeepUnsentDaysField } from "./KeepUnsentDaysField";
 import { LastProblem } from "./LastProblem";
+import { LimitWaitNote } from "./LimitWaitNote";
 import { SheetFields } from "./SheetFields";
 
 interface GoogleSheetFormProps extends NotifierFormProps {
@@ -69,7 +70,14 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
           <SheetFields
             form={form}
             test={test}
-            lastProblem={notifier !== null && <LastProblem notifier={notifier} />}
+            queueNotes={
+              notifier !== null && (
+                <>
+                  <LastProblem notifier={notifier} />
+                  <LimitWaitNote notifier={notifier} />
+                </>
+              )
+            }
           />
           <ColumnsFields form={form} relays={relays} />
           <KeepUnsentDaysField form={form} notifier={notifier} />

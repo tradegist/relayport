@@ -43,11 +43,11 @@ interface SheetFieldsProps {
    * they then say what is wrong now, and a new try would fail the same way.
    * Left out too until that is known, so that it does not show and then go.
    */
-  lastProblem: ReactNode;
+  queueNotes: ReactNode;
 }
 
 /** The Google account, the file and the sheet the rows go to, and the test of all three. */
-export function SheetFields({ form, test, lastProblem }: SheetFieldsProps) {
+export function SheetFields({ form, test, queueNotes }: SheetFieldsProps) {
   const queryClient = useQueryClient();
   const testLabelId = useId();
   const { connectionId, fileId, fileName, sheetId, sheetName } = form.values;
@@ -142,11 +142,11 @@ export function SheetFields({ form, test, lastProblem }: SheetFieldsProps) {
 
   // The file was read just now, or Google could not be asked about it.
   const isFileCheckOver = sheets.data !== undefined || (sheets.isError && !needsOtherFile);
-  const showsLastProblem = !isDisconnected && !hasEnded && isFileCheckOver;
+  const showsQueueNotes = !isDisconnected && !hasEnded && isFileCheckOver;
 
   return (
     <>
-      {showsLastProblem && lastProblem}
+      {showsQueueNotes && queueNotes}
       <FormSectionTitle>Google Sheet</FormSectionTitle>
       <Stack gap="sm">
         <Text size="sm">

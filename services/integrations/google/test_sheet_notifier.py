@@ -20,6 +20,11 @@ from integrations.google.console.completed_sign_ins import (
     complete_reconnection,
     complete_spreadsheet_choice,
 )
+from integrations.google.request_limits import (
+    GUARANTEED_WRITES_PER_OWNER,
+    MAX_WRITES_PER_ACCOUNT,
+    RequestLimits,
+)
 from integrations.google.settings import GoogleClient
 from integrations.google.sheet_access import GoogleSheetAccess
 from integrations.google.test_support import (
@@ -114,7 +119,7 @@ class _SheetNotifierTestCase(QueueTestCase):
 
     def start_relay(self, client: GoogleClient | None = CLIENT) -> None:
         """What a start does: nothing in memory is left of the one before."""
-        self.connections = GoogleConnections(client)
+        self.connections = GoogleConnections(client, limits=RequestLimits(monotonic=self.clock))
         register_sheet_access(GoogleSheetAccess(self.connections))
         self.worker = TradeQueueWorker(clock=self.clock, commit_retry_delay_s=0.0)
 
@@ -258,6 +263,8 @@ class TestWhatReachesTheSheet(_SheetNotifierTestCase):
             [len(call.kwargs["json"]["rows"]) for call in post.call_args_list], [2, 1],
         )
         self.assertEqual((self.file.rows, self.google.calls), ({}, {}))
+        # They count towards no limit either.
+        self.assertEqual(self.count_rows("trade_queue_row_counts"), 0)
 
     def test_made_up_trade_queued_for_the_debug_inbox_never_reaches_the_sheet(self) -> None:
         record = self.save()
@@ -617,6 +624,88 @@ class TestWaitForTheFile(_SheetNotifierTestCase):
         self.clock.advance(5)
         self.work()
         self.assertEqual(self.rows(), ["ORD1"])
+
+
+class TestLimits(_SheetNotifierTestCase):
+    """From a dispatch to Google, with the clock of the worker for the limits."""
+
+    def _dispatch_each_alone(self, record: GoogleSheetRecord, trades: Sequence[Trade]) -> None:
+        for trade in trades:
+            self.dispatch(record, [trade])
+
+    def test_no_trade_is_lost_or_written_twice(self) -> None:
+        count = 2 * MAX_WRITES_PER_ACCOUNT + 7
+        self._dispatch_each_alone(self.save(), make_trades(count))
+        for minute in range(3):
+            self.work()
+            runs, requests = len(self.code_runs.runs), self.google.calls.total()
+            # Nothing more is run or asked for until the minute is over.
+            self.clock.advance(59)
+            self.work()
+            self.assertEqual(
+                (len(self.code_runs.runs), self.google.calls.total()), (runs, requests),
+            )
+            self.assertEqual(
+                self.google.calls["append"], min((minute + 1) * MAX_WRITES_PER_ACCOUNT, count),
+            )
+            self.clock.advance(1)
+        self.assertEqual(self.rows(), _order_ids(count))
+        self.assertEqual((set(self.states()), self.emails), ({"delivered"}, []))
+
+    def test_busy_user_leaves_the_other_users_of_the_google_account_their_writes(self) -> None:
+        users_record = self.save(
+            "s2", owner_id=OTHER_OWNER, connection_id=self.connect_account(OTHER_OWNER),
+        )
+        busy_record = self.save()
+        self._dispatch_each_alone(busy_record, make_trades(80))
+        self.work()
+        shared = MAX_WRITES_PER_ACCOUNT - GUARANTEED_WRITES_PER_OWNER
+        self.assertEqual(self.google.calls["append"], shared)
+        self._dispatch_each_alone(users_record, make_trades(9, first=900))
+        self.work()
+        self.assertEqual(
+            self.rows()[shared:], _order_ids(GUARANTEED_WRITES_PER_OWNER, first=900),
+        )
+
+    def test_refusal_of_google_is_a_wait_of_a_minute(self) -> None:
+        self.dispatch(self.save(), make_trades(30))
+        self.google.answer("append", sheets_error(429, "RESOURCE_EXHAUSTED"))
+        self.work()
+        self.assertEqual((self.states(), self.rows()), (["waiting"], []))
+        self.assertEqual(
+            self.email_subjects(), ["[relayport] Google refuses requests: too many in a minute"],
+        )
+        self.google.before.clear()
+        self.clock.advance(60)
+        self.work()
+        self.assertEqual((self.rows(), self.states()), (_order_ids(30), ["delivered"]))
+
+    def test_direct_sends_stop_at_the_limit_and_go_on_with_the_next_poll(self) -> None:
+        record = self.save(keep_unsent_days=0)
+        for number in range(1, MAX_WRITES_PER_ACCOUNT + 1):
+            self.dispatch(record, [make_trade(number)])
+        runs = len(self.code_runs.runs)
+        late = make_trade(MAX_WRITES_PER_ACCOUNT + 1)
+        with self.assertRaises(NotificationError):
+            self.dispatch(record, [late])
+        self.assertEqual((len(self.code_runs.runs), self.emails), (runs, []))
+        self.clock.advance(60)
+        self.dispatch(record, [late])
+        self.assertEqual(self.rows(), _order_ids(MAX_WRITES_PER_ACCOUNT + 1))
+
+    def test_many_threads_never_pass_the_limit(self) -> None:
+        for owner_id in (OWNER, OTHER_OWNER):
+            connection_id = (
+                self.connection_id if owner_id == OWNER else self.connect_account(OTHER_OWNER)
+            )
+            record = self.save(f"of-{owner_id[0]}", owner_id=owner_id, connection_id=connection_id)
+            self._dispatch_each_alone(record, make_trades(45))
+        threads = [threading.Thread(target=self.work) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+        self.assertEqual(self.google.calls["append"], MAX_WRITES_PER_ACCOUNT)
 
 
 # The tests of the imported base class run in its own module.

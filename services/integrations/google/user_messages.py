@@ -8,6 +8,7 @@ ACCESS_ENDED = "RelayPort no longer has access to this Google account. Reconnect
 GOOGLE_NOT_SET_UP = "Google is not set up on this RelayPort"
 CLIENT_REFUSED = "Google refuses this RelayPort. Its administrator was told"
 GOOGLE_UNAVAILABLE = "Google did not answer as expected. Try again later"
+TOO_MANY_REQUESTS = "Too many requests to Google at the moment. Try again in a minute"
 # Of a file, after a reconnection.
 FILE_NOT_CHECKED = (
     "This Google Sheet could not be checked. If rows are missing, choose it again"

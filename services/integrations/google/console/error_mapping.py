@@ -5,6 +5,7 @@ The messages are for the user. None repeats what Google said.
 
 import contextlib
 import logging
+import math
 from collections.abc import Iterator
 
 from integrations.google.connections import MAX_CONNECTIONS_PER_OWNER
@@ -14,6 +15,7 @@ from integrations.google.errors import (
     FileRefusedError,
     GoogleClientRefusedError,
     GoogleNotConfiguredError,
+    GoogleTooManyRequestsError,
     GoogleUnavailableError,
     GrantRefusedError,
     ScopeNotGrantedError,
@@ -25,6 +27,7 @@ from integrations.google.user_messages import (
     CLIENT_REFUSED,
     GOOGLE_NOT_SET_UP,
     GOOGLE_UNAVAILABLE,
+    TOO_MANY_REQUESTS,
 )
 from relay_core.console.api import ApiError
 from relay_core.console.call_queue import CallQueueFullError
@@ -83,6 +86,11 @@ def google_errors_as_api_errors() -> Iterator[None]:
     except GoogleClientRefusedError:
         # Logged, and the host told, where it was found.
         raise ApiError(502, CLIENT_REFUSED) from None
+    except GoogleTooManyRequestsError as exc:
+        log.warning("Request refused: %s", exc)
+        raise ApiError(
+            429, TOO_MANY_REQUESTS, headers={"Retry-After": str(math.ceil(exc.wait_s))},
+        ) from None
     except GoogleUnavailableError as exc:
         log.warning("Google could not be used: %s", exc)
         raise ApiError(502, GOOGLE_UNAVAILABLE) from None

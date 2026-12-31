@@ -581,6 +581,23 @@ class TestLimits(_SheetRoutesTestCase):
         self.assertIn("Retry-After", resp.headers)
         self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 429)
 
+    async def test_reads_of_the_form_for_one_google_account(self) -> None:
+        """Whoever asks: the limit is what Google allows, not one of the user."""
+        path = f"{CONNECTIONS_PATH}/{self.connection_id}/files/get-sheets"
+        with unittest.mock.patch(
+            "integrations.google.request_limits.MAX_OTHER_READS_PER_ACCOUNT", 2,
+        ):
+            # The sign-in of the test read the file, not its sheets.
+            for _ in range(2):
+                self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 200)
+            sheet_reads = self.google.calls["sheets"]
+            for resp in (
+                await self.post({"fileId": FILE_ID}, path=path), await self.post(self.body()),
+            ):
+                await self.assert_refused(resp, 429, "Try again in a minute")
+        self.assertEqual(self.google.calls["sheets"], sheet_reads)
+        self.assertEqual(self._stored_count(), 0)
+
     async def test_saves_and_test_rows_of_a_user(self) -> None:
         created = await self.create_sheet()
         test_path = f"{NOTIFIERS_PATH}/{created['id']}/test"
@@ -921,6 +938,19 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
         self.assertEqual(view["lastProblem"]["message"], "Its time is up")
         self.assertEqual((view["waitingTradeCount"], self.looks), (0, 2))
 
+    async def test_limit_that_keeps_the_try_from_being_made_is_an_outcome(self) -> None:
+        self._queue_trades_that_failed()
+
+        def hold() -> None:
+            with connect_deliveries_db() as conn:
+                OwnedTradeQueue(conn, self.admin_owner_id).hold_for_wait(
+                    self.notifier_id, cause="writes_per_minute", until=int(time.time()) + 40,
+                    try_round=1, now=int(time.time()),
+                )
+
+        view = await self._try_now(worker_does=hold, at_look=3)
+        self.assertEqual((view["limitWait"]["limit"], self.looks), ("writes_per_minute", 3))
+
     async def test_queue_that_cannot_be_read_is_not_waited_for(self) -> None:
         self._queue_trades_that_failed()
         with unittest.mock.patch(
@@ -995,6 +1025,46 @@ class TestWaitingTradeCount(_SheetRoutesTestCase):
             side_effect=sqlite3.OperationalError("locked"),
         ):
             self.assertIsNone(await self._count(created["id"]))
+
+
+class TestLimitWait(_SheetRoutesTestCase):
+    async def _limit_wait(self, notifier_id: str) -> Any:
+        resp = await self.client.get(f"{NOTIFIERS_PATH}/{notifier_id}", headers=self.auth)
+        one = (await resp.json())["limitWait"]
+        listed = await (await self.client.get(NOTIFIERS_PATH, headers=self.auth)).json()
+        waits = {n["id"]: n["limitWait"] for n in listed["notifiers"]}
+        self.assertEqual(waits[notifier_id], one)
+        return one
+
+    def _hold(self, notifier_id: str, *, until: int, owner_id: OwnerId | None = None) -> None:
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, owner_id or self.admin_owner_id).hold_for_wait(
+                notifier_id, cause="rows_per_hour", until=until, try_round=0,
+                now=int(time.time()),
+            )
+
+    async def test_which_limit_and_until_when(self) -> None:
+        created = await self.create_sheet()
+        self.queue_trades(created["id"])
+        self.assertIsNone(created["limitWait"])
+        self._hold(created["id"], until=1_900_000_000)
+        self.assertEqual(await self._limit_wait(created["id"]), {
+            "limit": "rows_per_hour", "until": "2030-03-17T17:46:40Z",
+        })
+
+    async def test_none_without_trades_that_wait(self) -> None:
+        created = await self.create_sheet()
+        self._hold(created["id"], until=1_900_000_000)
+        self.assertIsNone(await self._limit_wait(created["id"]))
+
+    async def test_wait_of_another_user_is_not_shown(self) -> None:
+        created = await self.create_sheet()
+        self.queue_trades(created["id"])
+        self._hold(
+            created["id"], until=1_900_000_000,
+            owner_id=self.add_user(USER_NAME, USER_PASSWORD),
+        )
+        self.assertIsNone(await self._limit_wait(created["id"]))
 
 
 class TestAvailableTypes(_SheetRoutesTestCase):
