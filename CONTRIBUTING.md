@@ -294,7 +294,7 @@ This runs a full pre-deploy pipeline before anything reaches the droplet:
 1. Verify you're on `main` (aborts on feature branches)
 2. Verify working tree is clean (aborts on uncommitted changes)
 3. `make typecheck` — mypy strict type checking (and `tsc`)
-4. `make lint` — ruff, plus Prettier and ESLint on the web console and the user code sandbox, and Prettier on the Markdown files
+4. `make lint` — ruff, plus Prettier and ESLint on the web console and the user code sandbox, and Prettier on the Markdown files. Prettier rewrites files, so the working tree is checked again after this step (aborts and names the changed files: commit them first)
 5. `make test` — all unit tests
 6. `make e2e` — E2E tests (skip with `SKIP_E2E=1`)
 7. Build the web console bundle (`npm ci` + `npm run build` in `services/console_ui/`)

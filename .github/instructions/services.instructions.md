@@ -26,7 +26,7 @@ Test conventions and the three-location model layout. Service-specific rules liv
 
 - **Unit tests are colocated** next to the source file: `flex_parser.py` → `test_flex_parser.py`, `registry.py` → `test_registry.py`.
 - **E2E tests live in `tests/e2e/`** within each service.
-- **`make test`** runs unit tests. **`make e2e-run`** runs E2E tests (requires Docker stack). **`make lint`** runs ruff. All must pass before deploying.
+- **`make test`** runs unit tests. **`make e2e-run`** runs E2E tests (requires Docker stack). **`make lint`** runs ruff, formats and lints the web console and the user code sandbox, and formats the Markdown files. All must pass before deploying.
 - **Import `unittest.mock` as a submodule, not via `from unittest import mock`.** Use `import unittest` and `import unittest.mock` together. Reference as `unittest.mock.patch`, `unittest.mock.MagicMock`. Avoids the mixed-import lint warning.
 - **Always scope `unittest.mock.patch`.** Never `patch.start()` at module level without `patch.stop()` — leaks into every later test module. Use:
   - **`setUpModule()` / `tearDownModule()`** for module-wide patches.
