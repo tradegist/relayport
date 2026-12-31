@@ -21,7 +21,7 @@ LAST_RETRY_DELAY_S = 6 * 3600
 
 # After a failure that is the host's to fix, and while a notifier cannot be
 # written to for a reason that is not a failure (paused, another relay).
-DEPLOYMENT_RETRY_DELAY_S = 60
+SERVER_FAILURE_RETRY_DELAY_S = 60
 NOT_SENDABLE_RETRY_DELAY_S = 60
 
 # Sends of one part in a row without an answer, after which it is given up:

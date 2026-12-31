@@ -320,7 +320,7 @@ class TestLateQueue(_UpkeepTestCase):
 
     def test_trades_are_late_while_the_sandbox_is_down(self) -> None:
         """Every try fails within a minute: that must not look like being served."""
-        self.notifier.prepare_errors = [send_failure("not_sent", "deployment")] * 99
+        self.notifier.prepare_errors = [send_failure("not_sent", "server")] * 99
         self.queue(self.notifier, make_trades(2))
         worker = self.make_worker()
         upkeep = self.make_upkeep(worker.turn_log)

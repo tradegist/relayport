@@ -91,7 +91,7 @@ class GoogleSheetNotifier(QueuedNotifier[PreparedRows]):
         if access is None:
             raise QueuedSendError(
                 "No access to Google is registered", reason="Google is not set up",
-                outcome="not_sent", cause="deployment",
+                outcome="not_sent", cause="server",
                 owner_detail="Google is not set up on this RelayPort",
             )
         limit_s = None if ends_at is None else ends_at - time.monotonic()

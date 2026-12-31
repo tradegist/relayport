@@ -61,9 +61,9 @@ PartOutcome = Literal["refused", "not_sent", "no_answer"]
 #   trade       — these trades only.
 #   code        — the user's code failed as a whole: every trade of the notifier.
 #   destination — the destination or the access to it: every trade of the notifier.
-#   deployment  — something the host runs (the user code sandbox, the
+#   server      — something the host runs (the user code sandbox, the
 #                 settings of an API): the host is told, not the owner.
-FailureCause = Literal["trade", "code", "destination", "deployment"]
+FailureCause = Literal["trade", "code", "destination", "server"]
 
 
 @dataclass(frozen=True, slots=True)

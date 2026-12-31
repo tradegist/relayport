@@ -161,23 +161,23 @@ def tell_host_trades_were_not_queued(relay_id: RelayId, error_type: str) -> None
     )
 
 
-def tell_host_of_deployment_failure(notifier_id: str, reason: str) -> None:
+def tell_host_of_server_failure(notifier_id: str, reason: str) -> None:
     """Email the host that a part failed for a reason only the host can fix."""
     alert_host(
-        subject=f"[relayport] trade queue: writes fail for a reason of the deployment ({reason})",
+        subject=f"[relayport] trade queue: writes fail because of a problem on the server ({reason})",
         body=(
             f"Notifier id: {notifier_id}\n"
             f"Failure:     {reason}\n"
             "\n"
             "A waiting trade could not be written, and the cause is not the "
             "notifier's owner: the user code sandbox does not answer, or a service "
-            "the deployment is set up for refused. The trade is kept and tried "
+            "this RelayPort is set up for refused. The trade is kept and tried "
             "again every minute.\n"
             "\n"
             "  make logs S=user_code_sandbox\n"
             "  make logs S=relays\n"
         ),
-        key="trade-queue:deployment-failure",
+        key="trade-queue:server-failure",
     )
 
 

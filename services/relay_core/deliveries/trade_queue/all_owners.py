@@ -166,7 +166,7 @@ def read_queue_numbers_of_all_owners(
 ) -> list[OwnerQueueNumbers]:
     """Return the numbers of every owner who has trades waiting.
 
-    A notifier that is held back because the deployment fails still counts
+    A notifier that is held back for a server failure still counts
     as due: its trades are late, and it is the host's to fix.
     """
     return [
@@ -178,12 +178,12 @@ def read_queue_numbers_of_all_owners(
             "   AND NOT EXISTS (SELECT 1 FROM trade_queue_notifiers AS notifier"
             "    WHERE notifier.owner_id = deliveries.owner_id"
             "     AND notifier.notifier_id = deliveries.notifier_id"
-            "     AND notifier.held_until > ? AND notifier.hold_cause != 'deployment')"
+            "     AND notifier.held_until > ? AND notifier.hold_cause != 'server')"
             "   THEN MAX(next_attempt_at, COALESCE((SELECT held_until"
             "    FROM trade_queue_notifiers AS notifier"
             "    WHERE notifier.owner_id = deliveries.owner_id"
             "     AND notifier.notifier_id = deliveries.notifier_id"
-            "     AND notifier.hold_cause != 'deployment'), 0)) END)"
+            "     AND notifier.hold_cause != 'server'), 0)) END)"
             " FROM deliveries WHERE state = 'waiting' GROUP BY owner_id",
             (now, now, now),
         ).fetchall()

@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 from relay_core.deliveries.store import DeliveryKey, connect
 from relay_core.deliveries.trade_queue.limits import (
-    DEPLOYMENT_RETRY_DELAY_S,
     LAST_RETRY_DELAY_S,
     MAX_UNANSWERED_SENDS,
     NOT_SENDABLE_RETRY_DELAY_S,
+    SERVER_FAILURE_RETRY_DELAY_S,
     UNANSWERED_SEND_DELAYS_S,
 )
 from relay_core.deliveries.trade_queue.notifier_lookup import StoredNotifier
@@ -214,9 +214,9 @@ class TestFailures(_WorkerTestCase):
         self.work_until_idle(self.worker)
         self.assertEqual(healthy.written_order_ids, ["ORD1"])
 
-    def test_failure_of_the_deployment_is_the_hosts(self) -> None:
+    def test_server_failure_is_the_hosts(self) -> None:
         self.notifier.prepare_errors = [
-            send_failure("not_sent", "deployment", reason="Sandbox unreachable"),
+            send_failure("not_sent", "server", reason="Sandbox unreachable"),
         ]
         key = self.queue(self.notifier, make_trades(2))
         self.worker.work_once()
@@ -225,10 +225,10 @@ class TestFailures(_WorkerTestCase):
             0, None, NOW,
         ))
         self.assertEqual(self.email_subjects(), [
-            "[relayport] trade queue: writes fail for a reason of the deployment "
+            "[relayport] trade queue: writes fail because of a problem on the server "
             "(Sandbox unreachable)",
         ])
-        self.clock.advance(DEPLOYMENT_RETRY_DELAY_S - 1)
+        self.clock.advance(SERVER_FAILURE_RETRY_DELAY_S - 1)
         self.assertFalse(self.worker.work_once())
         self.clock.advance(1)
         self.worker.work_once()
@@ -265,7 +265,7 @@ class TestFailures(_WorkerTestCase):
         self.assertEqual(self.notifier.written, [_order_ids(26, 25), _order_ids(51, 10)])
 
     def test_sends_without_an_answer_are_spread_over_more_than_an_hour(self) -> None:
-        causes: tuple[FailureCause, ...] = ("trade", "destination", "deployment")
+        causes: tuple[FailureCause, ...] = ("trade", "destination", "server")
         for cause in causes:
             with self.subTest(cause=cause):
                 notifier = self.stored.save(RecordingQueuedNotifier(f"q-{cause}"))
@@ -391,7 +391,7 @@ class TestFailures(_WorkerTestCase):
 
     def test_failure_the_notifier_reported_itself_is_not_emailed_again(self) -> None:
         self.notifier.prepare_errors = [QueuedSendError(
-            "x", reason="Google: HTTP 401", outcome="not_sent", cause="deployment",
+            "x", reason="Google: HTTP 401", outcome="not_sent", cause="server",
             is_reported=True,
         )]
         self.queue(self.notifier, make_trades(2))
@@ -537,7 +537,7 @@ class TestNotifierThatChanged(_WorkerTestCase):
         self.assertEqual(self.work_until_idle(self.worker), 1)
         self.assertEqual(self.delivery(key)["state"], "waiting")
         self.stored.load_error = None
-        self.clock.advance(DEPLOYMENT_RETRY_DELAY_S)
+        self.clock.advance(SERVER_FAILURE_RETRY_DELAY_S)
         self.work_until_idle(self.worker)
         self.assertEqual(self.delivery(key)["state"], "delivered")
         self.assert_nothing_of_a_trade_was_said()
@@ -693,7 +693,7 @@ class TestCommitThatFails(_WorkerTestCase):
         ):
             self.assertEqual(self.work_until_idle(self.worker), 1)
         self.assertEqual(self.delivery(key)["state"], "waiting")
-        self.clock.advance(DEPLOYMENT_RETRY_DELAY_S)
+        self.clock.advance(SERVER_FAILURE_RETRY_DELAY_S)
         self.work_until_idle(self.worker)
         self.assertEqual(self.delivery(key)["state"], "delivered")
         self.assert_nothing_of_a_trade_was_said()

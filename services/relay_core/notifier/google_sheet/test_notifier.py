@@ -103,7 +103,7 @@ class TestWritingAPart(_NotifierTestCase):
         with self.assertRaises(QueuedSendError) as raised:
             notifier.prepare_part(self.trades)
         self.assertEqual(
-            (raised.exception.outcome, raised.exception.cause), ("not_sent", "deployment"),
+            (raised.exception.outcome, raised.exception.cause), ("not_sent", "server"),
         )
 
     def test_building_asks_nobody(self) -> None:

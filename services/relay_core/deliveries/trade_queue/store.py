@@ -44,10 +44,10 @@ from shared import RelayName, Trade
 
 from ..store import DeliveryKey
 from .limits import (
-    DEPLOYMENT_RETRY_DELAY_S,
     MAX_PART_BYTES,
     MAX_PART_TRADES,
     MAX_UNANSWERED_SENDS,
+    SERVER_FAILURE_RETRY_DELAY_S,
     retry_delay_s,
 )
 from .trade_ids import hash_trade
@@ -55,9 +55,9 @@ from .trade_ids import hash_trade
 # SQLite takes far more variables in one statement; this keeps each short.
 _HASHES_PER_STATEMENT = 500
 
-# Why a notifier's trades are all held back. ``deployment`` is the host's to
+# Why a notifier's trades are all held back. ``server`` is the host's to
 # fix, and does not count against the notifier.
-HoldCause = Literal["code", "destination", "deployment"]
+HoldCause = Literal["code", "destination", "server"]
 
 # What became of a send that did not write its part (see ``PartOutcome`` in
 # ``relay_core.notifier.queued_notifier``).
@@ -190,7 +190,7 @@ class LastProblem:
     """Why the notifier's trades are not all written, for its owner."""
 
     # True when only the host can fix it: ``message`` is then empty.
-    is_of_deployment: bool
+    is_server_problem: bool
     # Can quote the user's code or a trade.
     message: str = field(repr=False)
     at: int
@@ -203,7 +203,7 @@ class UnreadablePartError(Exception):
 def _to_hold_cause(raw: str | None) -> HoldCause | None:
     if raw is None:
         return None
-    for cause in ("code", "destination", "deployment"):
+    for cause in ("code", "destination", "server"):
         if raw == cause:
             return cause
     raise RuntimeError(f"Deliveries db holds an unknown reason {raw!r} to hold a notifier back")
@@ -867,24 +867,24 @@ class OwnedTradeQueue:
     def find_last_problem(self, notifier_id: str) -> LastProblem | None:
         """Return what last went wrong for the notifier. None when nothing did since.
 
-        In this order: what holds back every trade for a reason of the
-        deployment, the last failure of a trade that still waits, and the last
-        delivery that ended, when it failed.
+        In this order: the server problem that holds back every trade, the last
+        failure of a trade that still waits, and the last delivery that ended,
+        when it failed.
 
         Raises:
             StoredValueError: When what is stored cannot be read.
         """
         state = self.get_notifier_state(notifier_id)
-        if state.hold_cause == "deployment" and state.last_failure_at is not None:
-            return LastProblem(is_of_deployment=True, message="", at=state.last_failure_at)
+        if state.hold_cause == "server" and state.last_failure_at is not None:
+            return LastProblem(is_server_problem=True, message="", at=state.last_failure_at)
         return self.find_last_delivery_problem(notifier_id)
 
     def find_last_delivery_problem(self, notifier_id: str) -> LastProblem | None:
         """Return what last went wrong with a delivery of the notifier. None when nothing did since.
 
-        ``find_last_problem`` without the reason of the deployment, which is
-        only known while it holds the notifier back: ``try_at_once`` ends it
-        before anything is tried.
+        ``find_last_problem`` without a server problem, which is only known
+        while it holds the notifier back: ``try_at_once`` ends it before
+        anything is tried.
 
         Raises:
             StoredValueError: When what is stored cannot be read.
@@ -902,7 +902,7 @@ class OwnedTradeQueue:
                 notifier_id=notifier_id, replay_id=replay_id,
             ))
             return LastProblem(
-                is_of_deployment=False, message=detail or last_error or "", at=failed_at,
+                is_server_problem=False, message=detail or last_error or "", at=failed_at,
             )
         ended = self._conn.execute(
             "SELECT state, last_error, updated_at FROM deliveries"
@@ -912,7 +912,7 @@ class OwnedTradeQueue:
         ).fetchone()
         if ended is None or ended[0] != "failed":
             return None
-        return LastProblem(is_of_deployment=False, message=ended[1] or "", at=ended[2])
+        return LastProblem(is_server_problem=False, message=ended[1] or "", at=ended[2])
 
     def postpone_deliveries(
         self,
@@ -1040,9 +1040,9 @@ class OwnedTradeQueue:
         """Record that a write for the notifier failed, and hold it back if asked.
 
         With a *hold_cause*, none of its trades is tried until a delay has
-        passed: a minute for ``deployment``, else the queue's schedule over
+        passed: a minute for ``server``, else the queue's schedule over
         its failures in a row, and *min_hold_s* when that is longer.
-        ``deployment`` is not the notifier's failure: only the time of its
+        ``server`` is not the notifier's failure: only the time of its
         last failure is recorded, not a failure in a row nor a first one.
 
         *is_reported*: its owner was emailed about this one by the notifier.
@@ -1057,15 +1057,15 @@ class OwnedTradeQueue:
             state = self.get_notifier_state(notifier_id)
             if state.try_round != try_round:
                 return None
-            if hold_cause == "deployment":
-                deployment_held_until = now + max(DEPLOYMENT_RETRY_DELAY_S, min_hold_s)
+            if hold_cause == "server":
+                server_failure_held_until = now + max(SERVER_FAILURE_RETRY_DELAY_S, min_hold_s)
                 self._conn.execute(
                     "UPDATE trade_queue_notifiers SET held_until = ?, hold_cause = ?,"
                     "  last_failure_at = ?"
                     " WHERE owner_id = ? AND notifier_id = ?",
-                    (deployment_held_until, hold_cause, now, self._owner_id, notifier_id),
+                    (server_failure_held_until, hold_cause, now, self._owner_id, notifier_id),
                 )
-                return RecordedFailure(is_first_failure=False, held_until=deployment_held_until)
+                return RecordedFailure(is_first_failure=False, held_until=server_failure_held_until)
             hold_failure_count = state.hold_failure_count + (hold_cause is not None)
             held_until = None if hold_cause is None else (
                 now + max(retry_delay_s(hold_failure_count), min_hold_s)
