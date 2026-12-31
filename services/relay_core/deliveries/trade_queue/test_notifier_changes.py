@@ -8,6 +8,7 @@ from relay_core.deliveries.store import connect
 from relay_core.deliveries.trade_queue.notifier_changes import (
     end_waiting_trades_of_deleted_notifier,
     try_waiting_trades_at_once,
+    try_waiting_trades_on_request,
 )
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue
 from relay_core.deliveries.trade_queue.test_support import (
@@ -70,6 +71,51 @@ class TestSave(_ChangesTestCase):
         with patch.dict(os.environ, {"DELIVERIES_DB_PATH": self._unusable_db_path()}):
             try_waiting_trades_at_once(OWNER, "q1", keep_unsent_days=2)
         self.assertTrue(any("tried on schedule" in line for line in self.log_lines))
+        self.assertFalse(any("not-a-directory" in line for line in self.log_lines))
+
+
+class TestTryOnRequest(_ChangesTestCase):
+    def _hold_for_hours(self) -> None:
+        self.execute("UPDATE deliveries SET next_attempt_at = ?", (NOW + 6 * 3600,))
+        with connect() as conn:
+            OwnedTradeQueue(conn, OWNER).record_notifier_failure(
+                "q1", hold_cause="destination", try_round=0, now=NOW,
+            )
+
+    def test_waiting_trades_are_due_now_and_the_worker_is_woken(self) -> None:
+        self._hold_for_hours()
+        before = int(time.time())
+        self.assertEqual(try_waiting_trades_on_request(OWNER, "q1"), "trying")
+        self.assertGreaterEqual(int(str(self.delivery(self.key)["next_attempt_at"])), before)
+        with connect() as conn:
+            self.assertIsNone(OwnedTradeQueue(conn, OWNER).get_notifier_state("q1").held_until)
+        self.assertEqual(self.woken, [True])
+        self.assertEqual(
+            self.delivery(self.others_key, OTHER_OWNER)["next_attempt_at"], NOW + 6 * 3600,
+        )
+
+    def test_nothing_is_tried_after_a_send_without_an_answer(self) -> None:
+        self._hold_for_hours()
+        with connect() as conn:
+            queue = OwnedTradeQueue(conn, OWNER)
+            self.assertTrue(queue.begin_send(self.key, 0, seen_unanswered_send_count=0, now=NOW))
+            queue.end_send(self.key, 0, "no_answer")
+        self.assertEqual(try_waiting_trades_on_request(OWNER, "q1"), "send_unanswered")
+        self.assertEqual(self.delivery(self.key)["next_attempt_at"], NOW + 6 * 3600)
+        with connect() as conn:
+            self.assertEqual(
+                OwnedTradeQueue(conn, OWNER).get_notifier_state("q1").held_until, NOW + 60,
+            )
+        self.assertEqual(self.woken, [])
+
+    def test_notifier_without_waiting_trades_wakes_nobody(self) -> None:
+        self.assertEqual(try_waiting_trades_on_request(OWNER, "another"), "trying")
+        self.assertEqual(self.woken, [])
+
+    def test_deliveries_db_that_cannot_be_written_is_said(self) -> None:
+        with patch.dict(os.environ, {"DELIVERIES_DB_PATH": self._unusable_db_path()}):
+            self.assertEqual(try_waiting_trades_on_request(OWNER, "q1"), "queue_not_writable")
+        self.assertTrue(any("on request" in line for line in self.log_lines))
         self.assertFalse(any("not-a-directory" in line for line in self.log_lines))
 
 

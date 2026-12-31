@@ -9,8 +9,10 @@ from unittest.mock import patch
 from relay_core.deliveries.store import DeliveryKey, connect
 from relay_core.deliveries.trade_queue.limits import (
     DEPLOYMENT_RETRY_DELAY_S,
+    LAST_RETRY_DELAY_S,
     MAX_UNANSWERED_SENDS,
     NOT_SENDABLE_RETRY_DELAY_S,
+    UNANSWERED_SEND_DELAYS_S,
 )
 from relay_core.deliveries.trade_queue.notifier_lookup import StoredNotifier
 from relay_core.deliveries.trade_queue.store import NO_ANSWER_ERROR, OwnedTradeQueue, SendEnd
@@ -33,6 +35,7 @@ from relay_core.deliveries.trade_queue.worker import (
     NOT_QUEUED_NOTIFIER_ERROR,
 )
 from relay_core.notifier.queued_notifier import (
+    FailureCause,
     PartMustWaitError,
     QueuedSendError,
     QueuedTrade,
@@ -260,6 +263,57 @@ class TestFailures(_WorkerTestCase):
         self.assertEqual((row["last_error"], row["is_resent_by_engine"]), (NO_ANSWER_ERROR, 0))
         self.assertEqual(len(self.notifier.write_attempts), MAX_UNANSWERED_SENDS + 2)
         self.assertEqual(self.notifier.written, [_order_ids(26, 25), _order_ids(51, 10)])
+
+    def test_sends_without_an_answer_are_spread_over_more_than_an_hour(self) -> None:
+        causes: tuple[FailureCause, ...] = ("trade", "destination", "deployment")
+        for cause in causes:
+            with self.subTest(cause=cause):
+                notifier = self.stored.save(RecordingQueuedNotifier(f"q-{cause}"))
+                notifier.write_errors = [send_failure("no_answer", cause)] * 2
+                key = self.queue(notifier, make_trades(2), delivery_id=f"d-{cause}")
+                for delay_s in UNANSWERED_SEND_DELAYS_S:
+                    self.worker.work_once()
+                    self.clock.advance(delay_s - 1)
+                    self.assertFalse(self.worker.work_once())
+                    self.clock.advance(1)
+                self.assertEqual(len(notifier.write_attempts), 2)
+                self.worker.work_once()
+                self.assertEqual(self.delivery(key)["state"], "delivered")
+
+    def test_destination_that_does_not_answer_for_some_minutes_loses_no_trade(self) -> None:
+        outage_ends_at = self.clock.now + 7 * 60
+
+        def answer_nothing_during_the_outage(_part: object) -> None:
+            if self.clock.now < outage_ends_at:
+                self.notifier.write_errors.append(send_failure("no_answer", "destination"))
+
+        self.notifier.before_write = answer_nothing_during_the_outage
+        key = self.queue(self.notifier, make_trades(2))
+        while self.clock.now < outage_ends_at:
+            self.worker.work_once()
+            self.clock.advance(30)
+        for _ in range(8):
+            self.worker.work_once()
+            self.clock.advance(15 * 60)
+        row = self.delivery(key)
+        self.assertEqual((row["state"], row["lost_trade_count"]), ("delivered", 0))
+        self.assertEqual(self.notifier.written_order_ids, _order_ids(1, 2))
+
+    def test_longer_wait_of_the_schedule_is_kept_after_a_send_without_an_answer(self) -> None:
+        # Five failures in a row: the schedule is at six hours.
+        self.notifier.write_errors = [
+            *[send_failure("refused", "trade")] * 4, send_failure("no_answer", "trade"),
+        ]
+        key = self.queue(self.notifier, make_trades(2))
+        for _ in range(4):
+            self.worker.work_once()
+            self.clock.advance(DAY_S)
+        self.worker.work_once()
+        self.clock.advance(LAST_RETRY_DELAY_S - 1)
+        self.assertFalse(self.worker.work_once())
+        self.clock.advance(1)
+        self.worker.work_once()
+        self.assertEqual(self.delivery(key)["state"], "delivered")
 
     def test_an_answer_between_two_silences_starts_the_count_again(self) -> None:
         self.notifier.write_errors = [

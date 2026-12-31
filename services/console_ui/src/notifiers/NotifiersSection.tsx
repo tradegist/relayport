@@ -4,7 +4,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { Link } from "react-router";
 
 import { errorMessage } from "../api/client";
-import type { Notifier, NotifierListResponse, RelaySummary } from "../api/types";
+import type { GoogleAccount, Notifier, NotifierListResponse, RelaySummary } from "../api/types";
 import {
   describeRelaysWithoutNotifier,
   findRelaysWithoutNotifier,
@@ -31,11 +31,18 @@ interface NotifiersSectionProps {
   notifiers: UseQueryResult<NotifierListResponse>;
   /** Relays the instance runs; null while that is not known. */
   relays: readonly RelaySummary[] | null;
+  /** The Google accounts the user connected; null while they are not known. */
+  googleAccounts: readonly GoogleAccount[] | null;
   /** The list on screen may be out of date (see DashboardPage). */
   isStale: boolean;
 }
 
-export function NotifiersSection({ notifiers, relays, isStale }: NotifiersSectionProps) {
+export function NotifiersSection({
+  notifiers,
+  relays,
+  googleAccounts,
+  isStale,
+}: NotifiersSectionProps) {
   const list = notifiers.data?.notifiers ?? [];
   const actions = useNotifierActions({ notifiers: list, relays });
 
@@ -124,6 +131,7 @@ export function NotifiersSection({ notifiers, relays, isStale }: NotifiersSectio
                 notifiers={list}
                 relays={relays ?? []}
                 deliverySummaries={notifiers.data.deliverySummaries}
+                googleAccounts={googleAccounts}
                 busyId={actions.busyId}
                 onToggle={actions.toggle}
                 onDelete={actions.requestDelete}

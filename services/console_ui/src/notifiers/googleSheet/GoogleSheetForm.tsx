@@ -1,12 +1,9 @@
-import { Alert, Text } from "@mantine/core";
-import { IconAlertTriangle } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 
 import { errorMessageWithWait, isApiError } from "../../api/client";
 import { GOOGLE_ACCOUNTS_KEY } from "../../api/queries/googleAccounts";
 import type { GoogleSheetNotifier } from "../../api/types";
-import { relativeAge, useNow } from "../../components/status/Freshness";
 import type { NotifierFormProps } from "../NotifierForm";
 import { NotifierForm } from "../NotifierForm";
 import { ColumnsFields } from "./ColumnsFields";
@@ -20,24 +17,8 @@ import {
   validateGoogleSheetValues,
 } from "./googleSheetValues";
 import { KeepUnsentDaysField } from "./KeepUnsentDaysField";
+import { LastProblem } from "./LastProblem";
 import { SheetFields } from "./SheetFields";
-
-/** Why the notifier's trades are not all in the sheet. */
-function LastProblem({ problem }: { problem: NonNullable<GoogleSheetNotifier["lastProblem"]> }) {
-  const now = useNow();
-  return (
-    <Alert
-      color="yellow"
-      icon={<IconAlertTriangle />}
-      role="note"
-      title={`Last problem, ${relativeAge(Date.parse(problem.at), now)}`}
-    >
-      <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-        {problem.message}
-      </Text>
-    </Alert>
-  );
-}
 
 interface GoogleSheetFormProps extends NotifierFormProps {
   notifier: GoogleSheetNotifier | null;
@@ -53,6 +34,7 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
   return (
     <NotifierForm
       {...props}
+      type="google_sheet"
       description="Google Sheet — adds one row for each trade."
       namePlaceholder="Trading journal"
       testDescription="Adds one row to the chosen sheet, with a text that says it is a test. It does not run your code."
@@ -84,10 +66,11 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
       serverFields={GOOGLE_SHEET_SERVER_FIELDS}
       renderTypeFields={(form, test) => (
         <>
-          {notifier !== null && notifier.lastProblem !== null && (
-            <LastProblem problem={notifier.lastProblem} />
-          )}
-          <SheetFields form={form} test={test} />
+          <SheetFields
+            form={form}
+            test={test}
+            lastProblem={notifier !== null && <LastProblem notifier={notifier} />}
+          />
           <ColumnsFields form={form} relays={relays} />
           <KeepUnsentDaysField form={form} notifier={notifier} />
         </>

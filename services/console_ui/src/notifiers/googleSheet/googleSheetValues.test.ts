@@ -7,6 +7,7 @@ import type { GoogleSheetFormValues } from "./googleSheetValues";
 import {
   emptyGoogleSheetValues,
   googleSheetValuesFromNotifier,
+  findKeepUnsentDays,
   readKeepUnsentDays,
   STARTING_CODE,
   toGoogleSheetCreatePayload,
@@ -40,8 +41,9 @@ describe("the values of the sheet form", () => {
       { sandboxCode: "é".repeat(MAX_CODE_BYTES / 2 + 1) },
       { sandboxCode: "The code is longer than 10,240 bytes" },
     ],
-    [{ keepUnsentDays: "" }, { keepUnsentDays: "Enter a number of days from 0 to 30" }],
-    [{ keepUnsentDays: 31 }, { keepUnsentDays: "Enter a number of days from 0 to 30" }],
+    [{ keepUnsentDays: "" }, { keepUnsentDays: "Enter a number of days from 1 to 30" }],
+    [{ keepUnsentDays: 0 }, { keepUnsentDays: "Enter a number of days from 1 to 30" }],
+    [{ keepUnsentDays: 31 }, { keepUnsentDays: "Enter a number of days from 1 to 30" }],
   ])("%j is refused", (overrides, errors) => {
     expect(validateGoogleSheetValues(makeValues(overrides))).toEqual(errors);
   });
@@ -52,8 +54,28 @@ describe("the values of the sheet form", () => {
     expect(validateGoogleSheetValues(makeValues({ sandboxCode }))).toEqual({});
   });
 
+  it("ask for no days while unsent trades are not kept", () => {
+    for (const keepUnsentDays of ["", 0, 31]) {
+      const values = makeValues({ keepsUnsentTrades: false, keepUnsentDays });
+      expect(validateGoogleSheetValues(values)).toEqual({});
+      expect(findKeepUnsentDays(values)).toBe(0);
+    }
+  });
+
+  it("read a notifier that keeps none as off, with the usual days to propose", () => {
+    const keepsNone = makeGoogleSheetNotifier();
+    keepsNone.settings.keepUnsentDays = 0;
+    const values = googleSheetValuesFromNotifier(keepsNone);
+    expect([values.keepsUnsentTrades, values.keepUnsentDays]).toEqual([false, 7]);
+    expect(toGoogleSheetPatchPayload(keepsNone, values)).toEqual({ type: "google_sheet" });
+
+    const keepsSome = googleSheetValuesFromNotifier(makeGoogleSheetNotifier());
+    expect([keepsSome.keepsUnsentTrades, keepsSome.keepUnsentDays]).toEqual([true, 30]);
+  });
+
   it.each([
-    [0, 0],
+    [0, null],
+    [1, 1],
     ["7", 7],
     [30, 30],
     ["", null],
@@ -88,7 +110,8 @@ describe("what the sheet form sends", () => {
       name: "Other",
     });
     const { connectionId, fileId, sheetId, sandboxCode } = notifier.settings;
-    expect(toGoogleSheetPatchPayload(notifier, { ...values, keepUnsentDays: 0 })).toEqual({
+    // Not kept any more is 0 days for the API, whatever days the form still holds.
+    expect(toGoogleSheetPatchPayload(notifier, { ...values, keepsUnsentTrades: false })).toEqual({
       type: "google_sheet",
       settings: { connectionId, fileId, sheetId, sandboxCode, keepUnsentDays: 0 },
     });

@@ -25,6 +25,7 @@ from integrations.google.account_notifiers import (
     find_files_to_ask_for,
     list_notifiers_by_connection,
     list_notifiers_of_connection_if_readable,
+    store_names_of_file,
 )
 from integrations.google.connections import GoogleConnections, SignInCode
 from integrations.google.errors import FileRefusedError, GoogleNotConfiguredError
@@ -285,6 +286,11 @@ async def handle_get_sheets(request: web.Request) -> web.StreamResponse:
     spreadsheet, sheets = await request.app[CONSOLE_STATE_KEY].google_calls.start(
         owner_id, state.connections.get_file_sheets,
         owner_id, request.match_info["connection_id"], body.fileId,
+    )
+    # A file or a sheet that was renamed: the user's notifiers show its name.
+    await asyncio.to_thread(
+        store_names_of_file, owner_id, request.match_info["connection_id"], body.fileId,
+        file_name=spreadsheet.name, sheet_names={sheet.id: sheet.title for sheet in sheets},
     )
     return json_response(GoogleFileSheetsResponse(
         spreadsheet=to_spreadsheet_view(spreadsheet),

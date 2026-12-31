@@ -942,7 +942,7 @@ Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASS
 - **Stored secrets are never shown.** The signing secret reads "Set · ends in a3f9"; **Replace** is the only way to change it. Leaving it alone keeps it.
 - **Send test** delivers one signed request built from the values in the form, saved or not, and shows the real outcome (status and time taken). It saves nothing.
 - **The console warns before delivery stops** — when pausing or deleting a notifier would leave a relay with no enabled notifier — and shows a banner while that is the case.
-- **Last delivery** shows each notifier's state: **Healthy** (its last delivery went through), **Retrying** (a delivery is waiting for its next retry), **Failing** (its last delivery failed and is not retried), **No deliveries yet**, **Paused**, or **Unknown** when the delivery records cannot be read. A line under it counts the deliveries the relay gave up on in the last 24 hours.
+- **Last delivery** shows each notifier's state: **Healthy** (its last delivery went through), **Retrying** (a delivery is waiting for its next retry), **Failing** (its last delivery failed and is not retried), **No deliveries yet**, **Paused**, or **Unknown** when the delivery records cannot be read. A Google Sheet notifier reads **Not connected** once its Google account is disconnected, and **Access ended** when Google ended the access to it, whatever was delivered before: nothing can be written until the sheet is chosen again or the account is reconnected. A line under it counts the deliveries the relay gave up on in the last 24 hours.
 - **Google accounts** lists the accounts you [connected](#google-accounts), once there is one: whether RelayPort still has access, which notifiers use each, **Disconnect**, and how to repair an access that ended.
 - The page refreshes every 20 seconds, except while a form is open.
 
@@ -1057,12 +1057,12 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 - **Storing counts as delivering.** Once the trades are committed to the deliveries db, encrypted, the fills are marked processed, also when that notifier is the only one. If they cannot be committed, nothing is marked, the relay sends the fills again and the host gets an alert email.
 - **A worker writes them**, in parts of at most 25 trades, one part at a time per user. Users take turns, so one user's backlog, slow code or slow destination does not hold up another's trades by more than one part.
 - **A trade is deleted as soon as it is written.**
-- **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once. When the time is up the trade is deleted and recorded as not delivered.
+- **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once, and so does **Try again now**, next to the last problem in the notifier's form. It waits up to 10 seconds for the try and then says what became of it. When a trade's time is up it is deleted and recorded as not delivered.
 - **A paused notifier keeps the trades that already wait** until their time is up, and writes them if it is turned on again. Trades that arrive while it is paused are skipped. Deleting a notifier deletes its waiting trades.
-- **With 0 days nothing is stored.** The trades are sent directly, within 15 seconds, in the same parts of 25. If that fails and another notifier received them, this one never gets the rest; if it is the only notifier, the relay sends the fills again as it does for a webhook, without the trades that were written.
+- **With 0 days nothing is stored** (in the console: **Save the trade and try again** turned off). The trades are sent directly, within 15 seconds, in the same parts of 25. If that fails and another notifier received them, this one never gets the rest; if it is the only notifier, the relay sends the fills again as it does for a webhook, without the trades that were written.
 - **At most 5,000 trades and 64 MB wait per user.** A payload is accepted whole while the user is below both; above, new trades are handled as with 0 days. The user gets an email from 4,000.
 - **A trade is stored once per notifier**, also when the relay sends it again with other fills after a crash. One case remains: an order that gained a fill between the commit and a crash is written as two rows, one for the first fills and one for all of them.
-- **A write that got no answer may have arrived.** It is sent again, and after three in a row that part is given up and recorded as not delivered, because each could have written it. A direct send counts the same way, for each trade. A relay that is killed between a write and the record of it sends that part again at its next start, for the same reason.
+- **A write that got no answer may have arrived.** It is sent again, no sooner than 15 minutes later, then 1 hour later, and after three in a row that part is given up and recorded as not delivered, because each could have written it. The waits are there so that a destination that does not answer for some minutes costs no trade. For the same reason **Try again now** does nothing while a write is going on or got no answer; saving the notifier still tries at once. A direct send counts the same way, for each trade. A relay that is killed between a write and the record of it sends that part again at its next start, for the same reason.
 - **On a stop, the relay lets the writes that are going on finish**, for up to 8 seconds, and begins no new one. This applies with the console enabled; without it the relay stops as before.
 
 **Emails.** The owner of a notifier is told when it fails for the first time, when trades were not delivered (one email per notifier and day, covering everything since the previous one), when 4,000 trades wait, and when Google ended the access to a [connected account](#google-accounts). Such a notifier writes trades only, so it cannot carry the errors found while reading the broker's data: when every enabled notifier of a relay is one, the relay's owner gets one email per relay and day with the number of errors, never their text. Until users have an email address of their own, these go to `ALERT_REPORT_EMAIL_TO` when the owner is the admin, and are only logged otherwise. The host is told when the queue cannot be written, when writes fail for a reason of the deployment (such as a user code sandbox that does not answer), and when a trade that is due has waited 15 minutes for its turn. No email holds a trade, the user's code or the text of an error.
@@ -1111,7 +1111,7 @@ curl -s -X POST "$BASE/sandbox-code/preview" -b "$AUTH" \
 
 ### Google accounts
 
-A user connects a Google account by signing in at Google and choosing one Google Sheet there, in the form of a [Google Sheet notifier](#google-sheet-notifiers). RelayPort then has write access to that file and to no other file of the account. It cannot see the rest of the user's Drive.
+A user connects a Google account by signing in at Google and choosing one Google Sheet there, in the form of a [Google Sheet notifier](#google-sheet-notifiers). RelayPort then has access to that file, and keeps its access to every file that was chosen this way before with the same Google account, until its access to the account ends. It cannot see the rest of the user's Drive.
 
 **What the host sets up once.** In [Google Cloud](https://console.cloud.google.com/), in a project of its own:
 
@@ -1136,6 +1136,7 @@ What to know:
 - **A user can connect 3 Google accounts**, start 10 sign-ins per hour, list the files 10 times per minute, and the sheets of a file 5 times per minute. A sign-in must be finished within 10 minutes, in the session that started it.
 - **Each connection is refreshed about once a week**, because Google ends one that is not used for six months. A connection that Google ended shows "Access ended" in the console (`endedAt` in the API), and must be repaired with the same account. Its owner gets one [email](#operational-alerts) that names the notifiers that write with it.
 - **Reconnect Google** opens Google in a window of its own, so the browser must allow pop-ups for the console. It offers the files of the account's notifiers in Google's window (at most 20), then checks each one. The answer lists in `fileProblems` the notifiers whose file must be chosen again, or could not be checked (`"wasChecked": false`). The trades that wait are tried at once. Google's window needs at least one file to be picked: when they are all gone, use **Choose any Google Sheet** with the same account instead, which repairs the access too. The notifiers keep their own files.
+- **Console users who connect the same Google account share its files.** Google gives the access to the account, not to one console user. Each of them finds in the list of files what any of them chose, can write to it, and can tell from it that somebody else connected the account. What RelayPort stores stays apart: nobody sees another user's notifiers, trades or code.
 - **Disconnecting stops the notifiers that write with the account**: `GET /google/connections` names them. It deletes what is stored, and ends RelayPort's access at Google when no other user of this deployment connected the same Google account.
 - **When Google refuses the client itself** (deleted, a wrong secret, an API that is not enabled), users get a `502` and one [alert email](#operational-alerts) goes to the host.
 - **Google's code never reaches the logs.** Google returns people to an address that holds a short-lived code. Caddy and the relay leave the query of every address, and the referrer, out of their logs. **On a shared droplet the Caddy of the host project handles these requests: copy the `log` block at the top of [`infra/caddy/Caddyfile`](infra/caddy/Caddyfile) into its Caddyfile.** A code that is read in a log cannot be used without the sign-in it belongs to, but it does not belong there.
@@ -1148,12 +1149,12 @@ A Google Sheet notifier adds one row per trade to a sheet of a Google Sheets fil
 
 1. In the console, click **Add notifier**, then **Google Sheet**.
 2. Give it a name, and choose the relays it applies to.
-3. Click **Choose a Google Sheet**. Google opens in a window of its own (allow pop-ups for the console): sign in, and pick one file. RelayPort gets access to that file only. When an account is connected already, the files you chose before are in a list, by account: choose one there, or click **Choose another Google Sheet** for a file that is not in it.
-4. Choose the **sheet** of that file that gets the rows. After a change in Google Sheets, click **Reload sheets**.
+3. Click **Choose a Google Sheet**. Google opens in a window of its own (allow pop-ups for the console): sign in, and pick one file. RelayPort gets access to that file, and keeps the files that were chosen before with the same account. When an account is connected already, the files you chose before are in a list, by account: choose one there, or click **Choose another Google Sheet** for a file that is not in it.
+4. Choose the **sheet** of that file that gets the rows. After a change in Google Sheets, click **Reload sheets**. A file or a sheet that is renamed later keeps getting its rows; the dashboard shows the new name once the notifier's form is opened or its sheets are reloaded, or after the next row is written.
 5. Click **Add test row to sheet**, which appears once a sheet is chosen, to write one real row. It shows that the connection works, and needs neither a name nor finished code.
 6. Write the **code**. The form starts with an example that works. Next to it are the fields of your latest trades, `raw` included, with their values: **Insert** puts one into the code. The editor suggests the same fields while you type.
-7. Click **Run preview** to see the rows that the code gives for your latest trades and for four invented ones. Nothing is written to the sheet.
-8. Say for how many days a trade is kept when its row cannot be written (0 to 30, 7 by default).
+7. Click **Run preview**, under the code, to see the rows that the code gives for your latest trades and for four invented ones. Nothing is written to the sheet.
+8. Under **If a trade can't be written**, say for how many days the trade is saved and tried again (1 to 30, 7 by default; after that it is deleted from the database), or turn **Save the trade and try again** off: each trade is then sent once and not saved for later, which the API holds as 0 days.
 9. Click **Add notifier**.
 
 **The code** is the body of a function that runs once for each trade. What it can read is in `$context`:
@@ -1237,28 +1238,31 @@ curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
 
 The UI is a client of this API; you can call it directly. All routes are under `/console/api`. Errors are `{"error": "..."}`; validation errors add `"fields": {"settings.url": "..."}` keyed by field path.
 
-| Method   | Path                                        | Purpose                                                                                                |
-| -------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `POST`   | `/session`                                  | Log in (`{"signInName": "admin", "password": "..."}`)                                                  |
-| `GET`    | `/session`                                  | Current session: its expiry and the id of its user (`userId`)                                          |
-| `DELETE` | `/session`                                  | Log out                                                                                                |
-| `GET`    | `/notifiers`                                | List notifiers, their delivery summaries, and the types that can be added (`availableTypes`)           |
-| `POST`   | `/notifiers`                                | Create a notifier                                                                                      |
-| `GET`    | `/notifiers/{id}`                           | Read one notifier                                                                                      |
-| `PATCH`  | `/notifiers/{id}`                           | Update a notifier (`type` is required, other omitted fields are kept)                                  |
-| `DELETE` | `/notifiers/{id}`                           | Delete a notifier                                                                                      |
-| `POST`   | `/notifiers/test`                           | Test delivery with the submitted, unsaved values                                                       |
-| `POST`   | `/notifiers/{id}/test`                      | Test delivery with the saved values; an optional body is applied as a patch for the test only          |
-| `GET`    | `/relays`                                   | Relays this instance runs, each with its `id`, `broker` and `name`                                     |
-| `PATCH`  | `/relays/{id}`                              | Keep the relay's latest trades or not (`{"keepsLatestTrade": false}`); `false` deletes them            |
-| `GET`    | `/sandbox-code/preview-trades`              | The latest trades of your relays, whether each relay keeps them, and the invented trades               |
-| `POST`   | `/sandbox-code/preview`                     | Run unsaved code on them (`{"sandboxCode": "...", "relays": null}`)                                    |
-| `POST`   | `/google/sign-in`                           | Start a Google sign-in: returns the `address` to open, its `attemptId` and its `expiresAt`             |
-| `POST`   | `/google/sign-in/complete`                  | Finish it with the `state`, `code` and `fileId` Google returned                                        |
-| `GET`    | `/google/connections`                       | The Google accounts you connected, each with the `notifiers` that write with it                        |
-| `DELETE` | `/google/connections/{id}`                  | Disconnect one                                                                                         |
-| `GET`    | `/google/files`                             | The Google Sheets your accounts gave RelayPort, by account, with an `error` for an account that failed |
-| `POST`   | `/google/connections/{id}/files/get-sheets` | Check a Google Sheet (`{"fileId": "..."}`) and list its sheets                                         |
+| Method   | Path                                        | Purpose                                                                                                                                                      |
+| -------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `POST`   | `/session`                                  | Log in (`{"signInName": "admin", "password": "..."}`)                                                                                                        |
+| `GET`    | `/session`                                  | Current session: its expiry and the id of its user (`userId`)                                                                                                |
+| `DELETE` | `/session`                                  | Log out                                                                                                                                                      |
+| `GET`    | `/notifiers`                                | List notifiers, their delivery summaries, and the types that can be added (`availableTypes`)                                                                 |
+| `POST`   | `/notifiers`                                | Create a notifier                                                                                                                                            |
+| `GET`    | `/notifiers/{id}`                           | Read one notifier                                                                                                                                            |
+| `PATCH`  | `/notifiers/{id}`                           | Update a notifier (`type` is required, other omitted fields are kept)                                                                                        |
+| `DELETE` | `/notifiers/{id}`                           | Delete a notifier                                                                                                                                            |
+| `POST`   | `/notifiers/test`                           | Test delivery with the submitted, unsaved values                                                                                                             |
+| `POST`   | `/notifiers/{id}/test`                      | Test delivery with the saved values; an optional body is applied as a patch for the test only                                                                |
+| `POST`   | `/notifiers/{id}/try-waiting-trades`        | Try now the trades that wait for a Google Sheet notifier, and answer the notifier once the try shows, or after 10 seconds; `409` while a write is unanswered |
+| `GET`    | `/relays`                                   | Relays this instance runs, each with its `id`, `broker` and `name`                                                                                           |
+| `PATCH`  | `/relays/{id}`                              | Keep the relay's latest trades or not (`{"keepsLatestTrade": false}`); `false` deletes them                                                                  |
+| `GET`    | `/sandbox-code/preview-trades`              | The latest trades of your relays, whether each relay keeps them, and the invented trades                                                                     |
+| `POST`   | `/sandbox-code/preview`                     | Run unsaved code on them (`{"sandboxCode": "...", "relays": null}`)                                                                                          |
+| `POST`   | `/google/sign-in`                           | Start a Google sign-in: returns the `address` to open, its `attemptId` and its `expiresAt`                                                                   |
+| `POST`   | `/google/sign-in/complete`                  | Finish it with the `state`, `code` and `fileId` Google returned                                                                                              |
+| `GET`    | `/google/connections`                       | The Google accounts you connected, each with the `notifiers` that write with it                                                                              |
+| `DELETE` | `/google/connections/{id}`                  | Disconnect one                                                                                                                                               |
+| `GET`    | `/google/files`                             | The Google Sheets your accounts gave RelayPort, by account, with an `error` for an account that failed                                                       |
+| `POST`   | `/google/connections/{id}/files/get-sheets` | Check a Google Sheet (`{"fileId": "..."}`) and list its sheets                                                                                               |
+
+**A name is used once per type.** `POST /notifiers` and a `PATCH` that changes the name answer `400` with a field error on `name` when another of your notifiers of the same type has that name, whatever its capitals. A webhook and a Google Sheet notifier can share a name.
 
 **A patch names the notifier's type.** The body of `PATCH /notifiers/{id}`, and the optional body of `POST /notifiers/{id}/test`, must hold its type (`"webhook"` or `"google_sheet"`): it says which fields the patch can have. It must be the stored type, which cannot change; a missing or different one is a `400` with a `type` field error.
 

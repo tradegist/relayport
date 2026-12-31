@@ -18,7 +18,8 @@ from ..queued_notifier import (
 )
 from .code_rows import build_rows
 from .debug_rows import send_rows_to_debug_inbox
-from .sheet_access import SheetAppend, SheetTarget, find_sheet_access
+from .sheet_access import CheckedSheet, SheetAppend, SheetTarget, find_sheet_access
+from .stored_names import store_names_given_by_google
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,6 +27,8 @@ class GoogleSheetConfig:
     """What one notifier writes, and where."""
 
     target: SheetTarget
+    # What Google called the file and the sheet when the notifier was stored.
+    stored_names: CheckedSheet = field(repr=False)
     sandbox_code: str = field(repr=False)
     keep_unsent_days: int
 
@@ -112,8 +115,15 @@ class GoogleSheetNotifier(QueuedNotifier[PreparedRows]):
         prepared.append.send(limit_s=limit_s)
 
     def release_part(self, prepared: PreparedRows) -> None:
-        if prepared.append is not None:
-            prepared.append.release()
+        if prepared.append is None:
+            return
+        prepared.append.release()
+        # Here, where nothing is held and no write waits: between a write and
+        # the record of it, nothing may take time.
+        if prepared.append.names != self._config.stored_names:
+            store_names_given_by_google(
+                self._owner_id, self.instance_label, self._config.target, prepared.append.names,
+            )
 
     def write_test(self, text: str) -> None:
         """Add one real row, with *text* in its first cell and nothing else."""

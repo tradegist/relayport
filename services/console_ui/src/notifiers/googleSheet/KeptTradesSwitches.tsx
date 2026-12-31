@@ -21,7 +21,7 @@ export function KeptTradesSwitches({ relaysInScope, relays }: KeptTradesSwitches
           key={relay.relayId}
           size="xs"
           label={`Keep the latest trades of ${relayLabelOfId(relay.relayId, relays)} for the preview`}
-          description="Applies at once, without saving this form. Turning it off deletes them."
+          description="A setting of the relay, shared by all your notifiers. Applies at once. Turning it off deletes them."
           checked={relay.keepsLatestTrade}
           disabled={keepLatestTrades.isPending}
           onChange={(event) => {

@@ -1,4 +1,4 @@
-import { Alert, Button, Group, Loader, Select, Stack, Text } from "@mantine/core";
+import { Alert, Box, Button, Group, Loader, Select, Stack, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 
 import { errorMessageWithWait, isApiError } from "../../api/client";
@@ -70,30 +70,34 @@ export function SheetSelect({ sheets, sheetId, sheetName, error, onChange }: She
           sheets.
         </Alert>
       )}
-      <Group align="flex-end" gap="xs">
-        <Select
-          label="Sheet"
-          placeholder="Choose a sheet"
-          required
-          flex="1 1 200px"
-          allowDeselect={false}
-          data={list.map((sheet) => ({
-            value: String(sheet.id),
-            label: describeSheet(sheet),
-            disabled: sheet.isProtected,
-          }))}
-          value={isListed ? String(sheetId) : null}
-          onChange={(value) => {
-            const sheet = list.find((item) => String(item.id) === value);
-            if (sheet !== undefined) onChange(sheet);
-          }}
-          error={error ?? lostSheet}
-          styles={{ error: { overflowWrap: "anywhere" } }}
-        />
-        <Button variant="default" loading={sheets.isFetching} onClick={reload}>
-          Reload sheets
-        </Button>
-      </Group>
+      <Select
+        label="Sheet"
+        placeholder="Choose a sheet"
+        required
+        allowDeselect={false}
+        data={list.map((sheet) => ({
+          value: String(sheet.id),
+          label: describeSheet(sheet),
+          disabled: sheet.isProtected,
+        }))}
+        value={isListed ? String(sheetId) : null}
+        onChange={(value) => {
+          const sheet = list.find((item) => String(item.id) === value);
+          if (sheet !== undefined) onChange(sheet);
+        }}
+        error={error ?? lostSheet}
+        styles={{ error: { overflowWrap: "anywhere" } }}
+        // The button shares a row with the field only: the label is above
+        // that row and an error below it, so neither moves the button.
+        inputContainer={(field) => (
+          <Group align="flex-start" gap="xs">
+            <Box flex="1 1 200px">{field}</Box>
+            <Button variant="default" loading={sheets.isFetching} onClick={reload}>
+              Reload sheets
+            </Button>
+          </Group>
+        )}
+      />
       {sheets.isError && (
         <Text size="sm" c="red" role="alert">
           {errorMessageWithWait(sheets.error)}

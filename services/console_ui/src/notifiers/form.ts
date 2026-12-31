@@ -55,6 +55,26 @@ export function validateSharedValues(values: SharedFormValues): FormErrors<Share
   return errors;
 }
 
+/** What two names share when a person would take them for the same one, as the API compares them. */
+function toNameKey(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/**
+ * Whether another notifier of the same type has this name: two of them could
+ * not be told apart in the list or in an email. Capitals and the spaces around
+ * a name make no difference. *others* are the user's notifiers without the one
+ * that is being named. The API refuses such a name too, and is the authority.
+ */
+export function isNameInUse(
+  name: string,
+  type: Notifier["type"],
+  others: readonly Pick<Notifier, "type" | "name">[],
+): boolean {
+  const nameKey = toNameKey(name);
+  return others.some((other) => other.type === type && toNameKey(other.name) === nameKey);
+}
+
 /** The changes to the shared fields, as a part of the API's patch. Only changed fields are in it. */
 export function findSharedChanges(
   original: Notifier,

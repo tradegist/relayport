@@ -28,6 +28,7 @@ from integrations.google.sheet_access import GoogleSheetAccess
 from integrations.google.test_support import drive_error, sheets_error
 from integrations.google.user_messages import FILE_NOT_CHECKED
 from relay_core.console.google_calls import MAX_CALLS_PER_OWNER, MAX_FILE_CHECKS_PER_MINUTE
+from relay_core.console.notifiers import routes as notifier_routes
 from relay_core.console.notifiers.google_sheet_checks import MAX_SHEET_CHANGES_PER_MINUTE
 from relay_core.console.sandbox_code.code_runs import MAX_CONCURRENT_CODE_RUNS
 from relay_core.console.state import CONSOLE_STATE_KEY
@@ -575,7 +576,7 @@ class TestLimits(_SheetRoutesTestCase):
         for _ in range(MAX_FILE_CHECKS_PER_MINUTE - 1):
             self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 200)
         self.assertEqual((await self.post(self.body())).status, 201)
-        resp = await self.post(self.body())
+        resp = await self.post(self.body(name="One more"))
         await self.assert_refused(resp, 429, "Too many")
         self.assertIn("Retry-After", resp.headers)
         self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 429)
@@ -691,6 +692,243 @@ class TestTestRow(_SheetRoutesTestCase):
         with unittest.mock.patch("integrations.google.file_turns.MIN_GAP_S", 0.0):
             result = await self._send(path)
         self.assertIn("This sheet is gone", result["detail"])
+
+
+class TestNameInUse(_SheetRoutesTestCase):
+    async def test_second_sheet_notifier_of_a_name_is_refused_before_google_is_asked(self) -> None:
+        await self.create_sheet(name="Journal")
+        resp = await self.post(self.body(name="journal"))
+        await self.assert_field_error(resp, "name", "Another notifier of this type has this name")
+        self.assertEqual((self.google.calls, self.code_runs.runs), ({}, []))
+        self.assertEqual(self._stored_count(), 1)
+
+    async def test_rename_to_a_name_in_use_is_refused_before_google_is_asked(self) -> None:
+        await self.create_sheet(name="Journal")
+        other = await self.create_sheet(name="Options")
+        resp = await self.patch(other["id"], name="Journal", settings=self.settings(sheetId=7))
+        await self.assert_field_error(resp, "name", "Another notifier of this type has this name")
+        self.assertEqual(self.google.calls, {})
+
+    async def test_notifier_of_another_type_can_have_the_name(self) -> None:
+        await self.create_sheet(name="Journal")
+        webhook = await self._create(self.auth, name="Journal")
+        self.assertEqual(webhook["type"], "webhook")
+        self.assertEqual(self._stored_count(), 2)
+
+
+class TestNamesOfARenamedFile(_SheetRoutesTestCase):
+    """Reading the sheets of a file for the form stores what Google now calls them."""
+
+    async def _read_sheets(self, file_id: str = FILE_ID) -> None:
+        resp = await self.client.post(
+            f"{CONNECTIONS_PATH}/{self.connection_id}/files/get-sheets",
+            json={"fileId": file_id}, headers=self.auth,
+        )
+        self.assertEqual(resp.status, 200, await resp.text())
+
+    def _names(self, notifier_id: str) -> tuple[str, str]:
+        settings = self.stored_settings(notifier_id)
+        return settings["fileName"], settings["sheetName"]
+
+    async def test_notifiers_of_the_file_get_its_new_names(self) -> None:
+        self.file.sheets.append(
+            {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
+        )
+        first = await self.create_sheet()
+        second = await self.create_sheet(name="Other", settings=self.settings(sheetId=7))
+        before = self.stored_settings(first["id"])
+        self.file.name = "ZZ-RENAMED-FILE"
+        self.file.sheets = [
+            {"properties": {"sheetId": 0, "title": "ZZ-RENAMED-SHEET", "sheetType": "GRID"}},
+            {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
+        ]
+        await self._read_sheets()
+        self.assertEqual(self._names(first["id"]), ("ZZ-RENAMED-FILE", "ZZ-RENAMED-SHEET"))
+        self.assertEqual(self._names(second["id"]), ("ZZ-RENAMED-FILE", "Second"))
+        # Nothing else of the notifier changed, and the list shows the names.
+        self.assertEqual(self.stored_settings(first["id"]), {
+            **before, "fileName": "ZZ-RENAMED-FILE", "sheetName": "ZZ-RENAMED-SHEET",
+        })
+        listed = await (await self.client.get(NOTIFIERS_PATH, headers=self.auth)).json()
+        self.assertEqual(
+            [notifier["settings"]["sheetName"] for notifier in listed["notifiers"]],
+            ["ZZ-RENAMED-SHEET", "Second"],
+        )
+
+    async def test_sheet_that_is_gone_keeps_its_name(self) -> None:
+        created = await self.create_sheet()
+        sheet_name = self._names(created["id"])[1]
+        self.file.name = "ZZ-RENAMED-FILE"
+        self.file.sheets = [
+            {"properties": {"sheetId": 7, "title": "Another", "sheetType": "GRID"}},
+        ]
+        await self._read_sheets()
+        self.assertEqual(self._names(created["id"]), ("ZZ-RENAMED-FILE", sheet_name))
+
+    async def test_notifiers_of_another_file_keep_their_names(self) -> None:
+        created = await self.create_sheet()
+        names = self._names(created["id"])
+        other = self.account.add_file(_OTHER_FILE, name="ZZ-OTHER-FILE")
+        self.account.picked.add(_OTHER_FILE)
+        other.sheets = [
+            {"properties": {"sheetId": 0, "title": "ZZ-OTHER-SHEET", "sheetType": "GRID"}},
+        ]
+        await self._read_sheets(_OTHER_FILE)
+        self.assertEqual(self._names(created["id"]), names)
+
+    async def test_unchanged_names_write_nothing(self) -> None:
+        await self.create_sheet()
+        with unittest.mock.patch(
+            "integrations.google.account_notifiers.store_names_given_by_google",
+        ) as store_names:
+            await self._read_sheets()
+        store_names.assert_not_called()
+
+
+class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
+    """The answer to "try now" says what became of the try, when the queue shows it in time."""
+
+    _ROUTES = "relay_core.console.notifiers.routes"
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.notifier_id: str = (await self.create_sheet())["id"]
+        self.looks = 0
+
+    def _queue_trades_that_failed(self, *, count: int = 1) -> DeliveryKey:
+        key = self.queue_trades(self.notifier_id, count=count)
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
+                key, error="HTTP 403", owner_detail="You can only view this file",
+                next_attempt_at=int(time.time()) + 3600, try_round=0, now=1_800_000_000,
+            )
+        return key
+
+    def _write_part(self, key: DeliveryKey) -> None:
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_part_written(
+                key, 0, now=int(time.time()),
+            )
+
+    def _hold_for_the_deployment(self, *, try_round: int) -> None:
+        """Hold the notifier back as while the code cannot be run, or Google refuses the client."""
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_notifier_failure(
+                self.notifier_id, hold_cause="deployment", try_round=try_round,
+                now=int(time.time()),
+            )
+
+    def _fail_again(self, key: DeliveryKey) -> None:
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
+                key, error="HTTP 403", owner_detail="You can only view this file",
+                next_attempt_at=int(time.time()) + 60, try_round=1, now=1_800_000_060,
+            )
+
+    async def _try_now(
+        self, *, worker_does: Any = None, at_look: int = 2, wait_s: float = 30.0,
+    ) -> dict[str, Any]:
+        """Ask for a try. *worker_does* runs just before the queue is read for the *at_look*-th time."""
+        read_statuses = notifier_routes._read_queue_statuses_sync
+
+        def read_after_the_worker(*args: Any, **options: Any) -> Any:
+            self.looks += 1
+            if worker_does is not None and self.looks == at_look:
+                worker_does()
+            return read_statuses(*args, **options)
+
+        with unittest.mock.patch(
+            f"{self._ROUTES}._read_queue_statuses_sync", read_after_the_worker,
+        ), unittest.mock.patch(f"{self._ROUTES}._TRY_OUTCOME_WAIT_S", wait_s), unittest.mock.patch(
+            f"{self._ROUTES}._TRY_OUTCOME_LOOK_INTERVAL_S", 0.01,
+        ):
+            resp = await self.client.post(
+                f"{NOTIFIERS_PATH}/{self.notifier_id}/try-waiting-trades", headers=self.auth,
+            )
+        self.assertEqual(resp.status, 200, await resp.text())
+        view: dict[str, Any] = await resp.json()
+        return view
+
+    async def test_trades_that_were_written_leave_no_problem(self) -> None:
+        key = self._queue_trades_that_failed()
+        view = await self._try_now(worker_does=lambda: self._write_part(key))
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 0))
+        # Once before the try, and once after it: nothing was waited for.
+        self.assertEqual(self.looks, 2)
+
+    async def test_answer_waits_for_the_worker(self) -> None:
+        key = self._queue_trades_that_failed()
+        view = await self._try_now(worker_does=lambda: self._write_part(key), at_look=5)
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 0))
+        self.assertEqual(self.looks, 5)
+
+    async def test_try_that_failed_again_answers_with_the_new_problem(self) -> None:
+        key = self._queue_trades_that_failed()
+        view = await self._try_now(worker_does=lambda: self._fail_again(key), at_look=3)
+        self.assertEqual(view["lastProblem"], {
+            "message": "You can only view this file", "at": "2027-01-15T08:01:00Z",
+        })
+        self.assertEqual((view["waitingTradeCount"], self.looks), (1, 3))
+
+    async def test_first_part_that_is_written_is_enough_to_answer(self) -> None:
+        key = self._queue_trades_that_failed(count=30)
+        view = await self._try_now(worker_does=lambda: self._write_part(key), at_look=3)
+        self.assertEqual((view["waitingTradeCount"], self.looks), (5, 3))
+
+    async def test_try_that_shows_nothing_in_time_answers_the_notifier_as_it_is(self) -> None:
+        self._queue_trades_that_failed()
+        view = await self._try_now(wait_s=0.05)
+        self.assertEqual(view["lastProblem"], {
+            "message": "You can only view this file", "at": "2027-01-15T08:00:00Z",
+        })
+        self.assertEqual(view["waitingTradeCount"], 1)
+        self.assertGreater(self.looks, 2)
+
+    async def test_end_of_a_problem_of_the_deployment_is_not_an_outcome(self) -> None:
+        self.queue_trades(self.notifier_id)
+        self._hold_for_the_deployment(try_round=0)
+        view = await self._try_now(wait_s=0.05)
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 1))
+        self.assertGreater(self.looks, 2)
+
+    async def test_older_problem_behind_that_of_the_deployment_is_not_an_outcome(self) -> None:
+        self._queue_trades_that_failed()
+        self._hold_for_the_deployment(try_round=0)
+        view = await self._try_now(wait_s=0.05)
+        self.assertEqual(view["lastProblem"]["message"], "You can only view this file")
+        self.assertGreater(self.looks, 2)
+
+    async def test_outcome_after_a_problem_of_the_deployment_is_waited_for(self) -> None:
+        key = self.queue_trades(self.notifier_id)
+        self._hold_for_the_deployment(try_round=0)
+        view = await self._try_now(
+            worker_does=lambda: self._hold_for_the_deployment(try_round=1), at_look=4,
+        )
+        self.assertIn("administrator", view["lastProblem"]["message"])
+        self.assertEqual(self.looks, 4)
+        self.looks = 0
+        view = await self._try_now(worker_does=lambda: self._write_part(key), at_look=4)
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 0))
+        self.assertEqual(self.looks, 4)
+
+    async def test_nothing_that_waits_is_not_waited_for(self) -> None:
+        key = self._queue_trades_that_failed()
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).end_delivery(
+                key, error="Its time is up", reports_loss=True, now=int(time.time()),
+            )
+        view = await self._try_now()
+        self.assertEqual(view["lastProblem"]["message"], "Its time is up")
+        self.assertEqual((view["waitingTradeCount"], self.looks), (0, 2))
+
+    async def test_queue_that_cannot_be_read_is_not_waited_for(self) -> None:
+        self._queue_trades_that_failed()
+        with unittest.mock.patch(
+            f"{self._ROUTES}.connect_deliveries_db",
+            side_effect=sqlite3.OperationalError("locked"),
+        ):
+            view = await self._try_now()
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, None))
 
 
 class TestLastProblem(_SheetRoutesTestCase):
@@ -869,9 +1107,10 @@ class TestSheetsOfAnotherUser(_SheetRoutesTestCase):
         self.assertEqual(self._stored_count(), 1)
 
     async def test_limits_of_one_user_leave_the_other_alone(self) -> None:
-        for _ in range(MAX_FILE_CHECKS_PER_MINUTE):
-            self.assertEqual((await self.post(self.body())).status, 201)
-        self.assertEqual((await self.post(self.body())).status, 429)
+        for number in range(MAX_FILE_CHECKS_PER_MINUTE):
+            created = await self.post(self.body(name=f"Journal {number}"))
+            self.assertEqual(created.status, 201)
+        self.assertEqual((await self.post(self.body(name="One more"))).status, 429)
         own_id = await self.connect_account(self.user)
         resp = await self.post(
             self.body(settings=self.settings(connectionId=own_id)), auth=self.user,
@@ -900,7 +1139,7 @@ class TestNothingPrivateIsLogged(_SheetRoutesTestCase):
     async def test_deployment_without_google_can_still_list_and_delete(self) -> None:
         created = await self.create_sheet()
         register_sheet_access(None)
-        await self.assert_refused(await self.post(self.body()), 409, "not set up")
+        await self.assert_refused(await self.post(self.body(name="Another")), 409, "not set up")
         self.assertEqual((await self.client.get(NOTIFIERS_PATH, headers=self.auth)).status, 200)
         self.assertEqual((await self.patch(created["id"], enabled=False)).status, 200)
         resp = await self.client.delete(f"{NOTIFIERS_PATH}/{created['id']}", headers=self.auth)

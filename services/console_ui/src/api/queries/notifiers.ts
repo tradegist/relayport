@@ -97,6 +97,26 @@ export function useDeleteNotifier() {
   });
 }
 
+/**
+ * Have the trades that wait for a notifier tried now, with its saved settings.
+ * The answer waits some seconds for the try, and gives the notifier as it is
+ * then: without its last problem when the trades were written.
+ */
+export function useTryWaitingTrades() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) =>
+      apiRequest<Notifier>("POST", `/notifiers/${encodeURIComponent(id)}/try-waiting-trades`),
+    onSuccess: (notifier) => {
+      queryClient.setQueryData<NotifierListResponse>(NOTIFIERS_KEY, (list) =>
+        replaceInList(list, notifier),
+      );
+      // The list behind the form shows the deliveries, which the try changed.
+      void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
+    },
+  });
+}
+
 export type TestRequest =
   // Unsaved notifier: every value comes from the form.
   | { kind: "unsaved"; payload: NotifierCreate }

@@ -143,23 +143,38 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
       <FormSectionTitle>Columns</FormSectionTitle>
 
       <div className={classes.codeAndFields}>
-        <CodeField
-          ref={codeBoxRef}
-          value={sandboxCode}
-          onChange={(code) => {
-            form.setFieldValue("sandboxCode", code);
-          }}
-          description={
-            <>
-              Write JavaScript that returns the cells of one row. Type <Code>$context.</Code> to see
-              what your code can read. A date like <Code>$context.trade.timestamp</Code> becomes a
-              date in the sheet, in UTC. Give its column a date format there, or it shows as a
-              number.
-            </>
-          }
-          error={form.errors.sandboxCode}
-          seenContexts={seenTrades}
-        />
+        <Stack gap="xs" miw={0}>
+          <CodeField
+            ref={codeBoxRef}
+            value={sandboxCode}
+            onChange={(code) => {
+              form.setFieldValue("sandboxCode", code);
+            }}
+            description={
+              <>
+                Write JavaScript that returns the cells of one row. Type <Code>$context.</Code> to
+                see what your code can read. A date like <Code>$context.trade.timestamp</Code>{" "}
+                becomes a date in the sheet, in UTC. Give its column a date format there, or it
+                shows as a number.
+              </>
+            }
+            error={form.errors.sandboxCode}
+            seenContexts={seenTrades}
+          />
+          <Group>
+            <Button
+              variant="default"
+              leftSection={<IconPlayerPlay size={16} />}
+              loading={preview.isPending}
+              onClick={runPreview}
+            >
+              Run preview
+            </Button>
+            <Text size="sm" c="dimmed">
+              Nothing is written to your sheet.
+            </Text>
+          </Group>
+        </Stack>
 
         {isPhone ? (
           <Stack gap="xs" miw={0}>
@@ -179,38 +194,27 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
         )}
       </div>
 
-      <Stack gap="xs">
-        <Group>
-          <Button
-            variant="default"
-            leftSection={<IconPlayerPlay size={16} />}
-            loading={preview.isPending}
-            onClick={runPreview}
-          >
-            Run preview
-          </Button>
-          <Text size="sm" c="dimmed">
-            Nothing is written to your sheet.
-          </Text>
-        </Group>
-        {isPreviewErrorShown && (
-          <Alert color="red" icon={<IconAlertTriangle />} role="alert">
-            {errorMessageWithWait(previewError)}
-          </Alert>
-        )}
-        {preview.data !== undefined && (
-          <Stack gap="xs">
-            {changedSincePreview !== null && (
-              <Text size="sm" role="status" c="var(--mantine-color-yellow-text)">
-                {changedSincePreview}
-              </Text>
-            )}
-            <div style={{ opacity: changedSincePreview === null ? 1 : 0.55 }}>
-              <PreviewResults response={preview.data} relays={runningRelays} />
-            </div>
-          </Stack>
-        )}
-      </Stack>
+      {(isPreviewErrorShown || preview.data !== undefined) && (
+        <Stack gap="xs">
+          {isPreviewErrorShown && (
+            <Alert color="red" icon={<IconAlertTriangle />} role="alert">
+              {errorMessageWithWait(previewError)}
+            </Alert>
+          )}
+          {preview.data !== undefined && (
+            <Stack gap="xs">
+              {changedSincePreview !== null && (
+                <Text size="sm" role="status" c="var(--mantine-color-yellow-text)">
+                  {changedSincePreview}
+                </Text>
+              )}
+              <div style={{ opacity: changedSincePreview === null ? 1 : 0.55 }}>
+                <PreviewResults response={preview.data} relays={runningRelays} />
+              </div>
+            </Stack>
+          )}
+        </Stack>
+      )}
     </>
   );
 }

@@ -45,6 +45,30 @@ async function startRepair(button = "Reconnect Google") {
 }
 
 describe("the Google accounts on the dashboard", () => {
+  it("show on a notifier that the access of its account ended", async () => {
+    installEndedAccount();
+    renderConsole("/");
+    const row = (await screen.findByRole("link", { name: "Journal" })).closest("tr");
+    if (row === null) throw new Error("The notifier is not in a table row");
+    expect(await within(row).findByText("Access ended")).toBeInTheDocument();
+    expect(
+      within(row).getByText(
+        "Google ended the access of its account. Reconnect it under Google accounts",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("say nothing about a notifier's account when the accounts could not be read", async () => {
+    const api = installFakeApi({ notifiers: [makeGoogleSheetNotifier()] });
+    api.respondOnce("GET /google/connections", { status: 500, body: { error: "Broken" } });
+    api.respondOnce("GET /google/connections", { status: 500, body: { error: "Broken" } });
+    renderConsole("/");
+    expect(await screen.findByText("Could not load your Google accounts")).toBeInTheDocument();
+    const row = (await screen.findByRole("link", { name: "Journal" })).closest("tr");
+    if (row === null) throw new Error("The notifier is not in a table row");
+    expect(within(row).getByText("No deliveries yet")).toBeInTheDocument();
+  });
+
   it("are not mentioned while there is none", async () => {
     const api = installFakeApi();
     renderConsole("/");
@@ -394,6 +418,29 @@ describe("disconnecting an account", () => {
       expect(screen.queryByText("Google accounts")).not.toBeInTheDocument();
     });
     expect(api.google.accounts).toEqual([]);
+  });
+
+  it("then shows on its notifier that nothing can be written, whatever was delivered", async () => {
+    const api = installFakeApi({ notifiers: [makeGoogleSheetNotifier()] });
+    api.deliverySummaries = {
+      s1: {
+        lastState: "delivered",
+        lastAt: new Date().toISOString(),
+        retryingCount: 0,
+        notDeliveredLast24hCount: 0,
+      },
+    };
+    const { user, dialog } = await openConfirmation(api);
+    const row = (await screen.findByRole("link", { name: "Journal" })).closest("tr");
+    if (row === null) throw new Error("The notifier is not in a table row");
+    expect(within(row).getByText("Healthy")).toBeInTheDocument();
+
+    await user.click(dialog.getByRole("button", { name: "Disconnect account" }));
+    expect(await within(row).findByText("Not connected")).toBeInTheDocument();
+    expect(
+      within(row).getByText("Its Google account was disconnected. Choose the Google Sheet again"),
+    ).toBeInTheDocument();
+    expect(within(row).queryByText("Healthy")).not.toBeInTheDocument();
   });
 
   it("speaks of one notifier when there is one", async () => {

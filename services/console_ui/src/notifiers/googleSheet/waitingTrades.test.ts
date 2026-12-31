@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { describeFewerDays, describeKeepUnsentDays } from "./waitingTrades";
+import { makeGoogleSheetNotifier } from "../../test/fakeApi";
+import {
+  describeFewerDays,
+  describeKeepUnsentDays,
+  describeTryOutcome,
+  findTryOutcome,
+} from "./waitingTrades";
 
 describe("saving fewer days", () => {
   it.each([
@@ -28,6 +34,58 @@ describe("saving fewer days", () => {
 });
 
 it("says that 0 days means one try", () => {
-  expect(describeKeepUnsentDays(0)).toMatch(/^Each trade is sent once and not kept for later\./);
+  expect(describeKeepUnsentDays(0)).toMatch(/^Each trade is sent once and not saved for later\./);
   expect(describeKeepUnsentDays(7)).toMatch(/tries again for this long/);
+  expect(describeKeepUnsentDays(7)).toMatch(/After that, the trade is deleted from the database/);
+});
+
+describe("what became of a try of the waiting trades", () => {
+  const problem = { at: "2026-06-01T12:00:00Z", message: "You can only view this file" };
+  const before = makeGoogleSheetNotifier({ lastProblem: problem, waitingTradeCount: 30 });
+  const after = (changes: Partial<typeof before>) => ({ ...before, ...changes });
+
+  it("is written when nothing waits and nothing is wrong", () => {
+    expect(findTryOutcome(before, after({ lastProblem: null, waitingTradeCount: 0 }))).toBe(
+      "written",
+    );
+  });
+
+  it("is being written when fewer wait, with or without a problem", () => {
+    expect(findTryOutcome(before, after({ lastProblem: null, waitingTradeCount: 5 }))).toBe(
+      "beingWritten",
+    );
+    // The problem of a delivery stays until its last part is written.
+    const laterPart = { ...problem, at: "2026-06-01T12:05:00Z" };
+    expect(findTryOutcome(before, after({ lastProblem: laterPart, waitingTradeCount: 5 }))).toBe(
+      "beingWritten",
+    );
+  });
+
+  it("failed again when the problem is a later one", () => {
+    const later = { ...problem, at: "2026-06-01T12:05:00Z" };
+    expect(findTryOutcome(before, after({ lastProblem: later }))).toBe("failedAgain");
+  });
+
+  it("is not known yet when the problem is gone, or an older one shows, and as many wait", () => {
+    const older = { at: "2026-06-01T11:00:00Z", message: "This sheet is gone" };
+    for (const lastProblem of [null, older]) {
+      expect(findTryOutcome(before, after({ lastProblem }))).toBe("notKnownYet");
+      // More can wait: trades that arrived meanwhile.
+      expect(findTryOutcome(before, after({ lastProblem, waitingTradeCount: 31 }))).toBe(
+        "notKnownYet",
+      );
+    }
+  });
+
+  it("is not known yet when nothing changed, or the number cannot be read", () => {
+    expect(findTryOutcome(before, after({}))).toBe("notKnownYet");
+    expect(findTryOutcome(before, after({ lastProblem: null, waitingTradeCount: null }))).toBe(
+      "notKnownYet",
+    );
+  });
+
+  it("has a sentence for each", () => {
+    expect(describeTryOutcome("written")).toBe("The waiting trades were written.");
+    expect(describeTryOutcome("failedAgain")).toBe("Tried again, and it failed again.");
+  });
 });

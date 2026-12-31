@@ -89,6 +89,7 @@ class FakeAppend:
     def __init__(self, access: "FakeSheetAccess", rows: Sequence[Sequence[Cell]]) -> None:
         self._access = access
         self._rows = [list(row) for row in rows]
+        self.names = access.names
 
     def send(self, *, limit_s: float | None) -> None:
         self._access.send_limits_s.append(limit_s)
@@ -112,12 +113,14 @@ class FakeSheetAccess:
         self.send_limits_s: list[float | None] = []
         # Appends that were prepared and not released yet.
         self.held_count = 0
+        # What Google calls the file and the sheet now.
+        self.names = CheckedSheet(file_name=FILE_NAME, sheet_name=SHEET_NAME)
 
     def is_set_up(self) -> bool:
         return True
 
     def check_target(self, owner_id: OwnerId, target: SheetTarget) -> CheckedSheet:
-        return CheckedSheet(file_name=FILE_NAME, sheet_name=SHEET_NAME)
+        return self.names
 
     def prepare_append(
         self, owner_id: OwnerId, target: SheetTarget, rows: Sequence[Sequence[Cell]],

@@ -59,6 +59,11 @@ class SheetCheckError(Exception):
 class SheetAppend(Protocol):
     """Rows that are ready to be added, with the turn of their file."""
 
+    @property
+    def names(self) -> CheckedSheet:
+        """What Google called the file and the sheet when they were checked for these rows."""
+        ...
+
     def send(self, *, limit_s: float | None) -> None:
         """Add the rows, with one request. Once.
 

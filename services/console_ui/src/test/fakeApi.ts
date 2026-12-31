@@ -2,6 +2,7 @@ import { vi } from "vitest";
 
 import { API_BASE, CSRF_HEADER } from "../api/client";
 import type {
+  GoogleFileSheetsResponse,
   GoogleSheetNotifier,
   Notifier,
   NotifierCreate,
@@ -19,6 +20,11 @@ import type {
   WebhookNotifier,
 } from "../api/types";
 import { FakeGoogle } from "./fakeGoogle";
+
+const NAME_IN_USE = {
+  error: "Invalid request",
+  fields: { name: "Another notifier of this type has this name" },
+};
 
 export const TEST_SIGN_IN_NAME = "admin";
 export const TEST_PASSWORD = "test-console-password";
@@ -181,6 +187,11 @@ export class FakeApi {
     detail: "Delivered",
     durationMs: 42,
   };
+  /**
+   * What a try of the waiting trades changes on a Google Sheet notifier, as its
+   * answer shows it. Nothing by default: the try shows no outcome in time.
+   */
+  outcomeOfTry: Partial<Pick<GoogleSheetNotifier, "lastProblem" | "waitingTradeCount">> = {};
   readonly calls: Call[] = [];
   private readonly canned = new Map<string, Canned>();
   private readonly held = new Map<string, Promise<void>>();
@@ -271,6 +282,9 @@ export class FakeApi {
     }
     const googleAnswer = this.google.handle(method, path, body, this.notifiers);
     if (googleAnswer !== null) {
+      if (googleAnswer.status === 200 && path.endsWith("/files/get-sheets")) {
+        this.storeNamesOfFile(googleAnswer.body as GoogleFileSheetsResponse);
+      }
       return googleAnswer.body === undefined
         ? new Response(null, { status: googleAnswer.status })
         : json(googleAnswer.status, googleAnswer.body);
@@ -305,11 +319,25 @@ export class FakeApi {
       const payload = body as NotifierCreate;
       const unknown = this.findUnknownRelays(payload.relays, []);
       if (unknown !== null) return json(400, { error: "Invalid request", fields: unknown });
+      if (this.isNameInUse(payload.name, payload.type, null)) return json(400, NAME_IN_USE);
       const created = this.create(payload);
       this.notifiers = [...this.notifiers, created];
       return json(201, created);
     }
     if (method === "POST" && path === "/notifiers/test") return json(200, this.testResult);
+
+    const triedId = /^\/notifiers\/([^/]+)\/try-waiting-trades$/.exec(path)?.[1];
+    if (method === "POST" && triedId !== undefined) {
+      const tried = this.notifiers.find((notifier) => notifier.id === triedId);
+      if (tried === undefined) return json(404, { error: "Notifier not found" });
+      // As the real API: only a notifier that keeps trades waiting can be asked.
+      if (tried.type !== "google_sheet") {
+        return json(400, { error: "This type of notifier keeps no trades waiting" });
+      }
+      const after = { ...tried, ...this.outcomeOfTry };
+      this.notifiers = this.notifiers.map((notifier) => (notifier === tried ? after : notifier));
+      return json(200, after);
+    }
 
     const match = /^\/notifiers\/([^/]+)(\/test)?$/.exec(path);
     const id = match?.[1];
@@ -333,9 +361,51 @@ export class FakeApi {
       const unknown = this.findUnknownRelays(patch.relays ?? null, existing.relays ?? []);
       if (unknown !== null) return json(400, { error: "Invalid request", fields: unknown });
     }
+    if (
+      patch.name != null &&
+      patch.name !== existing.name &&
+      this.isNameInUse(patch.name, existing.type, existing.id)
+    ) {
+      return json(400, NAME_IN_USE);
+    }
     const updated = this.patch(existing, patch);
     this.notifiers = this.notifiers.map((notifier) => (notifier.id === id ? updated : notifier));
     return json(200, updated);
+  }
+
+  /**
+   * As the real API: a new name must not be the one of another notifier of
+   * the same type, whatever its capitals.
+   */
+  private isNameInUse(name: string, type: Notifier["type"], notifierId: string | null): boolean {
+    const nameKey = name.trim().toLowerCase();
+    return this.notifiers.some(
+      (other) =>
+        other.id !== notifierId &&
+        other.type === type &&
+        other.name.trim().toLowerCase() === nameKey,
+    );
+  }
+
+  /**
+   * As the real API: when the sheets of a file are read, the notifiers that
+   * write to it get the names Google gives now.
+   */
+  private storeNamesOfFile({ spreadsheet, sheets }: GoogleFileSheetsResponse): void {
+    this.notifiers = this.notifiers.map((notifier) => {
+      if (notifier.type !== "google_sheet" || notifier.settings.fileId !== spreadsheet.id) {
+        return notifier;
+      }
+      const sheet = sheets.find((item) => item.id === notifier.settings.sheetId);
+      return {
+        ...notifier,
+        settings: {
+          ...notifier.settings,
+          fileName: spreadsheet.name,
+          sheetName: sheet?.title ?? notifier.settings.sheetName,
+        },
+      };
+    });
   }
 
   /**

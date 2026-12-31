@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Outlet, useLocation } from "react-router";
 
 import { errorMessage } from "../api/client";
-import { GOOGLE_ACCOUNTS_KEY } from "../api/queries/googleAccounts";
+import { GOOGLE_ACCOUNTS_KEY, useGoogleAccounts } from "../api/queries/googleAccounts";
 import { useNotifiers } from "../api/queries/notifiers";
 import { useRelays } from "../api/queries/relays";
 import { useLogout } from "../api/queries/session";
@@ -34,6 +34,8 @@ export function DashboardPage() {
 
   const notifiers = useNotifiers({ paused: formOpen });
   const relays = useRelays();
+  // Read here too: a notifier's row says when its account is no longer usable.
+  const googleAccounts = useGoogleAccounts({ paused: formOpen });
   const logout = useLogout();
   const queryClient = useQueryClient();
 
@@ -106,6 +108,10 @@ export function DashboardPage() {
             <NotifiersSection
               notifiers={notifiers}
               relays={relays.data?.relays ?? null}
+              googleAccounts={
+                // After a failed read, what is on screen may no longer be true.
+                googleAccounts.isError ? null : (googleAccounts.data?.connections ?? null)
+              }
               isStale={isStale}
             />
             <GoogleAccountsSection paused={formOpen} />

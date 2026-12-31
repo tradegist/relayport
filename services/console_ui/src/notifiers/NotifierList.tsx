@@ -15,7 +15,7 @@ import { useElementSize } from "@mantine/hooks";
 import { IconDots, IconPencil, IconTrash } from "@tabler/icons-react";
 import { Link, useNavigate } from "react-router";
 
-import type { Notifier, NotifierListResponse, RelaySummary } from "../api/types";
+import type { GoogleAccount, Notifier, NotifierListResponse, RelaySummary } from "../api/types";
 import { useNow } from "../components/status/Freshness";
 import { DeliveryStatusCell } from "./DeliveryStatusCell";
 import { findDeliveryStatus } from "./deliveryStatus";
@@ -30,6 +30,8 @@ interface NotifierListProps {
   relays: readonly RelaySummary[];
   /** Per-notifier delivery records; null when they could not be read. */
   deliverySummaries: NotifierListResponse["deliverySummaries"];
+  /** The Google accounts the user connected; null while they are not known. */
+  googleAccounts: readonly GoogleAccount[] | null;
   /** The notifier whose on/off change is in flight, if any. */
   busyId: string | null;
   onToggle: (notifier: Notifier, enabled: boolean) => void;
@@ -40,8 +42,14 @@ interface RowProps extends Omit<NotifierListProps, "notifiers"> {
   notifier: Notifier;
 }
 
-function RowDeliveryStatus({ notifier, deliverySummaries, now }: RowProps & { now: number }) {
-  return <DeliveryStatusCell status={findDeliveryStatus(notifier, deliverySummaries)} now={now} />;
+function RowDeliveryStatus({
+  notifier,
+  deliverySummaries,
+  googleAccounts,
+  now,
+}: RowProps & { now: number }) {
+  const status = findDeliveryStatus(notifier, deliverySummaries, googleAccounts);
+  return <DeliveryStatusCell status={status} now={now} />;
 }
 
 function editPath(notifier: Notifier): string {

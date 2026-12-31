@@ -1,4 +1,6 @@
-/** What happens to the trades that wait to be written, in the words of the confirmations. */
+/** What happens to the trades that wait to be written, in the words the console uses. */
+
+import type { GoogleSheetNotifier } from "../../api/types";
 
 /** *count* is null when it could not be read. */
 export function describeSheetPause(count: number | null): string {
@@ -36,10 +38,10 @@ export function describeSheetDeletion(count: number | null): string {
 /** What the form says of the days that a trade is kept. */
 export function describeKeepUnsentDays(days: number): string {
   return days === 0
-    ? "Each trade is sent once and not kept for later. If that fails, its row can be missing " +
+    ? "Each trade is sent once and not saved for later. If that fails, its row can be missing " +
         "from the sheet for good."
-    : "If a row cannot be written, RelayPort keeps the trade and tries again for this long. " +
-        "After that, the trade is not added to the sheet.";
+    : "If a row cannot be written, RelayPort saves the trade and tries again for this long. " +
+        "After that, the trade is deleted from the database and is not added to the sheet.";
 }
 
 /**
@@ -70,4 +72,47 @@ export function describeSheetPauseInstead(count: number | null): string {
     ? "Pausing instead keeps the notifier and its code. New trades are not added while it is paused."
     : "Pausing instead keeps the notifier, its code and the trades that wait. New trades are not " +
         "added while it is paused.";
+}
+
+/**
+ * What became of a try of the waiting trades that the user asked for.
+ *
+ * - `written`: no trade waits any more.
+ * - `beingWritten`: some were written.
+ * - `failedAgain`: the try ended with a problem of its own.
+ * - `notKnownYet`: the answer came before the try showed anything. A problem
+ *   that is gone shows nothing by itself: one of this RelayPort ends when the
+ *   try is asked for, and an older one can then come to light.
+ */
+export type TryOutcome = "written" | "beingWritten" | "failedAgain" | "notKnownYet";
+
+/** *before* is the notifier when the try was asked for, *after* as the answer gave it. */
+export function findTryOutcome(
+  before: GoogleSheetNotifier,
+  after: GoogleSheetNotifier,
+): TryOutcome {
+  const waitedBefore = before.waitingTradeCount;
+  const waitsNow = after.waitingTradeCount;
+  // The number could not be read: nothing is claimed.
+  if (waitsNow === null) return "notKnownYet";
+  if (waitsNow === 0 && after.lastProblem === null) return "written";
+  if (waitedBefore !== null && waitsNow < waitedBefore) return "beingWritten";
+  if (after.lastProblem === null) return "notKnownYet";
+  const isNewProblem =
+    before.lastProblem === null ||
+    Date.parse(after.lastProblem.at) > Date.parse(before.lastProblem.at);
+  return isNewProblem ? "failedAgain" : "notKnownYet";
+}
+
+const TRY_OUTCOME_TEXTS: Record<TryOutcome, string> = {
+  written: "The waiting trades were written.",
+  beingWritten: "It works again: the waiting trades are being written.",
+  failedAgain: "Tried again, and it failed again.",
+  notKnownYet:
+    "The waiting trades are being tried. Close this form to see on the dashboard what became " +
+    "of them.",
+};
+
+export function describeTryOutcome(outcome: TryOutcome): string {
+  return TRY_OUTCOME_TEXTS[outcome];
 }

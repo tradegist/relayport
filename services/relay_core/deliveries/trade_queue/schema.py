@@ -78,6 +78,7 @@ def create_trade_queue_schema(conn: sqlite3.Connection) -> None:
     #       an attempt that began before the save does not delay the next try.
     #   held_until, hold_cause — none of its trades is tried before then.
     #   hold_failure_count — failures in a row that held it back.
+    #   last_failure_at — when a write for it last failed, for any cause.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS trade_queue_notifiers ("
         "  owner_id TEXT NOT NULL,"

@@ -36,6 +36,7 @@ from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.test_support import RecordingQueuedNotifier
 from relay_core.notifier import notify
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.owner_id import OwnerId
@@ -47,6 +48,7 @@ from shared import BuySell, Trade
 _RELAYS_PATH = f"{CONSOLE_API_PREFIX}/relays"
 _NOTIFIER_PATH = f"{NOTIFIERS_PATH}/{{notifier_id}}"
 _NOTIFIER_TEST_PATH = f"{NOTIFIERS_PATH}/{{notifier_id}}/test"
+_NOTIFIER_TRY_PATH = f"{NOTIFIERS_PATH}/{{notifier_id}}/try-waiting-trades"
 _UNSAVED_TEST_PATH = f"{NOTIFIERS_PATH}/test"
 
 # The user's relay runs on the same broker as one of the admin's.
@@ -204,6 +206,47 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
 
         self.assertEqual((resp.status, with_patch.status), (404, 404))
         mock_post.assert_not_called()
+
+    async def test_another_users_names_are_free_to_use(self) -> None:
+        admin, user = await self._login(), await self._login_as_user()
+        await self._create_admins_notifier(admin, name="Journal")
+        # Refusing the name would tell the user that somebody else has it.
+        users = await self._create(user, name="Journal", settings={"url": _USERS_URL})
+        other = await self._create(user, name="Other", settings={"url": _USERS_URL})
+        renamed = await self.client.patch(
+            f"{NOTIFIERS_PATH}/{other['id']}", json={"type": "webhook", "name": "journal 2"},
+            headers=user,
+        )
+        self.assertEqual((users["name"], renamed.status), ("Journal", 200))
+        # While the user's own second "Journal" is refused.
+        own = await self.client.post(
+            NOTIFIERS_PATH, json=create_body(name="JOURNAL", settings={"url": _USERS_URL}),
+            headers=user,
+        )
+        self.assertEqual(own.status, 400)
+
+    @_TRIED.covers("POST", _NOTIFIER_TRY_PATH)
+    async def test_user_cannot_have_another_users_waiting_trades_tried(self) -> None:
+        admin, user = await self._login(), await self._login_as_user()
+        admins_id = await self._create_admins_notifier(admin)
+        with patch(
+            "relay_core.console.notifiers.routes.try_waiting_trades_on_request",
+        ) as try_on_request, patch(
+            "relay_core.console.notifiers.routes.build_notifier",
+            return_value=RecordingQueuedNotifier(admins_id, owner_id=self.admin_owner_id),
+        ):
+            resp = await self.client.post(
+                f"{NOTIFIERS_PATH}/{admins_id}/try-waiting-trades", headers=user,
+            )
+            self.assertEqual(resp.status, 404)
+            try_on_request.assert_not_called()
+            # The same request of its owner reaches the queue, for that owner.
+            try_on_request.return_value = "trying"
+            own = await self.client.post(
+                f"{NOTIFIERS_PATH}/{admins_id}/try-waiting-trades", headers=admin,
+            )
+            self.assertEqual(own.status, 200, await own.text())
+            try_on_request.assert_called_once_with(self.admin_owner_id, admins_id)
 
     @_TRIED.covers("POST", _UNSAVED_TEST_PATH)
     @patch("relay_core.notifier.webhook.notifier.httpx.post")

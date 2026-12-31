@@ -27,6 +27,10 @@ NOT_SENDABLE_RETRY_DELAY_S = 60
 # Sends of one part in a row without an answer, after which it is given up:
 # the destination may have written it each time.
 MAX_UNANSWERED_SENDS = 3
+# Seconds to wait at least after the first and the second of them: 15 minutes,
+# then 1 hour. A destination that does not answer for some minutes must not
+# use up the three sends, which the schedule above would allow within six.
+UNANSWERED_SEND_DELAYS_S: tuple[int, ...] = (900, 3600)
 
 # Expiry leaves alone a part that committed "about to send" less than this
 # long ago: longer than a write can wait for its answer (60 s).
@@ -63,3 +67,18 @@ def retry_delay_s(failure_count: int) -> int:
     if failure_count <= len(RETRY_DELAYS_S):
         return RETRY_DELAYS_S[failure_count - 1]
     return LAST_RETRY_DELAY_S
+
+
+def unanswered_send_delay_s(unanswered_send_count: int) -> int:
+    """Seconds to wait at least after a send of a part that got no answer.
+
+    *unanswered_send_count* is how many the part has had in a row (1 = the
+    first). The wait of the schedule applies when it is longer.
+    """
+    if unanswered_send_count < 1:
+        raise ValueError(
+            f"There is no delay after {unanswered_send_count} sends without an answer",
+        )
+    return UNANSWERED_SEND_DELAYS_S[
+        min(unanswered_send_count, len(UNANSWERED_SEND_DELAYS_S)) - 1
+    ]

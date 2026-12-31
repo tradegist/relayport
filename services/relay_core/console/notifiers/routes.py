@@ -9,6 +9,9 @@
     DELETE /notifiers/{id}          — delete
     POST   /notifiers/{id}/test     — test delivery with the saved values
                                       (optionally with an unsaved patch applied)
+    POST   /notifiers/{id}/try-waiting-trades
+                                    — try now the trades that wait for it, and
+                                      answer once the queue shows the outcome
 
 Every change to a notifier is written to the store and then applied to the
 running relays — no restart. What a change needs from Google or from the user
@@ -40,6 +43,7 @@ from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.deliveries.trade_queue.notifier_changes import (
     end_waiting_trades_of_deleted_notifier,
     try_waiting_trades_at_once,
+    try_waiting_trades_on_request,
 )
 from relay_core.deliveries.trade_queue.store import LastProblem, OwnedTradeQueue
 from relay_core.encryption.stored_value import StoredValueError
@@ -105,6 +109,11 @@ log = logging.getLogger("console.notifiers.routes")
 
 _NOTIFIERS_PATH = f"{CONSOLE_API_PREFIX}/notifiers"
 
+# How long a request to try the waiting trades waits to learn what became of
+# the try, and how often it looks. A write of one part takes a few seconds.
+_TRY_OUTCOME_WAIT_S = 10.0
+_TRY_OUTCOME_LOOK_INTERVAL_S = 0.5
+
 _DEPLOYMENT_PROBLEM = (
     "A problem of this RelayPort keeps the trades from being written. Its administrator was told"
 )
@@ -151,10 +160,15 @@ def _to_notifier_problem(problem: LastProblem) -> NotifierProblem:
 
 
 def _read_queue_statuses_sync(
-    owner_id: OwnerId, records: Collection[NotifierRecord],
+    owner_id: OwnerId,
+    records: Collection[NotifierRecord],
+    *,
+    includes_deployment_problem: bool = True,
 ) -> dict[str, TradeQueueStatus]:
     """What the trade queue knows about each Google Sheet notifier, by its id.
 
+    Without *includes_deployment_problem*, the last problem is that of a
+    delivery even while a problem of the deployment holds the notifier back.
     Empty when the deliveries db cannot be read: the notifiers must still load.
     """
     notifier_ids = [record.id for record in records if isinstance(record, GoogleSheetRecord)]
@@ -165,7 +179,10 @@ def _read_queue_statuses_sync(
         with connect_deliveries_db() as conn:
             queue = OwnedTradeQueue(conn, owner_id)
             for notifier_id in notifier_ids:
-                problem = queue.find_last_problem(notifier_id)
+                problem = (
+                    queue.find_last_problem(notifier_id) if includes_deployment_problem
+                    else queue.find_last_delivery_problem(notifier_id)
+                )
                 statuses[notifier_id] = TradeQueueStatus(
                     last_problem=None if problem is None else _to_notifier_problem(problem),
                     waiting_trade_count=queue.count_waiting_trades(notifier_id),
@@ -175,9 +192,55 @@ def _read_queue_statuses_sync(
     return statuses
 
 
+async def _read_queue_status(
+    record: NotifierRecord, *, includes_deployment_problem: bool = True,
+) -> TradeQueueStatus:
+    statuses = await asyncio.to_thread(
+        _read_queue_statuses_sync, record.owner_id, [record],
+        includes_deployment_problem=includes_deployment_problem,
+    )
+    return statuses.get(record.id, UNKNOWN_QUEUE_STATUS)
+
+
 async def _to_current_view(record: NotifierRecord) -> NotifierView:
-    statuses = await asyncio.to_thread(_read_queue_statuses_sync, record.owner_id, [record])
-    return to_view(record, statuses.get(record.id, UNKNOWN_QUEUE_STATUS))
+    return to_view(record, await _read_queue_status(record))
+
+
+def _shows_outcome_of_try(before: TradeQueueStatus, now: TradeQueueStatus) -> bool:
+    """Whether the queue shows what became of a try that was asked for after *before*.
+
+    *before* holds no problem of the deployment: asking for the try ends that
+    one, whatever becomes of the try. One in *now* is therefore a new one.
+    """
+    if now.waiting_trade_count is None or before.waiting_trade_count is None:
+        # The queue cannot be read: waiting would tell nothing.
+        return True
+    return (
+        # Nothing waits any more.
+        now.waiting_trade_count == 0
+        # A part was written.
+        or now.waiting_trade_count < before.waiting_trade_count
+        # It failed again, or what had failed no longer waits.
+        or now.last_problem != before.last_problem
+    )
+
+
+async def _wait_for_outcome_of_try(
+    record: NotifierRecord, before: TradeQueueStatus,
+) -> TradeQueueStatus:
+    """Return what the queue knows once it shows what became of a try.
+
+    The worker writes in threads of its own, so its outcome is read from the
+    queue. After ``_TRY_OUTCOME_WAIT_S`` the answer is what the queue knows
+    then: the try may still be going on. No lock and no thread is held
+    meanwhile.
+    """
+    ends_at = time.monotonic() + _TRY_OUTCOME_WAIT_S
+    while True:
+        status = await _read_queue_status(record)
+        if _shows_outcome_of_try(before, status) or time.monotonic() >= ends_at:
+            return status
+        await asyncio.sleep(_TRY_OUTCOME_LOOK_INTERVAL_S)
 
 
 def _is_available(notifier_type: NotifierType) -> bool:
@@ -223,6 +286,51 @@ def _reject_unknown_relays(
         raise ApiError(400, "Invalid request", fields=unknown)
 
 
+_NAME_IN_USE = "Another notifier of this type has this name"
+
+
+def _to_name_key(name: str) -> str:
+    """What two names share when a person would take them for the same one."""
+    return name.strip().casefold()
+
+
+def _reject_name_in_use(
+    notifiers: OwnedNotifiers, *, notifier_type: NotifierType, name: str, notifier_id: str | None,
+) -> None:
+    """Refuse a name that another notifier of the same owner and type has.
+
+    Two notifiers of one type with one name cannot be told apart in the list,
+    in an email or in a log. Capitals and the spaces around a name make no
+    difference. Another owner's names are not looked at. *notifier_id* is the
+    notifier that gets the name, None for one that is not stored yet.
+
+    Raises:
+        ApiError: 400, with a field error on ``name``.
+    """
+    name_key = _to_name_key(name)
+    for row in notifiers.list_notifiers():
+        if row.id != notifier_id and row.type == notifier_type and _to_name_key(row.name) == name_key:
+            raise ApiError(400, "Invalid request", fields={"name": _NAME_IN_USE})
+
+
+def _reject_name_in_use_sync(
+    owner_id: OwnerId, *, notifier_type: NotifierType, name: str, notifier_id: str | None,
+) -> None:
+    """Refuse a name in use before anything else is asked about a save.
+
+    A save can ask Google or the sandbox, which takes time and counts against
+    a limit. The transaction that stores the notifier checks the name again.
+
+    Raises:
+        ApiError: As ``_reject_name_in_use``.
+    """
+    with connect() as conn:
+        _reject_name_in_use(
+            OwnedNotifiers(conn, owner_id),
+            notifier_type=notifier_type, name=name, notifier_id=notifier_id,
+        )
+
+
 def _get_sync(owner_id: OwnerId, notifier_id: str) -> NotifierRecord | None:
     with connect() as conn:
         row = OwnedNotifiers(conn, owner_id).get_notifier(notifier_id)
@@ -239,6 +347,10 @@ def _create_sync(record: NotifierRecord) -> list[NotifierRecord]:
         conn.execute("BEGIN IMMEDIATE")
         check_again_in_transaction(conn, record, None)
         notifiers = OwnedNotifiers(conn, record.owner_id)
+        # Two requests cannot both pass here, as they can before the checks.
+        _reject_name_in_use(
+            notifiers, notifier_type=record.type, name=record.name, notifier_id=None,
+        )
         notifiers.insert_notifier(row_from_record(record))
         return load_records(notifiers.list_notifiers())
 
@@ -274,6 +386,12 @@ def _update_sync(
                 patch.relays, running, already_in_scope=stored.relays or (),
             )
         updated = apply_patch(stored, checked, now=now_iso())
+        if updated.name != stored.name:
+            # Only a new name is refused: a notifier that shares its name
+            # since before this rule can still be saved.
+            _reject_name_in_use(
+                notifiers, notifier_type=updated.type, name=updated.name, notifier_id=updated.id,
+            )
         check_again_in_transaction(conn, updated, stored)
         built = build_notifier(updated)
         if not notifiers.update_notifier(row_from_record(updated)):
@@ -332,6 +450,10 @@ async def handle_create_notifier(request: web.Request) -> web.StreamResponse:
     owner_id = get_signed_in_owner_id(request)
     payload = parse_create(await read_json(request))
     _reject_unknown_relays(payload.relays, state.relays_of(owner_id).keys())
+    await asyncio.to_thread(
+        _reject_name_in_use_sync, owner_id,
+        notifier_type=payload.type, name=payload.name, notifier_id=None,
+    )
     checked = await check_create(state, owner_id, payload)
     record = record_from_create(
         checked, notifier_id=new_notifier_id(), owner_id=owner_id, now=now_iso(),
@@ -366,6 +488,11 @@ async def handle_update_notifier(request: web.Request) -> web.StreamResponse:
     stored = await asyncio.to_thread(_get_sync, owner_id, notifier_id)
     if stored is None:
         raise ApiError(404, "Notifier not found")
+    if patch.name is not None and patch.name != stored.name:
+        await asyncio.to_thread(
+            _reject_name_in_use_sync, owner_id,
+            notifier_type=stored.type, name=patch.name, notifier_id=notifier_id,
+        )
     checked = await check_patch(state, stored, patch)
     async with state.mutation_lock:
         result = await asyncio.to_thread(
@@ -466,6 +593,42 @@ async def handle_test_saved(request: web.Request) -> web.StreamResponse:
     return json_response(await _run_test(state, record))
 
 
+@no_store
+@json_errors
+async def handle_try_waiting_trades(request: web.Request) -> web.StreamResponse:
+    """POST /notifiers/{id}/try-waiting-trades — try now the trades that wait for it.
+
+    For an owner who fixed what kept them from being written and does not
+    want to wait for the next try. Answers the notifier once the queue shows
+    what became of the try, or as it is after ``_TRY_OUTCOME_WAIT_S``.
+    """
+    state = request.app[CONSOLE_STATE_KEY]
+    owner_id = get_signed_in_owner_id(request)
+    notifier_id = request.match_info["notifier_id"]
+    record = await asyncio.to_thread(_get_sync, owner_id, notifier_id)
+    if record is None:
+        raise ApiError(404, "Notifier not found")
+    if not isinstance(build_notifier(record), QueuedNotifier):
+        raise ApiError(400, "This type of notifier keeps no trades waiting")
+    enforce_change_limit(state, owner_id)
+    before = await _read_queue_status(record, includes_deployment_problem=False)
+    outcome = await asyncio.to_thread(try_waiting_trades_on_request, owner_id, notifier_id)
+    match outcome:
+        case "send_unanswered":
+            raise ApiError(
+                409,
+                "The last write is still going on or got no answer, so its trades may already "
+                "be written. The next try comes on its own",
+            )
+        case "queue_not_writable":
+            raise ApiError(
+                503, "The waiting trades could not be tried now. They are tried on schedule",
+            )
+        case "trying":
+            log.info("Console: the waiting trades of notifier %s are tried on request", notifier_id)
+    return json_response(to_view(record, await _wait_for_outcome_of_try(record, before)))
+
+
 def register_notifier_routes(router: web.UrlDispatcher) -> None:
     router.add_get(_NOTIFIERS_PATH, handle_list_notifiers)
     router.add_post(_NOTIFIERS_PATH, handle_create_notifier)
@@ -475,3 +638,6 @@ def register_notifier_routes(router: web.UrlDispatcher) -> None:
     router.add_patch(f"{_NOTIFIERS_PATH}/{{notifier_id}}", handle_update_notifier)
     router.add_delete(f"{_NOTIFIERS_PATH}/{{notifier_id}}", handle_delete_notifier)
     router.add_post(f"{_NOTIFIERS_PATH}/{{notifier_id}}/test", handle_test_saved)
+    router.add_post(
+        f"{_NOTIFIERS_PATH}/{{notifier_id}}/try-waiting-trades", handle_try_waiting_trades,
+    )

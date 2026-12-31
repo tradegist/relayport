@@ -559,6 +559,89 @@ describe("adding a notifier", () => {
     expect(api.callsTo("POST /notifiers")).toHaveLength(0);
   });
 
+  it("refuses the name of another notifier of the same type, whatever its capitals", async () => {
+    const api = installFakeApi({ notifiers: [makeNotifier({ name: "Prod hook" })] });
+    const { user } = renderConsole("/notifiers/new/webhook");
+
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.type(within(drawer).getByLabelText(/^Name/), " prod HOOK ");
+    await user.type(within(drawer).getByLabelText(/^URL/), "https://new.example.com/hook");
+    await user.type(within(drawer).getByLabelText(/^Signing secret/), "a-signing-secret-1234");
+    await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
+
+    expect(within(drawer).getByLabelText(/^Name/)).toHaveAccessibleDescription(
+      "Another Webhook notifier has this name",
+    );
+    expect(api.callsTo("POST /notifiers")).toHaveLength(0);
+
+    // A name of its own is taken.
+    await user.clear(within(drawer).getByLabelText(/^Name/));
+    await user.type(within(drawer).getByLabelText(/^Name/), "Backup hook");
+    await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
+    expect(await screen.findByRole("link", { name: "Backup hook" })).toBeInTheDocument();
+  });
+
+  it("says that a name is in use as soon as the name is left", async () => {
+    const api = installFakeApi({ notifiers: [makeNotifier({ name: "Prod hook" })] });
+    const { user } = renderConsole("/notifiers/new/webhook");
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    const name = within(drawer).getByLabelText(/^Name/);
+
+    // Leaving it empty says nothing yet.
+    await user.click(name);
+    await user.tab();
+    expect(name).not.toHaveAccessibleDescription();
+
+    await user.type(name, "prod hook");
+    await user.tab();
+    expect(name).toHaveAccessibleDescription("Another Webhook notifier has this name");
+    // Only the name was checked.
+    expect(within(drawer).queryByText("Enter the signing secret")).not.toBeInTheDocument();
+
+    // The error goes with the next key, and a free name leaves none.
+    await user.type(name, " 2");
+    expect(name).not.toHaveAccessibleDescription();
+    await user.tab();
+    expect(name).not.toHaveAccessibleDescription();
+    expect(api.callsTo("POST /notifiers")).toHaveLength(0);
+  });
+
+  it("takes the name of a notifier of another type", async () => {
+    const api = installFakeApi({ notifiers: [makeGoogleSheetNotifier({ name: "Journal" })] });
+    const { user } = renderConsole("/notifiers/new/webhook");
+
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await user.type(within(drawer).getByLabelText(/^Name/), "Journal");
+    await user.type(within(drawer).getByLabelText(/^URL/), "https://new.example.com/hook");
+    await user.type(within(drawer).getByLabelText(/^Signing secret/), "a-signing-secret-1234");
+    await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
+
+    await waitFor(() => {
+      expect(api.callsTo("POST /notifiers")).toHaveLength(1);
+    });
+    expect(await screen.findAllByRole("link", { name: "Journal" })).toHaveLength(2);
+  });
+
+  it("shows the API's refusal of a name on the name", async () => {
+    // As when the name was taken in another tab since the list was read.
+    const api = installFakeApi({ notifiers: [] });
+    const { user } = renderConsole("/notifiers/new/webhook");
+    const drawer = await screen.findByRole("dialog", { name: "Add notifier" });
+    await screen.findByText("No notifiers yet");
+    api.notifiers = [makeNotifier({ name: "Prod hook" })];
+
+    await user.type(within(drawer).getByLabelText(/^Name/), "Prod hook");
+    await user.type(within(drawer).getByLabelText(/^URL/), "https://new.example.com/hook");
+    await user.type(within(drawer).getByLabelText(/^Signing secret/), "a-signing-secret-1234");
+    await user.click(within(drawer).getByRole("button", { name: "Add notifier" }));
+
+    await waitFor(() => {
+      expect(within(drawer).getByLabelText(/^Name/)).toHaveAccessibleDescription(
+        "Another notifier of this type has this name",
+      );
+    });
+  });
+
   it("puts the server's validation errors on their fields", async () => {
     const api = installFakeApi({ notifiers: [] });
     api.respondOnce("POST /notifiers", {
@@ -615,6 +698,59 @@ describe("adding a notifier", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
+    });
+  });
+});
+
+describe("renaming a notifier", () => {
+  const prod = makeNotifier({ id: "n1", name: "Prod hook" });
+  const backup = makeNotifier({ id: "n2", name: "Backup hook" });
+
+  it("refuses the name of another notifier of the same type", async () => {
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/notifiers/n2");
+    const drawer = await screen.findByRole("dialog", { name: "Backup hook" });
+    const name = within(drawer).getByLabelText(/^Name/);
+
+    await user.clear(name);
+    await user.type(name, "prod hook");
+    await user.click(within(drawer).getByRole("button", { name: "Save changes" }));
+    expect(name).toHaveAccessibleDescription("Another Webhook notifier has this name");
+    expect(api.callsTo("PATCH /notifiers/n2")).toHaveLength(0);
+  });
+
+  it("lets a notifier change the capitals of a name that only it has", async () => {
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/notifiers/n2");
+    const drawer = await screen.findByRole("dialog", { name: "Backup hook" });
+    const name = within(drawer).getByLabelText(/^Name/);
+
+    await user.clear(name);
+    await user.type(name, "BACKUP hook");
+    await user.click(within(drawer).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/n2")).toHaveLength(1);
+    });
+    expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({
+      type: "webhook",
+      name: "BACKUP hook",
+    });
+  });
+
+  it("lets a notifier keep a name it shares already", async () => {
+    const twin = makeNotifier({ id: "n2", name: "Prod hook" });
+    const api = installFakeApi({ notifiers: [prod, twin] });
+    const { user } = renderConsole("/notifiers/n2");
+    const drawer = await screen.findByRole("dialog", { name: "Prod hook" });
+
+    await user.click(within(drawer).getByRole("switch", { name: /^Enabled/ }));
+    await user.click(within(drawer).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/n2")).toHaveLength(1);
+    });
+    expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({
+      type: "webhook",
+      enabled: false,
     });
   });
 });
