@@ -24,6 +24,7 @@ export function WebhookForm(props: WebhookFormProps) {
   return (
     <NotifierForm
       {...props}
+      type="webhook"
       description="Webhook — a signed HTTP POST for each batch of trades."
       namePlaceholder="Production webhook"
       testDescription="Sends one signed request with no trades in it, using the values in this form. Nothing is saved."

@@ -576,7 +576,7 @@ class TestLimits(_SheetRoutesTestCase):
         for _ in range(MAX_FILE_CHECKS_PER_MINUTE - 1):
             self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 200)
         self.assertEqual((await self.post(self.body())).status, 201)
-        resp = await self.post(self.body())
+        resp = await self.post(self.body(name="One more"))
         await self.assert_refused(resp, 429, "Too many")
         self.assertIn("Retry-After", resp.headers)
         self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 429)
@@ -692,6 +692,28 @@ class TestTestRow(_SheetRoutesTestCase):
         with unittest.mock.patch("integrations.google.file_turns.MIN_GAP_S", 0.0):
             result = await self._send(path)
         self.assertIn("This sheet is gone", result["detail"])
+
+
+class TestNameInUse(_SheetRoutesTestCase):
+    async def test_second_sheet_notifier_of_a_name_is_refused_before_google_is_asked(self) -> None:
+        await self.create_sheet(name="Journal")
+        resp = await self.post(self.body(name="journal"))
+        await self.assert_field_error(resp, "name", "Another notifier of this type has this name")
+        self.assertEqual((self.google.calls, self.code_runs.runs), ({}, []))
+        self.assertEqual(self._stored_count(), 1)
+
+    async def test_rename_to_a_name_in_use_is_refused_before_google_is_asked(self) -> None:
+        await self.create_sheet(name="Journal")
+        other = await self.create_sheet(name="Options")
+        resp = await self.patch(other["id"], name="Journal", settings=self.settings(sheetId=7))
+        await self.assert_field_error(resp, "name", "Another notifier of this type has this name")
+        self.assertEqual(self.google.calls, {})
+
+    async def test_notifier_of_another_type_can_have_the_name(self) -> None:
+        await self.create_sheet(name="Journal")
+        webhook = await self._create(self.auth, name="Journal")
+        self.assertEqual(webhook["type"], "webhook")
+        self.assertEqual(self._stored_count(), 2)
 
 
 class TestNamesOfARenamedFile(_SheetRoutesTestCase):
@@ -1040,9 +1062,10 @@ class TestSheetsOfAnotherUser(_SheetRoutesTestCase):
         self.assertEqual(self._stored_count(), 1)
 
     async def test_limits_of_one_user_leave_the_other_alone(self) -> None:
-        for _ in range(MAX_FILE_CHECKS_PER_MINUTE):
-            self.assertEqual((await self.post(self.body())).status, 201)
-        self.assertEqual((await self.post(self.body())).status, 429)
+        for number in range(MAX_FILE_CHECKS_PER_MINUTE):
+            created = await self.post(self.body(name=f"Journal {number}"))
+            self.assertEqual(created.status, 201)
+        self.assertEqual((await self.post(self.body(name="One more"))).status, 429)
         own_id = await self.connect_account(self.user)
         resp = await self.post(
             self.body(settings=self.settings(connectionId=own_id)), auth=self.user,
@@ -1071,7 +1094,7 @@ class TestNothingPrivateIsLogged(_SheetRoutesTestCase):
     async def test_deployment_without_google_can_still_list_and_delete(self) -> None:
         created = await self.create_sheet()
         register_sheet_access(None)
-        await self.assert_refused(await self.post(self.body()), 409, "not set up")
+        await self.assert_refused(await self.post(self.body(name="Another")), 409, "not set up")
         self.assertEqual((await self.client.get(NOTIFIERS_PATH, headers=self.auth)).status, 200)
         self.assertEqual((await self.patch(created["id"], enabled=False)).status, 200)
         resp = await self.client.delete(f"{NOTIFIERS_PATH}/{created['id']}", headers=self.auth)

@@ -21,6 +21,11 @@ import type {
 } from "../api/types";
 import { FakeGoogle } from "./fakeGoogle";
 
+const NAME_IN_USE = {
+  error: "Invalid request",
+  fields: { name: "Another notifier of this type has this name" },
+};
+
 export const TEST_SIGN_IN_NAME = "admin";
 export const TEST_PASSWORD = "test-console-password";
 
@@ -314,6 +319,7 @@ export class FakeApi {
       const payload = body as NotifierCreate;
       const unknown = this.findUnknownRelays(payload.relays, []);
       if (unknown !== null) return json(400, { error: "Invalid request", fields: unknown });
+      if (this.isNameInUse(payload.name, payload.type, null)) return json(400, NAME_IN_USE);
       const created = this.create(payload);
       this.notifiers = [...this.notifiers, created];
       return json(201, created);
@@ -355,9 +361,30 @@ export class FakeApi {
       const unknown = this.findUnknownRelays(patch.relays ?? null, existing.relays ?? []);
       if (unknown !== null) return json(400, { error: "Invalid request", fields: unknown });
     }
+    if (
+      patch.name != null &&
+      patch.name !== existing.name &&
+      this.isNameInUse(patch.name, existing.type, existing.id)
+    ) {
+      return json(400, NAME_IN_USE);
+    }
     const updated = this.patch(existing, patch);
     this.notifiers = this.notifiers.map((notifier) => (notifier.id === id ? updated : notifier));
     return json(200, updated);
+  }
+
+  /**
+   * As the real API: a new name must not be the one of another notifier of
+   * the same type, whatever its capitals.
+   */
+  private isNameInUse(name: string, type: Notifier["type"], notifierId: string | null): boolean {
+    const nameKey = name.trim().toLowerCase();
+    return this.notifiers.some(
+      (other) =>
+        other.id !== notifierId &&
+        other.type === type &&
+        other.name.trim().toLowerCase() === nameKey,
+    );
   }
 
   /**

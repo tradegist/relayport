@@ -157,6 +157,77 @@ class TestNotifierValidation(ConsoleTestCase):
     async def test_blank_name(self) -> None:
         await self._assert_field_error(create_body(name="   "), "name")
 
+    async def test_name_of_another_notifier_of_the_type_is_refused(self) -> None:
+        auth = await self._login()
+        await self._create(auth, name="Prod hook")
+        for name in ("Prod hook", "  prod HOOK "):
+            with self.subTest(name=name):
+                resp = await self.client.post(
+                    NOTIFIERS_PATH, json=create_body(name=name), headers=auth,
+                )
+                self.assertEqual(resp.status, 400)
+                self.assertEqual((await resp.json())["fields"], {
+                    "name": "Another notifier of this type has this name",
+                })
+        self.assertEqual(self._stored_count(), 1)
+
+    async def test_rename_to_the_name_of_another_notifier_is_refused(self) -> None:
+        auth = await self._login()
+        await self._create(auth, name="Prod hook")
+        backup = await self._create(auth, name="Backup hook")
+        path = f"{NOTIFIERS_PATH}/{backup['id']}"
+        resp = await self.client.patch(
+            path, json={"type": "webhook", "name": "prod hook"}, headers=auth,
+        )
+        self.assertEqual(resp.status, 400)
+        self.assertEqual(list((await resp.json())["fields"]), ["name"])
+        stored = await (await self.client.get(path, headers=auth)).json()
+        self.assertEqual(stored["name"], "Backup hook")
+
+    async def test_notifier_keeps_its_own_name_and_can_change_its_capitals(self) -> None:
+        auth = await self._login()
+        created = await self._create(auth, name="Prod hook")
+        path = f"{NOTIFIERS_PATH}/{created['id']}"
+        for name in ("Prod hook", "PROD Hook"):
+            resp = await self.client.patch(
+                path, json={"type": "webhook", "name": name, "enabled": False}, headers=auth,
+            )
+            self.assertEqual(resp.status, 200, await resp.text())
+            self.assertEqual((await resp.json())["name"], name)
+
+    async def test_notifiers_that_already_share_a_name_can_still_be_saved(self) -> None:
+        auth = await self._login()
+        await self._create(auth, name="Prod hook")
+        twin = await self._create(auth, name="Other hook")
+        with connect(self.db_path) as conn:
+            conn.execute("UPDATE notifiers SET name = 'Prod hook' WHERE id = ?", (twin["id"],))
+            conn.commit()
+        path = f"{NOTIFIERS_PATH}/{twin['id']}"
+        resp = await self.client.patch(
+            path, json={"type": "webhook", "name": "Prod hook", "enabled": False}, headers=auth,
+        )
+        self.assertEqual(resp.status, 200, await resp.text())
+        # A new name still has to be free.
+        await self._create(auth, name="Third hook")
+        resp = await self.client.patch(
+            path, json={"type": "webhook", "name": "Third hook"}, headers=auth,
+        )
+        self.assertEqual(resp.status, 400)
+
+    async def test_name_in_use_is_refused_inside_the_transaction_too(self) -> None:
+        auth = await self._login()
+        await self._create(auth, name="Prod hook")
+        other = await self._create(auth, name="Other hook")
+        # As when another request stored the name after the first look.
+        with patch("relay_core.console.notifiers.routes._reject_name_in_use_sync"):
+            created = await self.client.post(NOTIFIERS_PATH, json=create_body(), headers=auth)
+            renamed = await self.client.patch(
+                f"{NOTIFIERS_PATH}/{other['id']}",
+                json={"type": "webhook", "name": "Prod hook"}, headers=auth,
+            )
+        self.assertEqual((created.status, renamed.status), (400, 400))
+        self.assertEqual(self._stored_count(), 2)
+
     async def test_unknown_relay(self) -> None:
         await self._assert_field_error(create_body(relays=["atlantis"]), "relays.0")
 
@@ -245,7 +316,7 @@ class TestNotifierValidation(ConsoleTestCase):
 
     async def test_url_with_international_host_ipv6_or_port_is_accepted(self) -> None:
         auth = await self._login()
-        for url in (
+        for number, url in enumerate((
             "https://café.example/hook",
             "https://xn--caf-dma.example:8443/hook",
             "https://hooks.example.com./hook",
@@ -254,9 +325,9 @@ class TestNotifierValidation(ConsoleTestCase):
             "http://[2001:db8:85a3::8a2e:370:7334]/hook",
             "http://127.0.0.1:8080/hook",
             "http://debug:9000/debug/webhook/abc",
-        ):
+        )):
             with self.subTest(url=url):
-                created = await self._create(auth, settings={"url": url})
+                created = await self._create(auth, name=f"Hook {number}", settings={"url": url})
                 self.assertEqual(created["settings"]["url"], url)
 
     async def test_unknown_type(self) -> None:

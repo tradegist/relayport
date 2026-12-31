@@ -1262,6 +1262,8 @@ The UI is a client of this API; you can call it directly. All routes are under `
 | `GET`    | `/google/files`                             | The Google Sheets your accounts gave RelayPort, by account, with an `error` for an account that failed                                                       |
 | `POST`   | `/google/connections/{id}/files/get-sheets` | Check a Google Sheet (`{"fileId": "..."}`) and list its sheets                                                                                               |
 
+**A name is used once per type.** `POST /notifiers` and a `PATCH` that changes the name answer `400` with a field error on `name` when another of your notifiers of the same type has that name, whatever its capitals. A webhook and a Google Sheet notifier can share a name.
+
 **A patch names the notifier's type.** The body of `PATCH /notifiers/{id}`, and the optional body of `POST /notifiers/{id}/test`, must hold its type (`"webhook"` or `"google_sheet"`): it says which fields the patch can have. It must be the stored type, which cannot change; a missing or different one is a `400` with a `type` field error.
 
 **Secrets are write-only.** Responses never contain a secret — only `{"isSet": true, "hint": "ab12"}` (the last four characters, and only for secrets of 16+ characters). On `PATCH`, an omitted secret is kept, a string replaces it, and an explicit `null` clears it (the signing secret is required and cannot be cleared).

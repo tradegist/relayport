@@ -13,7 +13,7 @@ import {
 import type { UseFormReturnType } from "@mantine/form";
 import { useForm } from "@mantine/form";
 import { IconAlertTriangle, IconCircleCheck, IconCircleX, IconSend } from "@tabler/icons-react";
-import type { ReactNode } from "react";
+import type { FocusEventHandler, ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
 
 import { errorMessage, isApiError } from "../api/client";
@@ -26,8 +26,8 @@ import {
   summariseRelaysWithoutNotifier,
 } from "./relaysWithoutNotifier";
 import type { FormErrors, ServerFields, SharedFormValues } from "./form";
-import { isEmptyPatch, mapServerErrors, NAME_MAX_LENGTH, relaysOf } from "./form";
-import { relayLabelOfId } from "./format";
+import { isEmptyPatch, isNameInUse, mapServerErrors, NAME_MAX_LENGTH, relaysOf } from "./form";
+import { relayLabelOfId, typeLabel } from "./format";
 
 /** What the form needs whatever the notifier's type. */
 export interface NotifierFormProps {
@@ -65,6 +65,7 @@ export interface TestDeliveryParts {
 
 /** What one type of notifier brings to the form. */
 interface TypeOfNotifierProps<Values extends SharedFormValues> {
+  type: Notifier["type"];
   /** One line at the top that says what the notifier does. */
   description: string;
   namePlaceholder: string;
@@ -112,6 +113,7 @@ export function NotifierForm<Values extends SharedFormValues>({
   onCancel,
   onDirtyChange,
   onDelete,
+  type,
   description,
   namePlaceholder,
   testDescription,
@@ -137,10 +139,20 @@ export function NotifierForm<Values extends SharedFormValues>({
   // What `toTestedValues` gave for the shown test result.
   const [testedValues, setTestedValues] = useState<string | null>(null);
 
+  const others = allNotifiers.filter((item) => item.id !== notifier?.id);
+  // A name the notifier already has stays valid, also when another one shares
+  // it: only a new name must be free, as for the API.
+  const isNameTaken = (name: string) =>
+    name.trim() !== notifier?.name && isNameInUse(name, type, others);
+
   const form = useForm<Values>({
     mode: "controlled",
     initialValues,
-    validate,
+    validate: (toValidate) => {
+      const errors = validate(toValidate);
+      if (errors.name !== undefined || !isNameTaken(toValidate.name)) return errors;
+      return { ...errors, name: `Another ${typeLabel(type)} notifier has this name` };
+    },
   });
   const values = form.values;
 
@@ -163,7 +175,6 @@ export function NotifierForm<Values extends SharedFormValues>({
   ];
 
   // What saving these values would leave undelivered.
-  const others = allNotifiers.filter((item) => item.id !== notifier?.id);
   const withoutNotifier = relaysLeftWithoutNotifier(runningRelays, allNotifiers, [
     ...others,
     { enabled: values.enabled, relays: relaysOf(values) },
@@ -250,6 +261,9 @@ export function NotifierForm<Values extends SharedFormValues>({
   };
 
   const saving = create.isPending || update.isPending;
+  const nameProps = form.getInputProps("name");
+  // Given a type here: the form hands out its handlers untyped.
+  const tellFormNameWasLeft = nameProps.onBlur as FocusEventHandler<HTMLInputElement> | undefined;
   // A result is only shown for the values it was obtained with.
   const testResult =
     test.data !== undefined && testedValues === JSON.stringify(toTestedValues(values))
@@ -315,7 +329,14 @@ export function NotifierForm<Values extends SharedFormValues>({
           maxLength={NAME_MAX_LENGTH}
           autoFocus={notifier === null}
           key={form.key("name")}
-          {...form.getInputProps("name")}
+          {...nameProps}
+          onBlur={(event) => {
+            tellFormNameWasLeft?.(event);
+            // A name is checked as soon as it is left, so that one in use is
+            // known before the rest is filled in. An empty one waits for the
+            // save: nothing was typed yet.
+            if (values.name.trim() !== "") form.validateField("name");
+          }}
         />
 
         <Switch

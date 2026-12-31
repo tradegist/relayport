@@ -34,6 +34,7 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
   return (
     <NotifierForm
       {...props}
+      type="google_sheet"
       description="Google Sheet — adds one row for each trade."
       namePlaceholder="Trading journal"
       testDescription="Adds one row to the chosen sheet, with a text that says it is a test. It does not run your code."

@@ -269,6 +269,51 @@ def _reject_unknown_relays(
         raise ApiError(400, "Invalid request", fields=unknown)
 
 
+_NAME_IN_USE = "Another notifier of this type has this name"
+
+
+def _to_name_key(name: str) -> str:
+    """What two names share when a person would take them for the same one."""
+    return name.strip().casefold()
+
+
+def _reject_name_in_use(
+    notifiers: OwnedNotifiers, *, notifier_type: NotifierType, name: str, notifier_id: str | None,
+) -> None:
+    """Refuse a name that another notifier of the same owner and type has.
+
+    Two notifiers of one type with one name cannot be told apart in the list,
+    in an email or in a log. Capitals and the spaces around a name make no
+    difference. Another owner's names are not looked at. *notifier_id* is the
+    notifier that gets the name, None for one that is not stored yet.
+
+    Raises:
+        ApiError: 400, with a field error on ``name``.
+    """
+    name_key = _to_name_key(name)
+    for row in notifiers.list_notifiers():
+        if row.id != notifier_id and row.type == notifier_type and _to_name_key(row.name) == name_key:
+            raise ApiError(400, "Invalid request", fields={"name": _NAME_IN_USE})
+
+
+def _reject_name_in_use_sync(
+    owner_id: OwnerId, *, notifier_type: NotifierType, name: str, notifier_id: str | None,
+) -> None:
+    """Refuse a name in use before anything else is asked about a save.
+
+    A save can ask Google or the sandbox, which takes time and counts against
+    a limit. The transaction that stores the notifier checks the name again.
+
+    Raises:
+        ApiError: As ``_reject_name_in_use``.
+    """
+    with connect() as conn:
+        _reject_name_in_use(
+            OwnedNotifiers(conn, owner_id),
+            notifier_type=notifier_type, name=name, notifier_id=notifier_id,
+        )
+
+
 def _get_sync(owner_id: OwnerId, notifier_id: str) -> NotifierRecord | None:
     with connect() as conn:
         row = OwnedNotifiers(conn, owner_id).get_notifier(notifier_id)
@@ -285,6 +330,10 @@ def _create_sync(record: NotifierRecord) -> list[NotifierRecord]:
         conn.execute("BEGIN IMMEDIATE")
         check_again_in_transaction(conn, record, None)
         notifiers = OwnedNotifiers(conn, record.owner_id)
+        # Two requests cannot both pass here, as they can before the checks.
+        _reject_name_in_use(
+            notifiers, notifier_type=record.type, name=record.name, notifier_id=None,
+        )
         notifiers.insert_notifier(row_from_record(record))
         return load_records(notifiers.list_notifiers())
 
@@ -320,6 +369,12 @@ def _update_sync(
                 patch.relays, running, already_in_scope=stored.relays or (),
             )
         updated = apply_patch(stored, checked, now=now_iso())
+        if updated.name != stored.name:
+            # Only a new name is refused: a notifier that shares its name
+            # since before this rule can still be saved.
+            _reject_name_in_use(
+                notifiers, notifier_type=updated.type, name=updated.name, notifier_id=updated.id,
+            )
         check_again_in_transaction(conn, updated, stored)
         built = build_notifier(updated)
         if not notifiers.update_notifier(row_from_record(updated)):
@@ -378,6 +433,10 @@ async def handle_create_notifier(request: web.Request) -> web.StreamResponse:
     owner_id = get_signed_in_owner_id(request)
     payload = parse_create(await read_json(request))
     _reject_unknown_relays(payload.relays, state.relays_of(owner_id).keys())
+    await asyncio.to_thread(
+        _reject_name_in_use_sync, owner_id,
+        notifier_type=payload.type, name=payload.name, notifier_id=None,
+    )
     checked = await check_create(state, owner_id, payload)
     record = record_from_create(
         checked, notifier_id=new_notifier_id(), owner_id=owner_id, now=now_iso(),
@@ -412,6 +471,11 @@ async def handle_update_notifier(request: web.Request) -> web.StreamResponse:
     stored = await asyncio.to_thread(_get_sync, owner_id, notifier_id)
     if stored is None:
         raise ApiError(404, "Notifier not found")
+    if patch.name is not None and patch.name != stored.name:
+        await asyncio.to_thread(
+            _reject_name_in_use_sync, owner_id,
+            notifier_type=stored.type, name=patch.name, notifier_id=notifier_id,
+        )
     checked = await check_patch(state, stored, patch)
     async with state.mutation_lock:
         result = await asyncio.to_thread(

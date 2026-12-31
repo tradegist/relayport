@@ -207,6 +207,24 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         self.assertEqual((resp.status, with_patch.status), (404, 404))
         mock_post.assert_not_called()
 
+    async def test_another_users_names_are_free_to_use(self) -> None:
+        admin, user = await self._login(), await self._login_as_user()
+        await self._create_admins_notifier(admin, name="Journal")
+        # Refusing the name would tell the user that somebody else has it.
+        users = await self._create(user, name="Journal", settings={"url": _USERS_URL})
+        other = await self._create(user, name="Other", settings={"url": _USERS_URL})
+        renamed = await self.client.patch(
+            f"{NOTIFIERS_PATH}/{other['id']}", json={"type": "webhook", "name": "journal 2"},
+            headers=user,
+        )
+        self.assertEqual((users["name"], renamed.status), ("Journal", 200))
+        # While the user's own second "Journal" is refused.
+        own = await self.client.post(
+            NOTIFIERS_PATH, json=create_body(name="JOURNAL", settings={"url": _USERS_URL}),
+            headers=user,
+        )
+        self.assertEqual(own.status, 400)
+
     @_TRIED.covers("POST", _NOTIFIER_TRY_PATH)
     async def test_user_cannot_have_another_users_waiting_trades_tried(self) -> None:
         admin, user = await self._login(), await self._login_as_user()
