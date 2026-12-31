@@ -1,10 +1,11 @@
-import { NumberInput, Stack, Text } from "@mantine/core";
+import { NumberInput, Stack, Switch, Text } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
 
 import type { GoogleSheetNotifier } from "../../api/types";
 import { FormSectionTitle } from "../../components/form/FormSectionTitle";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
-import { MAX_KEEP_UNSENT_DAYS, readKeepUnsentDays } from "./googleSheetValues";
+import { canBeKeepUnsentDays, findKeepUnsentDays, MAX_KEEP_UNSENT_DAYS } from "./googleSheetValues";
+import classes from "./KeepUnsentDaysField.module.css";
 import { describeFewerDays, describeKeepUnsentDays } from "./waitingTrades";
 
 interface KeepUnsentDaysFieldProps {
@@ -13,9 +14,14 @@ interface KeepUnsentDaysFieldProps {
   notifier: GoogleSheetNotifier | null;
 }
 
-/** How long a trade that could not be written is kept, and what that does not cover. */
+/**
+ * Whether a trade that could not be written is kept, for how long, and what
+ * that does not cover. Off is what the API holds as 0 days.
+ */
 export function KeepUnsentDaysField({ form, notifier }: KeepUnsentDaysFieldProps) {
-  const days = readKeepUnsentDays(form.values.keepUnsentDays);
+  const { keepsUnsentTrades, keepUnsentDays } = form.values;
+  const days = findKeepUnsentDays(form.values);
+  const typedDays = Number(keepUnsentDays);
   const fewerDays =
     notifier === null || days === null
       ? null
@@ -23,31 +29,50 @@ export function KeepUnsentDaysField({ form, notifier }: KeepUnsentDaysFieldProps
   return (
     <>
       <FormSectionTitle>Retention</FormSectionTitle>
-      <Stack gap="xs">
-        <NumberInput
-          label="Keep unsent trades for"
-          suffix={days === 1 ? " day" : " days"}
-          min={0}
-          max={MAX_KEEP_UNSENT_DAYS}
-          clampBehavior="none"
-          allowDecimal={false}
-          allowNegative={false}
-          required
-          maw={220}
-          {...form.getInputProps("keepUnsentDays")}
+      <div className={classes.switchAndDays}>
+        <Switch
+          label="Enabled"
+          // The form has another switch that reads "Enabled", for the notifier itself.
+          aria-label="Retention enabled"
+          description="Keeps a trade whose row could not be written, and tries again."
+          // An error of the days has no field to show on while they are hidden.
+          error={keepsUnsentTrades ? undefined : form.errors.keepUnsentDays}
+          {...form.getInputProps("keepsUnsentTrades", { type: "checkbox" })}
         />
-        {fewerDays !== null && (
-          <Text size="sm" fw={600} role="status" c="var(--mantine-color-yellow-text)">
-            {fewerDays}
+        <Stack gap="xs" miw={0}>
+          {keepsUnsentTrades && (
+            <NumberInput
+              label="Keep unsent trades for"
+              suffix={typedDays === 1 ? " day" : " days"}
+              min={1}
+              max={MAX_KEEP_UNSENT_DAYS}
+              clampBehavior="none"
+              // A key that would make the days 0, more than the most, or start
+              // them with a 0 does nothing. An empty field is allowed while typing.
+              isAllowed={({ value, floatValue }) =>
+                floatValue === undefined ||
+                (!value.startsWith("0") && canBeKeepUnsentDays(floatValue))
+              }
+              allowDecimal={false}
+              allowNegative={false}
+              required
+              maw={220}
+              {...form.getInputProps("keepUnsentDays")}
+            />
+          )}
+          {fewerDays !== null && (
+            <Text size="sm" fw={600} role="status" c="var(--mantine-color-yellow-text)">
+              {fewerDays}
+            </Text>
+          )}
+          {days !== null && <Text size="sm">{describeKeepUnsentDays(days)}</Text>}
+          <Text size="sm" c="dimmed">
+            This does not cover two other things: the latest trade of each relay and source, kept
+            for the preview (you can turn that off above), and a log of all fills, kept for 30 days,
+            which the administrator of this RelayPort can read.
           </Text>
-        )}
-        {days !== null && <Text size="sm">{describeKeepUnsentDays(days)}</Text>}
-        <Text size="sm" c="dimmed">
-          This does not cover two other things: the latest trade of each relay and source, kept for
-          the preview (you can turn that off above), and a log of all fills, kept for 30 days, which
-          the administrator of this RelayPort can read.
-        </Text>
-      </Stack>
+        </Stack>
+      </div>
     </>
   );
 }

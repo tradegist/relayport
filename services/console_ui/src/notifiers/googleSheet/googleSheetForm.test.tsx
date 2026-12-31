@@ -1457,16 +1457,85 @@ describe("editing a Google Sheet notifier", () => {
     expect(screen.getByText(/a log of all fills, kept for 30 days/)).toBeInTheDocument();
 
     await user.clear(days);
+    await user.type(days, "2");
+    expect(
+      screen.getByText(
+        "This also applies to trades that already wait. When you save, those older than 2 days are given up.",
+      ),
+    ).toBeInTheDocument();
+
+    // No days is the switch's to say, not a number: the key does nothing.
+    await user.clear(days);
     await user.type(days, "0");
+    expect(days).toHaveValue("");
+    await user.type(days, "07");
+    expect(days).toHaveValue("7 days");
+    // Nor can the days pass the most.
+    await user.clear(days);
+    await user.type(days, "31");
+    expect(days).toHaveValue("3 days");
+    await user.type(days, "0");
+    expect(days).toHaveValue("30 days");
+  });
+
+  it("does not save without a number of days while unsent trades are kept", async () => {
+    const { api, user } = await openSavedForm();
+    await user.clear(screen.getByLabelText(/^Keep unsent trades for/));
+    await user.click(button("Save changes"));
+    expect(await screen.findByText("Enter a number of days from 1 to 30")).toBeInTheDocument();
+    expect(api.callsTo("PATCH /notifiers/s1")).toEqual([]);
+  });
+
+  it("keeps no unsent trade once that is turned off, and says what it means", async () => {
+    const saved = makeGoogleSheetNotifier({ waitingTradeCount: 4 });
+    const { api, user } = await openSavedForm(saved);
+    const keeps = screen.getByRole("switch", { name: "Retention enabled" });
+    expect(keeps).toBeChecked();
+
+    await user.click(keeps);
+    expect(screen.queryByLabelText(/^Keep unsent trades for/)).not.toBeInTheDocument();
     expect(
       screen.getByText("When you save, all 4 trades that wait are given up."),
     ).toBeInTheDocument();
     expect(screen.getByText(/^Each trade is sent once and not kept for later/)).toBeInTheDocument();
+    // What is kept elsewhere is said either way.
+    expect(screen.getByText(/a log of all fills, kept for 30 days/)).toBeInTheDocument();
 
-    await user.clear(days);
-    await user.type(days, "31");
     await user.click(button("Save changes"));
-    expect(await screen.findByText("Enter a number of days from 0 to 30")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/s1")).toHaveLength(1);
+    });
+    expect(api.callsTo("PATCH /notifiers/s1")[0]?.body).toMatchObject({
+      settings: { keepUnsentDays: 0 },
+    });
+  });
+
+  it("proposes the days it had when unsent trades are kept again", async () => {
+    const { user } = await openSavedForm();
+    const keeps = screen.getByRole("switch", { name: "Retention enabled" });
+    await user.click(keeps);
+    await user.click(keeps);
+    expect(screen.getByLabelText(/^Keep unsent trades for/)).toHaveValue("30 days");
+  });
+
+  it("opens with the switch off for a notifier that keeps none", async () => {
+    const saved = makeGoogleSheetNotifier();
+    saved.settings.keepUnsentDays = 0;
+    const { user } = await openSavedForm(saved);
+    const keeps = screen.getByRole("switch", { name: "Retention enabled" });
+    expect(keeps).not.toBeChecked();
+    expect(screen.queryByLabelText(/^Keep unsent trades for/)).not.toBeInTheDocument();
+
+    await user.click(keeps);
+    expect(screen.getByLabelText(/^Keep unsent trades for/)).toHaveValue("7 days");
+  });
+
+  it("has the preview button directly under the code, in its column", async () => {
+    await openSavedForm();
+    const column = button("Run preview").parentElement?.parentElement;
+    expect(column).toContainElement(screen.getByText(/of 10,240 bytes$/));
+    // After the count of bytes, which ends the code box.
+    expect(column).toHaveTextContent(/bytes\s*Run preview/);
   });
 });
 

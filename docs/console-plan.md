@@ -1600,6 +1600,7 @@ What the project owner found by hand the same day, with the real Google on the l
 - **Nothing tried the waiting trades at once but a save.** "Try again now", next to the last problem in the form (`POST /notifiers/{id}/try-waiting-trades`). It changes nothing while a part was sent without an answer (`409`): a click can be repeated at once, and would otherwise use up the three sends that the first finding protects. It counts against the limit on saves and test rows. The answer waits up to 10 seconds for the worker and gives the notifier as the queue then shows it, so the form says what became of the try, and the problem goes when the trades were written. The form shows the last problem only once it has checked the file, and not while it finds itself that the account or the file cannot be used: the same sentence stood there twice, each with a button.
 - **"Reload sheets" moved down when an error was under the sheet.** It now shares a row with the field only.
 - **Two notifiers of one type could have the same name**, which the list, an email and a log cannot tell apart. A new name must now be free among the owner's notifiers of the same type, whatever its capitals: the form says so, and the API refuses it before Google is asked and again in the transaction that stores it. Notifiers that share a name already can still be saved.
+- **Two layout changes to the sheet form.** "Run preview" is directly under the code. Retention has a switch, "Enabled", next to the days: off is what the API holds as 0 days, and the days go from 1 to 30: a key that would make them 0 or more than 30 does nothing.
 - A file that the account can only view fails as it should ("Retrying"), a disconnect removes the access, and 300 made-up fills in a minute were written without a `429`.
 
 Where the fake Google of the tests assumes what Google's pages do not say, so that no test can find a mistake there:
@@ -1617,7 +1618,7 @@ Where the fake Google of the tests assumes what Google's pages do not say, so th
 What was checked:
 
 - On `main` before any change: `make typecheck` and `make test` pass (2,884 Python tests, 389 UI tests, 111 sandbox tests), and the E2E suite passes (82 passed, 2 listener tests skipped as usual).
-- With the changes: `make lint`, `make typecheck` and `make test` pass (2,935 Python tests, 428 UI tests, 111 sandbox tests), and the E2E suite passes (82 passed, 2 listener tests skipped as usual).
+- With the changes: `make lint`, `make typecheck` and `make test` pass (2,935 Python tests, 437 UI tests, 111 sandbox tests), and the E2E suite passes (82 passed, 2 listener tests skipped as usual).
 - Each change to the code has a test that fails without it; the texts of the README and of the instruction files have none. The owner filter of the one new statement was removed, and both isolation tests failed. Type safety was checked by breaking it three times: an append without its names, a try that may change nothing used as a number, and a status without an icon.
 - The new packages of the console (the CodeMirror and Lezer set) have no known vulnerability (`npm audit`), nor do the Python pins. The QuickJS that the sandbox embeds has six open fuzzing reports, which is the engine memory fault this plan already counts on.
 
