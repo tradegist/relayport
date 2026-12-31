@@ -1,9 +1,8 @@
 """The emails that tell the host when the requests to Google are too many.
 
 Two different things: the deployment's own totals are used up
-(``request_limits``), or Google itself refused a request. Both mean that trades
-wait or that a user of the console is asked to try again, and that only the
-host can change it.
+(``request_limits``), or Google itself refused a request. Both stop a write of
+trades or a request of the console, and only the host can change it.
 """
 
 import threading
@@ -17,6 +16,7 @@ from .request_limits import MAX_OTHER_READS, MAX_WRITES, DeploymentTotal
 # In memory: a restart may send one more.
 _TOTAL_EMAIL_INTERVAL_S = 24 * 3600
 
+# For the totals, which count the requests to the Sheets API only.
 _ASK_GOOGLE = (
     "To allow more, ask Google for a larger quota: in the Google Cloud console of the "
     "project, open \"Quotas & System Limits\" and choose the Google Sheets API, then "
@@ -77,21 +77,29 @@ class TotalReachedEmails:
 def tell_host_google_refused_requests() -> None:
     """Email the host that Google answered "too many requests". Never raises.
 
-    One text for every request that met it, of a trade or of the console: the
-    cooldown of the alerts keeps it to one email an hour by default, whichever
-    request was the first.
+    One text for every request that met it, of a trade or of the console, to
+    the Sheets API or to the Drive API: the cooldown of the alerts keeps it to
+    one email an hour by default, whichever request was the first.
     """
     alert_host(
         subject="[relayport] Google refuses requests: too many in a minute",
         body=(
-            "Google answered that RelayPort sent too many requests, although RelayPort "
-            "stays below the limits it knows. A trade whose write was refused this way "
-            "waits a minute and is tried again. A user of the web console who met the "
-            "refusal was asked to try again. Google's quota for this project may be "
-            "lower than 300 a minute, another program may use the same project, or "
-            "RelayPort was just restarted.\n"
+            "The Google Sheets API or the Google Drive API answered that RelayPort sent "
+            "too many requests. RelayPort stays below the limits it knows for the Sheets "
+            "API, and does not count its requests to the Drive API. A trade in the trade "
+            "queue whose write was stopped this way waits a minute and is tried again; "
+            "one that was sent without the queue can be lost. A user of the web console "
+            "who met the refusal was told so. A quota of this project may be lower than "
+            "Google's default, another program may use the same project, or RelayPort "
+            "was just restarted.\n"
             "\n"
-            f"{_ASK_GOOGLE}"
+            "To allow more, ask Google for a larger quota: in the Google Cloud console of "
+            "the project, open \"Quotas & System Limits\" and look at the Google Sheets "
+            "API and at the Google Drive API. For the Sheets API, the quotas are \"Read "
+            "requests per minute\" and \"Write requests per minute\" (300 each by "
+            "default). Every write also needs one read, so raise both. Then raise the "
+            "limits of RelayPort in services/integrations/google/request_limits.py: it "
+            "does not read Google's quota, and has no limit for the Drive API.\n"
         ),
         key="google-too-many-requests",
     )

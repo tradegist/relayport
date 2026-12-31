@@ -69,8 +69,22 @@ class TestRefusedByGoogle(_AlertsTestCase):
         tell_host_google_refused_requests()
         body = self.send_alert.call_args.kwargs["body"]
         for expected in (
-            "A trade whose write was refused this way waits a minute",
-            "A user of the web console who met the refusal was asked to try again",
-            "Google Sheets API",
+            "A trade in the trade queue whose write was stopped this way waits a minute",
+            "one that was sent without the queue can be lost",
+            "A user of the web console who met the refusal was told so",
         ):
             self.assertIn(expected, body)
+
+    def test_advice_is_for_the_api_that_refused_whichever_it_was(self) -> None:
+        tell_host_google_refused_requests()
+        body = self.send_alert.call_args.kwargs["body"]
+        for expected in (
+            "The Google Sheets API or the Google Drive API answered",
+            "look at the Google Sheets API and at the Google Drive API",
+            "For the Sheets API, the quotas are",
+            "has no limit for the Drive API",
+        ):
+            self.assertIn(expected, body)
+        # The one figure is the default of the two quotas of the Sheets API.
+        self.assertEqual(body.count("300"), 1)
+        self.assertIn("(300 each by default)", body)

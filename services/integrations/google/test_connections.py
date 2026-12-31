@@ -611,6 +611,11 @@ class TestTooManyRequestsAtGoogle(GoogleConnectionsTestCase):
              )),
             ("the account of a sign-in", "about", drive_error(403, "rateLimitExceeded"),
              self.connect_account),
+            ("the account of a reconnection", "about", drive_error(403, "rateLimitExceeded"),
+             lambda: self.connections.reconnect_account(
+                 ADMIN_OWNER_ID, self.sign_in_code(self.account),
+                 connection_id=self.connection_id,
+             )),
         )
         for name, endpoint, answer, send in requests:
             with self.subTest(name):
