@@ -128,12 +128,12 @@ _UNAVAILABLE = "Google did not answer as expected"
 
 _FAILURES_BEFORE_THE_WRITE = [
     _Failure("no Google client is set", _lose_the_client,
-             "not_sent", "deployment", "Google is not set up", "Google is not set up"),
+             "not_sent", "server", "Google is not set up", "Google is not set up"),
     _Failure("Google refuses the client", _google_answers("refresh", _CLIENT_REFUSED),
-             "not_sent", "deployment", "refuses this RelayPort",
+             "not_sent", "server", "refuses this RelayPort",
              "Google: HTTP 401 invalid_client", is_reported=True),
     _Failure("the API is off", _google_answers("file", drive_error(403, "accessNotConfigured")),
-             "not_sent", "deployment", "refuses this RelayPort",
+             "not_sent", "server", "refuses this RelayPort",
              "Google: HTTP 403 accessNotConfigured", is_reported=True),
     _Failure("the access ended", lambda test: test.google.end_access(test.account),
              "not_sent", "destination", "Reconnect it", "Google access ended", is_reported=True),
@@ -203,7 +203,7 @@ _FAILURES_OF_THE_WRITE = [
              "refused", "destination", _UNAVAILABLE, "Google: HTTP 500"),
     _Failure("the API went off",
              _google_answers("append", drive_error(403, "accessNotConfigured")),
-             "refused", "deployment", "refuses this RelayPort",
+             "refused", "server", "refuses this RelayPort",
              "Google: HTTP 403 accessNotConfigured"),
     _Failure("the token ended",
              _just_before_the_write(lambda test: test.google.access_tokens.clear()),
@@ -282,7 +282,7 @@ class TestFailures(_SheetAccessTestCase):
             side_effect=sqlite3.OperationalError("ZZ-PATH"),
         ):
             error = self.error_of_prepare()
-        self.assertEqual((error.outcome, error.cause), ("not_sent", "deployment"))
+        self.assertEqual((error.outcome, error.cause), ("not_sent", "server"))
         self.assertNotIn("ZZ-PATH", f"{error} {error.reason} {error.owner_detail}")
 
 

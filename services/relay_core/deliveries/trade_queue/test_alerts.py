@@ -73,12 +73,12 @@ class TestWhoGetsAnEmail(_AlertsTestCase):
 
     def test_host_gets_its_alerts_whoever_owns_the_trades(self) -> None:
         alerts.tell_host_trades_were_not_queued(RelayId("ibkr"), "OperationalError")
-        alerts.tell_host_of_deployment_failure("q1", "Sandbox unreachable")
+        alerts.tell_host_of_server_failure("q1", "Sandbox unreachable")
         alerts.tell_host_queue_is_late(late_owner_count=3, longest_wait_s=1800)
         subjects = [call.kwargs["subject"] for call in self.send_alert.call_args_list]
         self.assertEqual(subjects, [
             "[relayport] (ibkr) trades could not be queued",
-            "[relayport] trade queue: writes fail for a reason of the deployment "
+            "[relayport] trade queue: writes fail because of a problem on the server "
             "(Sandbox unreachable)",
             "[relayport] trade queue is late: a due trade has waited 30 minutes",
         ])

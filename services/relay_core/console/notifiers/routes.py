@@ -114,7 +114,7 @@ _NOTIFIERS_PATH = f"{CONSOLE_API_PREFIX}/notifiers"
 _TRY_OUTCOME_WAIT_S = 10.0
 _TRY_OUTCOME_LOOK_INTERVAL_S = 0.5
 
-_DEPLOYMENT_PROBLEM = (
+_SERVER_PROBLEM = (
     "A problem of this RelayPort keeps the trades from being written. Its administrator was told"
 )
 
@@ -154,7 +154,7 @@ def _summarise_deliveries_sync(
 
 def _to_notifier_problem(problem: LastProblem) -> NotifierProblem:
     return NotifierProblem(
-        message=_DEPLOYMENT_PROBLEM if problem.is_of_deployment else problem.message,
+        message=_SERVER_PROBLEM if problem.is_server_problem else problem.message,
         at=to_iso(problem.at),
     )
 
@@ -163,12 +163,12 @@ def _read_queue_statuses_sync(
     owner_id: OwnerId,
     records: Collection[NotifierRecord],
     *,
-    includes_deployment_problem: bool = True,
+    includes_server_problem: bool = True,
 ) -> dict[str, TradeQueueStatus]:
     """What the trade queue knows about each Google Sheet notifier, by its id.
 
-    Without *includes_deployment_problem*, the last problem is that of a
-    delivery even while a problem of the deployment holds the notifier back.
+    Without *includes_server_problem*, the last problem is that of a
+    delivery even while a server problem holds the notifier back.
     Empty when the deliveries db cannot be read: the notifiers must still load.
     """
     notifier_ids = [record.id for record in records if isinstance(record, GoogleSheetRecord)]
@@ -180,7 +180,7 @@ def _read_queue_statuses_sync(
             queue = OwnedTradeQueue(conn, owner_id)
             for notifier_id in notifier_ids:
                 problem = (
-                    queue.find_last_problem(notifier_id) if includes_deployment_problem
+                    queue.find_last_problem(notifier_id) if includes_server_problem
                     else queue.find_last_delivery_problem(notifier_id)
                 )
                 statuses[notifier_id] = TradeQueueStatus(
@@ -193,11 +193,11 @@ def _read_queue_statuses_sync(
 
 
 async def _read_queue_status(
-    record: NotifierRecord, *, includes_deployment_problem: bool = True,
+    record: NotifierRecord, *, includes_server_problem: bool = True,
 ) -> TradeQueueStatus:
     statuses = await asyncio.to_thread(
         _read_queue_statuses_sync, record.owner_id, [record],
-        includes_deployment_problem=includes_deployment_problem,
+        includes_server_problem=includes_server_problem,
     )
     return statuses.get(record.id, UNKNOWN_QUEUE_STATUS)
 
@@ -209,7 +209,7 @@ async def _to_current_view(record: NotifierRecord) -> NotifierView:
 def _shows_outcome_of_try(before: TradeQueueStatus, now: TradeQueueStatus) -> bool:
     """Whether the queue shows what became of a try that was asked for after *before*.
 
-    *before* holds no problem of the deployment: asking for the try ends that
+    *before* holds no server problem: asking for the try ends that
     one, whatever becomes of the try. One in *now* is therefore a new one.
     """
     if now.waiting_trade_count is None or before.waiting_trade_count is None:
@@ -611,7 +611,7 @@ async def handle_try_waiting_trades(request: web.Request) -> web.StreamResponse:
     if not isinstance(build_notifier(record), QueuedNotifier):
         raise ApiError(400, "This type of notifier keeps no trades waiting")
     enforce_change_limit(state, owner_id)
-    before = await _read_queue_status(record, includes_deployment_problem=False)
+    before = await _read_queue_status(record, includes_server_problem=False)
     outcome = await asyncio.to_thread(try_waiting_trades_on_request, owner_id, notifier_id)
     match outcome:
         case "send_unanswered":

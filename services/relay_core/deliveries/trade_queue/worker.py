@@ -52,13 +52,13 @@ from relay_core.relay_id import RelayId
 from relay_core.versioned_db import SchemaVersionError
 
 from ..store import DeliveryKey, connect
-from .alerts import first_failure_email, send_owner_email_if_due, tell_host_of_deployment_failure
+from .alerts import first_failure_email, send_owner_email_if_due, tell_host_of_server_failure
 from .all_owners import UNREADABLE_ERROR, DueNotifier, list_due_notifiers_of_all_owners
 from .limits import (
-    DEPLOYMENT_RETRY_DELAY_S,
     FIRST_FAILURE_EMAIL_INTERVAL_S,
     MAX_UNANSWERED_SENDS,
     NOT_SENDABLE_RETRY_DELAY_S,
+    SERVER_FAILURE_RETRY_DELAY_S,
     WORKER_LOOK_INTERVAL_S,
     WORKER_THREAD_COUNT,
     retry_delay_s,
@@ -205,7 +205,7 @@ class TradeQueueWorker:
             log.error(
                 "Trade queue: the turn of notifier %s failed unexpectedly (%s) — "
                 "tried again in %d s",
-                due.notifier_id, type(exc).__name__, DEPLOYMENT_RETRY_DELAY_S,
+                due.notifier_id, type(exc).__name__, SERVER_FAILURE_RETRY_DELAY_S,
             )
             self._hold_after_unexpected_error(due)
         finally:
@@ -244,7 +244,7 @@ class TradeQueueWorker:
             with connect() as conn:
                 queue = OwnedTradeQueue(conn, due.owner_id)
                 queue.record_notifier_failure(
-                    due.notifier_id, hold_cause="deployment",
+                    due.notifier_id, hold_cause="server",
                     try_round=queue.get_notifier_state(due.notifier_id).try_round,
                     now=int(self._clock()),
                 )
@@ -530,8 +530,8 @@ class TradeQueueWorker:
         key = delivery.key
         now = int(self._clock())
         hold_cause: HoldCause | None = None if error.cause == "trade" else error.cause
-        if error.cause != "deployment":
-            # A failure of the deployment is not the delivery's.
+        if error.cause != "server":
+            # A server failure is not the delivery's.
             try:
                 queue.record_failure(
                     key, error=error.reason, owner_detail=error.owner_detail,
@@ -559,8 +559,8 @@ class TradeQueueWorker:
         if error.is_reported:
             # Whoever can fix it was told by the notifier itself.
             return
-        if error.cause == "deployment":
-            tell_host_of_deployment_failure(key.notifier_id, error.reason)
+        if error.cause == "server":
+            tell_host_of_server_failure(key.notifier_id, error.reason)
         elif recorded is not None and recorded.is_first_failure:
             subject, body = first_failure_email(
                 delivery.notifier_name, key.notifier_id, holds_all=hold_cause is not None,

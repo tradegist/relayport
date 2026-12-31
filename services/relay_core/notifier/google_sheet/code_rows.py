@@ -74,7 +74,7 @@ def build_rows(
     except SandboxError as exc:
         raise QueuedSendError(
             str(exc), reason=_describe_sandbox_error(exc),
-            outcome="not_sent", cause="deployment",
+            outcome="not_sent", cause="server",
             owner_detail="The sandbox that runs the code did not answer",
         ) from None
     rows: list[list[Cell]] = []

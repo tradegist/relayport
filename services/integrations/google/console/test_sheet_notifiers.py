@@ -810,11 +810,11 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
                 key, 0, now=int(time.time()),
             )
 
-    def _hold_for_the_deployment(self, *, try_round: int) -> None:
+    def _hold_for_a_server_failure(self, *, try_round: int) -> None:
         """Hold the notifier back as while the code cannot be run, or Google refuses the client."""
         with connect_deliveries_db() as conn:
             OwnedTradeQueue(conn, self.admin_owner_id).record_notifier_failure(
-                self.notifier_id, hold_cause="deployment", try_round=try_round,
+                self.notifier_id, hold_cause="server", try_round=try_round,
                 now=int(time.time()),
             )
 
@@ -884,25 +884,25 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
         self.assertEqual(view["waitingTradeCount"], 1)
         self.assertGreater(self.looks, 2)
 
-    async def test_end_of_a_problem_of_the_deployment_is_not_an_outcome(self) -> None:
+    async def test_end_of_a_server_problem_is_not_an_outcome(self) -> None:
         self.queue_trades(self.notifier_id)
-        self._hold_for_the_deployment(try_round=0)
+        self._hold_for_a_server_failure(try_round=0)
         view = await self._try_now(wait_s=0.05)
         self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 1))
         self.assertGreater(self.looks, 2)
 
-    async def test_older_problem_behind_that_of_the_deployment_is_not_an_outcome(self) -> None:
+    async def test_older_problem_behind_a_server_problem_is_not_an_outcome(self) -> None:
         self._queue_trades_that_failed()
-        self._hold_for_the_deployment(try_round=0)
+        self._hold_for_a_server_failure(try_round=0)
         view = await self._try_now(wait_s=0.05)
         self.assertEqual(view["lastProblem"]["message"], "You can only view this file")
         self.assertGreater(self.looks, 2)
 
-    async def test_outcome_after_a_problem_of_the_deployment_is_waited_for(self) -> None:
+    async def test_outcome_after_a_server_problem_is_waited_for(self) -> None:
         key = self.queue_trades(self.notifier_id)
-        self._hold_for_the_deployment(try_round=0)
+        self._hold_for_a_server_failure(try_round=0)
         view = await self._try_now(
-            worker_does=lambda: self._hold_for_the_deployment(try_round=1), at_look=4,
+            worker_does=lambda: self._hold_for_a_server_failure(try_round=1), at_look=4,
         )
         self.assertIn("administrator", view["lastProblem"]["message"])
         self.assertEqual(self.looks, 4)
@@ -953,11 +953,11 @@ class TestLastProblem(_SheetRoutesTestCase):
             "message": "The code crashed, line 3: x", "at": "2027-01-15T08:00:00Z",
         })
 
-    async def test_problem_of_the_deployment_names_no_detail(self) -> None:
+    async def test_server_problem_names_no_detail(self) -> None:
         created = await self.create_sheet()
         with connect_deliveries_db() as conn:
             OwnedTradeQueue(conn, self.admin_owner_id).record_notifier_failure(
-                created["id"], hold_cause="deployment", try_round=0, now=1_800_000_000,
+                created["id"], hold_cause="server", try_round=0, now=1_800_000_000,
             )
         self.assertIn("administrator", (await self._problem(created["id"]))["message"])
 

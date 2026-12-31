@@ -71,13 +71,13 @@ class TestBuildRows(QueueTestCase):
              "The code crashed: ZZ x"),
             (UserCodeRequestError("ZZ x"), "trade", "The trade is too large",
              "This trade is too large for the code to read"),
-            (SandboxUnreachableError("down"), "deployment",
+            (SandboxUnreachableError("down"), "server",
              "The user code sandbox is not running",
              "The sandbox that runs the code did not answer"),
-            (SandboxTooSlowError("slow"), "deployment",
+            (SandboxTooSlowError("slow"), "server",
              "The user code sandbox did not answer in time",
              "The sandbox that runs the code did not answer"),
-            (SandboxError("odd"), "deployment", "The user code sandbox gave no usable answer",
+            (SandboxError("odd"), "server", "The user code sandbox gave no usable answer",
              "The sandbox that runs the code did not answer"),
         ]
         for error, cause, reason, owner_detail in cases:

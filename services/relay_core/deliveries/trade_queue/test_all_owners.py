@@ -258,10 +258,10 @@ class TestNumbers(_AllOwnersTestCase):
         [numbers] = read_queue_numbers_of_all_owners(self.conn, NOW + 500)
         self.assertEqual(numbers.oldest_due_at, NOW + 60)
 
-    def test_notifier_held_because_the_deployment_fails_is_still_due(self) -> None:
+    def test_notifier_held_for_a_server_failure_is_still_due(self) -> None:
         self.queue(self.notifier, make_trades(2))
         self.queue_store.record_notifier_failure(
-            "q1", hold_cause="deployment", try_round=0, now=NOW + 20,
+            "q1", hold_cause="server", try_round=0, now=NOW + 20,
         )
         [numbers] = read_queue_numbers_of_all_owners(self.conn, NOW + 30)
         self.assertEqual(numbers.oldest_due_at, NOW)

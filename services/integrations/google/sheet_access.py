@@ -83,12 +83,12 @@ def _describe_unsent(error: GoogleError) -> QueuedSendError:
     if isinstance(error, GoogleNotConfiguredError):
         return QueuedSendError(
             "No Google client is set", reason="Google is not set up",
-            outcome="not_sent", cause="deployment", owner_detail=GOOGLE_NOT_SET_UP,
+            outcome="not_sent", cause="server", owner_detail=GOOGLE_NOT_SET_UP,
         )
     if isinstance(error, GoogleClientRefusedError):
         return QueuedSendError(
             "Google refuses the client", reason=_to_reason(error),
-            outcome="not_sent", cause="deployment", owner_detail=CLIENT_REFUSED,
+            outcome="not_sent", cause="server", owner_detail=CLIENT_REFUSED,
             # ``GoogleConnections`` emailed the host.
             is_reported=True,
         )
@@ -178,7 +178,7 @@ class _GoogleSheetAppend:
         if isinstance(error, GoogleClientRefusedError):
             return QueuedSendError(
                 "Google refuses the client", reason=_to_reason(error),
-                outcome="refused", cause="deployment", owner_detail=CLIENT_REFUSED,
+                outcome="refused", cause="server", owner_detail=CLIENT_REFUSED,
             )
         if isinstance(error, RowsRefusedError):
             reason, owner_detail = self._find_why_rows_are_refused(error, limit)
@@ -259,7 +259,7 @@ class GoogleSheetAccess:
             raise QueuedSendError(
                 "The connected account cannot be read",
                 reason=f"The console db cannot be read ({type(error).__name__})",
-                outcome="not_sent", cause="deployment",
+                outcome="not_sent", cause="server",
             ) from None
         try:
             self._turns.take(target.file_id, wait_limit_s=(

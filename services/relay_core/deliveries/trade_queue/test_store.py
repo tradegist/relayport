@@ -13,10 +13,10 @@ from relay_core.deliveries.store import (
 )
 from relay_core.deliveries.trade_queue.all_owners import truncate_write_ahead_file
 from relay_core.deliveries.trade_queue.limits import (
-    DEPLOYMENT_RETRY_DELAY_S,
     MAX_PART_BYTES,
     MAX_PART_TRADES,
     MAX_UNANSWERED_SENDS,
+    SERVER_FAILURE_RETRY_DELAY_S,
     UNANSWERED_SEND_DELAYS_S,
     retry_delay_s,
     unanswered_send_delay_s,
@@ -640,7 +640,7 @@ class TestNotifierState(_StoreTestCase):
 
     def test_hold_is_never_shorter_than_asked(self) -> None:
         schedule_delays_s: tuple[tuple[HoldCause, int], ...] = (
-            ("destination", 60), ("deployment", DEPLOYMENT_RETRY_DELAY_S),
+            ("destination", 60), ("server", SERVER_FAILURE_RETRY_DELAY_S),
         )
         for cause, delay_s in schedule_delays_s:
             with self.subTest(cause=cause):
@@ -684,12 +684,12 @@ class TestNotifierState(_StoreTestCase):
             None, 0, NOW,
         ))
 
-    def test_failure_of_the_deployment_holds_for_a_minute_and_is_not_the_notifiers(self) -> None:
-        recorded = self._fail("deployment")
+    def test_server_failure_holds_for_a_minute_and_is_not_the_notifiers(self) -> None:
+        recorded = self._fail("server")
         state = self.queue_store.get_notifier_state("q1")
         self.assertEqual(
             (state.held_until, state.hold_cause, state.hold_failure_count, state.first_failure_at),
-            (NOW + DEPLOYMENT_RETRY_DELAY_S, "deployment", 0, None),
+            (NOW + SERVER_FAILURE_RETRY_DELAY_S, "server", 0, None),
         )
         self.assertIsNotNone(recorded)
         self.assertFalse(recorded is not None and recorded.is_first_failure)
@@ -947,7 +947,7 @@ class TestFindLastProblem(_StoreTestCase):
         self._fail(first, detail="older", now=NOW + 10)
         problem = self.queue_store.find_last_problem("q1")
         self.assertEqual(problem, LastProblem(
-            is_of_deployment=False, message="newer", at=NOW + 20,
+            is_server_problem=False, message="newer", at=NOW + 20,
         ))
         self.assertNotIn("newer", repr(problem))
 
@@ -962,28 +962,28 @@ class TestFindLastProblem(_StoreTestCase):
         self.queue_store.end_delivery(key, error="Its time is up", reports_loss=True, now=NOW)
         self.assertEqual(self._message(), "Its time is up")
 
-    def test_failure_of_the_deployment_holds_no_text(self) -> None:
+    def test_server_failure_holds_no_text(self) -> None:
         self.queue_store.record_notifier_failure(
-            "q1", hold_cause="deployment", try_round=0, now=NOW,
+            "q1", hold_cause="server", try_round=0, now=NOW,
         )
         self.assertEqual(self.queue_store.find_last_problem("q1"), LastProblem(
-            is_of_deployment=True, message="", at=NOW,
+            is_server_problem=True, message="", at=NOW,
         ))
 
-    def test_failure_of_the_deployment_keeps_its_time_in_a_longer_hold(self) -> None:
+    def test_server_failure_keeps_its_time_in_a_longer_hold(self) -> None:
         self.queue_store.record_notifier_failure(
-            "q1", hold_cause="deployment", try_round=0, now=NOW, min_hold_s=900,
+            "q1", hold_cause="server", try_round=0, now=NOW, min_hold_s=900,
         )
         problem = self.queue_store.find_last_problem("q1")
         self.assertEqual(None if problem is None else problem.at, NOW)
 
-    def test_problem_of_a_delivery_is_found_behind_that_of_the_deployment(self) -> None:
+    def test_problem_of_a_delivery_is_found_behind_a_server_problem(self) -> None:
         self.assertIsNone(self.queue_store.find_last_delivery_problem("q1"))
         self._fail(self.queue(self.notifier, [make_trade(1)]), detail="x", now=NOW)
         self.queue_store.record_notifier_failure(
-            "q1", hold_cause="deployment", try_round=0, now=NOW + 5,
+            "q1", hold_cause="server", try_round=0, now=NOW + 5,
         )
-        behind = LastProblem(is_of_deployment=False, message="x", at=NOW)
+        behind = LastProblem(is_server_problem=False, message="x", at=NOW)
         self.assertEqual(self.queue_store.find_last_delivery_problem("q1"), behind)
         # A try ends the hold before anything is tried.
         self.queue_store.try_at_once("q1", now=NOW + 10)

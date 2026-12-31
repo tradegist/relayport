@@ -277,7 +277,7 @@ class TestWhoIsTold(_DirectSendTestCase):
         for is_reported, email_count in ((True, 0), (False, 1)):
             self.send_alert.reset_mock()
             self.notifier.direct_errors = [QueuedSendError(
-                "x", reason="Google: HTTP 401", outcome="not_sent", cause="deployment",
+                "x", reason="Google: HTTP 401", outcome="not_sent", cause="server",
                 is_reported=is_reported,
             )]
             self.assertFalse(self.send([make_trade(1)]))
