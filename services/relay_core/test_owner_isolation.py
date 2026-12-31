@@ -271,6 +271,12 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 "record_notifier_failure": lambda: queue.record_notifier_failure(
                     "q1", hold_cause="destination", try_round=0, now=_NOW,
                 ),
+                "hold_for_wait": lambda: queue.hold_for_wait(
+                    "q1", cause="rows_per_hour", until=_NOW + 60, try_round=0, now=_NOW,
+                ),
+                "find_limit_wait": lambda: queue.find_limit_wait("q1", now=_NOW),
+                "count_rows": lambda: queue.count_rows(3, now=_NOW),
+                "give_back_rows": lambda: queue.give_back_rows(3, counted_at=_NOW),
                 "record_notifier_success": lambda: queue.record_notifier_success(
                     "q1", now=_NOW,
                 ),

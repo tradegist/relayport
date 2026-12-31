@@ -1,5 +1,6 @@
 """Unit tests for the Google Sheet notifier: what it asks for, and in which order."""
 
+import contextlib
 import json
 import os
 from unittest.mock import MagicMock, patch
@@ -35,6 +36,7 @@ from relay_core.notifier.queued_notifier import (
     PartOutcome,
     QueuedSendError,
     QueuedTrade,
+    UnlimitedWritePlace,
 )
 
 _POST = "relay_core.notifier.google_sheet.debug_rows.httpx.post"
@@ -62,7 +64,7 @@ class _NotifierTestCase(QueueTestCase):
 
 class TestWritingAPart(_NotifierTestCase):
     def test_rows_go_to_the_chosen_sheet_as_the_owner(self) -> None:
-        prepared = self.notifier.prepare_part(self.trades)
+        prepared = self.notifier.prepare_part(self.trades, place=UnlimitedWritePlace())
         self.assertEqual(self.access.rows, [])
         self.notifier.write_part(prepared)
         self.notifier.release_part(prepared)
@@ -75,7 +77,7 @@ class TestWritingAPart(_NotifierTestCase):
     def test_google_is_not_asked_when_the_code_fails(self) -> None:
         self.code_runs.errors = [RuntimeError("boom")]
         with self.assertRaises(RuntimeError):
-            self.notifier.prepare_part(self.trades)
+            self.notifier.prepare_part(self.trades, place=UnlimitedWritePlace())
         self.assertEqual(self.access.prepared_for, [])
 
     def test_code_and_google_share_a_limited_time(self) -> None:
@@ -88,10 +90,10 @@ class TestWritingAPart(_NotifierTestCase):
         with patch(
             "relay_core.notifier.google_sheet.notifier.time.monotonic", lambda: now["s"],
         ):
-            self.notifier.prepare_part(self.trades, limit_s=10.0)
+            self.notifier.prepare_part(self.trades, place=UnlimitedWritePlace(), limit_s=10.0)
             self.assertEqual(self.access.prepare_limits_s, [4.0])
             with self.assertRaises(QueuedSendError) as raised:
-                self.notifier.prepare_part(self.trades, limit_s=5.0)
+                self.notifier.prepare_part(self.trades, place=UnlimitedWritePlace(), limit_s=5.0)
         self.assertEqual(raised.exception.outcome, "not_sent")
         self.assertEqual(len(self.access.prepared_for), 1)
 
@@ -101,7 +103,7 @@ class TestWritingAPart(_NotifierTestCase):
         self.assertIsNone(find_sheet_access())
         notifier = build_google_sheet_notifier(make_record(owner_id=OWNER))
         with self.assertRaises(QueuedSendError) as raised:
-            notifier.prepare_part(self.trades)
+            notifier.prepare_part(self.trades, place=UnlimitedWritePlace())
         self.assertEqual(
             (raised.exception.outcome, raised.exception.cause), ("not_sent", "server"),
         )
@@ -117,7 +119,7 @@ class TestWritingAPart(_NotifierTestCase):
     def test_what_logs_and_emails_show_names_no_file(self) -> None:
         self.assertEqual(self.notifier.destination, "a Google Sheet")
         self.assertEqual(self.notifier.keep_unsent_days, 3)
-        shown = repr(self.notifier._config) + repr(self.notifier.prepare_part(self.trades))
+        shown = repr(self.notifier._config) + repr(self.notifier.prepare_part(self.trades, place=UnlimitedWritePlace()))
         for private in (FILE_NAME, "ZZ-CODE", CELL, "file-id-0123456789"):
             self.assertNotIn(private, shown)
 
@@ -130,7 +132,7 @@ class TestNamesGivenByGoogle(_NotifierTestCase):
     def _write_a_part(self, store_names: MagicMock) -> None:
         # Nothing is held any more when the names are stored.
         store_names.side_effect = lambda *_args: self.assertEqual(self.access.held_count, 0)
-        prepared = self.notifier.prepare_part(self.trades)
+        prepared = self.notifier.prepare_part(self.trades, place=UnlimitedWritePlace())
         try:
             self.notifier.write_part(prepared)
             store_names.assert_not_called()
@@ -198,6 +200,22 @@ class TestTestRow(_NotifierTestCase):
             self.notifier.write_test("x")
         self.assertIn("Try again in a few seconds", raised.exception.test_detail)
 
+    def test_limit_of_a_minute_is_told_to_the_user(self) -> None:
+        self.access.place_errors = [PartMustWaitError(40, reached_limit="writes_per_minute")]
+        with self.assertRaises(QueuedSendError) as raised:
+            self.notifier.write_test("x")
+        self.assertEqual(raised.exception.test_detail, (
+            "Not added: too many rows were sent in the last minute. Try again in a minute"
+        ))
+        self.assertEqual((raised.exception.outcome, self.access.prepared_for), ("not_sent", []))
+
+    def test_place_is_released_whatever_happens(self) -> None:
+        for errors in ([], [send_failure("refused", "destination")]):
+            self.access.send_errors = list(errors)
+            with contextlib.suppress(QueuedSendError):
+                self.notifier.write_test("x")
+            self.assertEqual(self.access.held_place_count, 0)
+
 
 class TestDebugInbox(_NotifierTestCase):
     def setUp(self) -> None:
@@ -208,7 +226,7 @@ class TestDebugInbox(_NotifierTestCase):
 
     def _write(self, answer: httpx.Response | Exception) -> MagicMock:
         with patch(_POST, side_effect=[answer]) as post:
-            prepared = self.notifier.prepare_part(self.trades)
+            prepared = self.notifier.prepare_part(self.trades, place=UnlimitedWritePlace())
             try:
                 self.notifier.write_part(prepared)
             finally:

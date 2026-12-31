@@ -10,6 +10,7 @@ from typing import Any
 from relay_core.notifier.google_sheet.record import GoogleSheetRecord
 from relay_core.notifier.google_sheet.settings import GoogleSheetSettings, NoSecrets
 from relay_core.notifier.google_sheet.sheet_access import CheckedSheet, SheetTarget
+from relay_core.notifier.queued_notifier import WritePlace
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.user_code_sandbox.client import UserCodeInput
@@ -101,11 +102,25 @@ class FakeAppend:
         self._access.held_count -= 1
 
 
+class FakeWritePlace:
+    """Implements ``WritePlace``."""
+
+    def __init__(self, access: "FakeSheetAccess") -> None:
+        self._access = access
+
+    def mark_used(self) -> None:
+        """What Google counts is not what is tested with it."""
+
+    def release(self) -> None:
+        self._access.held_place_count -= 1
+
+
 class FakeSheetAccess:
     """Implements ``SheetAccess`` without Google. Lists of errors are used up one per call."""
 
     def __init__(self) -> None:
         self.rows: list[list[Cell]] = []
+        self.place_errors: list[Exception] = []
         self.prepare_errors: list[Exception] = []
         self.send_errors: list[Exception] = []
         self.prepared_for: list[tuple[OwnerId, SheetTarget]] = []
@@ -113,6 +128,8 @@ class FakeSheetAccess:
         self.send_limits_s: list[float | None] = []
         # Appends that were prepared and not released yet.
         self.held_count = 0
+        # The same for the places of writes.
+        self.held_place_count = 0
         # What Google calls the file and the sheet now.
         self.names = CheckedSheet(file_name=FILE_NAME, sheet_name=SHEET_NAME)
 
@@ -122,9 +139,15 @@ class FakeSheetAccess:
     def check_target(self, owner_id: OwnerId, target: SheetTarget) -> CheckedSheet:
         return self.names
 
+    def take_write_place(self, owner_id: OwnerId, target: SheetTarget) -> WritePlace:
+        if self.place_errors:
+            raise self.place_errors.pop(0)
+        self.held_place_count += 1
+        return FakeWritePlace(self)
+
     def prepare_append(
         self, owner_id: OwnerId, target: SheetTarget, rows: Sequence[Sequence[Cell]],
-        *, limit_s: float | None,
+        *, place: WritePlace, limit_s: float | None,
     ) -> FakeAppend:
         self.prepared_for.append((owner_id, target))
         self.prepare_limits_s.append(limit_s)

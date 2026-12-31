@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { renderBetweenKeyListeners } from "../test/browserKeys";
 import { envRelay, installFakeApi, makeGoogleSheetNotifier, makeNotifier } from "../test/fakeApi";
+import { makeGoogleAccount } from "../test/fakeGoogle";
 import { renderConsole } from "../test/render";
 
 const prod = makeNotifier();
@@ -82,6 +83,20 @@ describe("notifier list", () => {
     const pausedRow = await rowOf("Paused hook");
     expect(pausedRow.getAllByText("Paused").length).toBeGreaterThan(0);
     expect(pausedRow.queryByText("Healthy")).not.toBeInTheDocument();
+  });
+
+  it("says on a line of its own when trades that wait for a limit are written", async () => {
+    const limitWait = { limit: "writes_per_minute", until: "2026-06-01T12:00:00Z" } as const;
+    const notifier = makeGoogleSheetNotifier({ limitWait, waitingTradeCount: 40 });
+    const api = installFakeApi({ notifiers: [notifier] });
+    api.google.accounts = [makeGoogleAccount()];
+    renderConsole("/");
+
+    expect(await screen.findByText("Waiting")).toBeInTheDocument();
+    expect(
+      screen.getByText("40 trades wait. Too many rows were sent in the last minute."),
+    ).toBeInTheDocument();
+    expect(screen.getByText("They are written shortly")).toBeInTheDocument();
   });
 
   it("says the delivery status is unknown when the records cannot be read", async () => {

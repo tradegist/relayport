@@ -1,4 +1,5 @@
 import type { GoogleAccount, Notifier, NotifierListResponse } from "../api/types";
+import { describeLimitWait, type LimitWait } from "./limitWait";
 
 /**
  * What the notifiers list says about a notifier's deliveries.
@@ -13,6 +14,7 @@ import type { GoogleAccount, Notifier, NotifierListResponse } from "../api/types
  * - `noDeliveries`: nothing was ever sent to it (within the retention period).
  * - `retrying`: at least one delivery failed and is waiting for its next retry.
  * - `failing`: its most recent delivery failed and is not being retried.
+ * - `waiting`: its trades wait for a limit on writes. Nothing is wrong.
  * - `healthy`: its most recent delivery went through.
  */
 export type DeliveryStatus =
@@ -23,6 +25,12 @@ export type DeliveryStatus =
   | { kind: "noDeliveries" }
   | { kind: "retrying"; retryingCount: number; notDeliveredLast24hCount: number }
   | { kind: "failing"; lastAt: string; notDeliveredLast24hCount: number }
+  | {
+      kind: "waiting";
+      limitWait: LimitWait;
+      waitingTradeCount: number | null;
+      notDeliveredLast24hCount: number;
+    }
   | { kind: "healthy"; lastAt: string; notDeliveredLast24hCount: number };
 
 export type DeliveryStatusKind = DeliveryStatus["kind"];
@@ -49,6 +57,16 @@ function findAccountStatus(
   };
 }
 
+/** What a limit keeps waiting. Null when nothing waits for one. */
+function findWaitingStatus(
+  notifier: Notifier,
+  notDeliveredLast24hCount: number,
+): DeliveryStatus | null {
+  if (notifier.type !== "google_sheet" || notifier.limitWait === null) return null;
+  const { limitWait, waitingTradeCount } = notifier;
+  return { kind: "waiting", limitWait, waitingTradeCount, notDeliveredLast24hCount };
+}
+
 export function findDeliveryStatus(
   notifier: Notifier,
   deliverySummaries: NotifierListResponse["deliverySummaries"],
@@ -63,10 +81,15 @@ export function findDeliveryStatus(
   if (deliverySummaries === null) return { kind: "unknown" };
 
   const summary = deliverySummaries[notifier.id];
-  if (summary === undefined) return { kind: "noDeliveries" };
+  if (summary === undefined) return findWaitingStatus(notifier, 0) ?? { kind: "noDeliveries" };
 
   const { notDeliveredLast24hCount, retryingCount, lastState, lastAt } = summary;
   if (retryingCount > 0) return { kind: "retrying", retryingCount, notDeliveredLast24hCount };
+  // Only after the failures: a wait must not hide that something is wrong.
+  const waitingStatus = findWaitingStatus(notifier, notDeliveredLast24hCount);
+  if (waitingStatus !== null && lastState !== "failed" && lastState !== "retrying") {
+    return waitingStatus;
+  }
   // Only skipped deliveries on record: nothing was ever sent.
   if (lastState === null || lastAt === null) return { kind: "noDeliveries" };
   // Every state is listed, so a new one fails the typecheck here instead of
@@ -91,6 +114,7 @@ const STATUS_LABELS: Record<DeliveryStatusKind, string> = {
   noDeliveries: "No deliveries yet",
   retrying: "Retrying",
   failing: "Failing",
+  waiting: "Waiting",
   healthy: "Healthy",
 };
 
@@ -122,6 +146,8 @@ export function describeDeliveryStatus(status: DeliveryStatus, lastAgo: string):
       return `${plural(status.retryingCount, "delivery", "deliveries")} waiting for a retry`;
     case "failing":
       return `Last delivery failed ${lastAgo}`;
+    case "waiting":
+      return describeLimitWait(status.limitWait, status.waitingTradeCount);
     case "healthy":
       return `Last delivered ${lastAgo}`;
   }

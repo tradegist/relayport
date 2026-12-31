@@ -25,6 +25,7 @@ from .errors import (
     GoogleError,
     GoogleNoAnswerError,
     GoogleNotReachedError,
+    GoogleTooManyRequestsError,
     GoogleUnavailableError,
 )
 
@@ -177,6 +178,8 @@ def api_error(answer: GoogleAnswer) -> GoogleError | None:
         return GoogleClientRefusedError(description)
     if answer.status == 401:
         return AccessTokenRefusedError(description)
-    if answer.status in (403, 404) and not reasons & _QUOTA_REASONS:
+    if answer.status == 429 or reasons & _QUOTA_REASONS:
+        return GoogleTooManyRequestsError(description)
+    if answer.status in (403, 404):
         return None
     return GoogleUnavailableError(description)

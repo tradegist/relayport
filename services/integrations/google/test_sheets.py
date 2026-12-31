@@ -13,6 +13,7 @@ from integrations.google.errors import (
     GoogleError,
     GoogleNoAnswerError,
     GoogleNotReachedError,
+    GoogleTooManyRequestsError,
     GoogleUnavailableError,
     RowsRefusedError,
 )
@@ -239,9 +240,9 @@ class TestAppendRows(_SheetTestCase):
     def test_what_each_refusal_means(self) -> None:
         cases: list[tuple[httpx.Response, type[GoogleError]]] = [
             (sheets_error(401, "UNAUTHENTICATED"), AccessTokenRefusedError),
-            (sheets_error(429, "RESOURCE_EXHAUSTED"), GoogleUnavailableError),
+            (sheets_error(429, "RESOURCE_EXHAUSTED"), GoogleTooManyRequestsError),
             # A quota error that is a 403 is temporary, not a lack of access.
-            (drive_error(403, "rateLimitExceeded"), GoogleUnavailableError),
+            (drive_error(403, "rateLimitExceeded"), GoogleTooManyRequestsError),
             (drive_error(403, "accessNotConfigured"), GoogleClientRefusedError),
             (sheets_error(500, "INTERNAL"), GoogleUnavailableError),
             (httpx.Response(302), GoogleUnavailableError),

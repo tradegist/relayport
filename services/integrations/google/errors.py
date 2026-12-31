@@ -15,6 +15,15 @@ class GoogleUnavailableError(GoogleError):
     that cannot be understood. Trying again later may work."""
 
 
+class GoogleTooManyRequestsError(GoogleUnavailableError):
+    """Too many requests were sent: what was asked was not done. Not a failure of
+    the user's: it can be asked again after ``wait_s`` seconds."""
+
+    def __init__(self, message: str, *, wait_s: float = 60.0) -> None:
+        super().__init__(message)
+        self.wait_s = wait_s
+
+
 class GoogleNotReachedError(GoogleUnavailableError):
     """No connection to Google could be opened: nothing was sent."""
 

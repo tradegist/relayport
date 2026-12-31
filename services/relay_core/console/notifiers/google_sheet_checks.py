@@ -58,6 +58,7 @@ _STATUS_BY_PROBLEM: dict[SheetProblem, int] = {
     "access_ended": 409,
     "not_set_up": 409,
     "client_refused": 502,
+    "too_many_requests": 429,
     "unavailable": 502,
 }
 
@@ -69,6 +70,7 @@ _FIELD_BY_PROBLEM: dict[SheetProblem, str | None] = {
     "access_ended": "settings.connectionId",
     "not_set_up": None,
     "client_refused": None,
+    "too_many_requests": None,
     "unavailable": None,
 }
 

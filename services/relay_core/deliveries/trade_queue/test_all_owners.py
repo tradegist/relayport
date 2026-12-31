@@ -7,6 +7,7 @@ from relay_core.deliveries.trade_queue.all_owners import (
     UNREADABLE_ERROR,
     encrypt_trade_queue_of_all_owners,
     expire_deliveries_of_all_owners,
+    find_next_wait_end_of_all_owners,
     find_trade_queue_key_ids_of_all_owners,
     list_due_notifiers_of_all_owners,
     list_notifiers_with_unreported_losses_of_all_owners,
@@ -410,3 +411,28 @@ class TestKeyChange(_AllOwnersTestCase):
         self._encrypt(self.both_keys)
         self.assertIsNone(self.delivery(self.key)["error_detail"])
         self.assertEqual(self.delivery(self.key)["state"], "waiting")
+
+
+class TestNextWaitEnd(_AllOwnersTestCase):
+    def test_first_of_every_owner_that_has_trades_waiting(self) -> None:
+        self.assertIsNone(find_next_wait_end_of_all_owners(self.conn, NOW))
+        self.queue(self.notifier, make_trades(2))
+        self.queue(self.others_notifier, make_trades(2))
+        for owner_id, notifier_id, until in (
+            (OWNER, "q1", NOW + 40), (OTHER_OWNER, "q9", NOW + 20),
+            # Nothing waits for this one.
+            (OWNER, "idle", NOW + 5),
+        ):
+            OwnedTradeQueue(self.conn, owner_id).hold_for_wait(
+                notifier_id, cause="writes_per_minute", until=until, try_round=0, now=NOW,
+            )
+        self.assertEqual(find_next_wait_end_of_all_owners(self.conn, NOW), NOW + 20)
+        self.assertEqual(find_next_wait_end_of_all_owners(self.conn, NOW + 20), NOW + 40)
+        self.assertIsNone(find_next_wait_end_of_all_owners(self.conn, NOW + 40))
+
+    def test_wait_after_a_failure_is_not_one(self) -> None:
+        self.queue(self.notifier, make_trades(2))
+        self.queue_store.record_notifier_failure(
+            "q1", hold_cause="destination", try_round=0, now=NOW,
+        )
+        self.assertIsNone(find_next_wait_end_of_all_owners(self.conn, NOW))

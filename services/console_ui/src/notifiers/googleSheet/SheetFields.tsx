@@ -38,16 +38,18 @@ interface SheetFieldsProps {
   form: UseFormReturnType<GoogleSheetFormValues>;
   test: TestDeliveryParts;
   /**
-   * What last kept the trades from being written, if anything. Left out while
-   * the fields find themselves that the account or the file cannot be used:
-   * they then say what is wrong now, and a new try would fail the same way.
-   * Left out too until that is known, so that it does not show and then go.
+   * What the queue says of this notifier's trades: what last kept them from
+   * being written, and the limit they wait for, if any. Both are left out
+   * while the fields find themselves that the account or the file cannot be
+   * used. The fields then say what is wrong now: a new try would fail the same
+   * way, and a wait that says "nothing is wrong" would not be true. Left out
+   * too until that is known, so that neither shows and then goes.
    */
-  lastProblem: ReactNode;
+  queueNotes: ReactNode;
 }
 
 /** The Google account, the file and the sheet the rows go to, and the test of all three. */
-export function SheetFields({ form, test, lastProblem }: SheetFieldsProps) {
+export function SheetFields({ form, test, queueNotes }: SheetFieldsProps) {
   const queryClient = useQueryClient();
   const testLabelId = useId();
   const { connectionId, fileId, fileName, sheetId, sheetName } = form.values;
@@ -142,11 +144,11 @@ export function SheetFields({ form, test, lastProblem }: SheetFieldsProps) {
 
   // The file was read just now, or Google could not be asked about it.
   const isFileCheckOver = sheets.data !== undefined || (sheets.isError && !needsOtherFile);
-  const showsLastProblem = !isDisconnected && !hasEnded && isFileCheckOver;
+  const showsQueueNotes = !isDisconnected && !hasEnded && isFileCheckOver;
 
   return (
     <>
-      {showsLastProblem && lastProblem}
+      {showsQueueNotes && queueNotes}
       <FormSectionTitle>Google Sheet</FormSectionTitle>
       <Stack gap="sm">
         <Text size="sm">

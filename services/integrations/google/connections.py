@@ -28,6 +28,10 @@ from dataclasses import dataclass, field
 from typing import TypeVar
 
 from relay_core.alerter import send_alert
+from relay_core.console_db.all_owners import (
+    list_owners_of_google_account,
+    list_owners_with_enabled_notifier,
+)
 from relay_core.console_db.connection import connect
 from relay_core.console_db.google_connections import (
     GoogleConnectionRow,
@@ -37,6 +41,7 @@ from relay_core.console_db.google_connections import (
 )
 from relay_core.console_db.notifiers import StoreCorruptError
 from relay_core.deliveries.trade_queue.alerts import alert_owner
+from relay_core.notifier.queued_notifier import UnlimitedWritePlace, WritePlace
 from relay_core.owner_id import OwnerId
 from relay_core.versioned_db import SchemaVersionError
 
@@ -57,12 +62,15 @@ from .errors import (
     FileRefusedError,
     GoogleClientRefusedError,
     GoogleNotConfiguredError,
+    GoogleTooManyRequestsError,
     GoogleUnavailableError,
     GrantRefusedError,
     SignInOverlapsDisconnectError,
     WrongAccountError,
 )
 from .oauth import AccessToken, SignInTokens, exchange_code, refresh_access_token, revoke_grant
+from .request_limit_alerts import tell_host_google_refused_requests
+from .request_limits import RequestLimitError, RequestLimits
 from .settings import GoogleClient
 from .sheets import FileSheet, check_sheet, list_sheets
 from .time_limit import TimeLimit
@@ -158,12 +166,14 @@ class GoogleConnections:
         *,
         clock: Callable[[], float] = time.time,
         monotonic: Callable[[], float] = time.monotonic,
+        limits: RequestLimits | None = None,
     ) -> None:
         # None when the host set no Google client: accounts can then still be
         # listed and disconnected.
         self._client = client
         self._clock = clock
         self._monotonic = monotonic
+        self._limits = limits or RequestLimits(monotonic=monotonic)
         self._locks = AccountLocks()
         # When the last revocation of an account ended, by its hash.
         self._revocation_ends: dict[str, float] = {}
@@ -189,7 +199,8 @@ class GoogleConnections:
 
     @contextlib.contextmanager
     def _telling_who_can_fix_it(self, owner_id: OwnerId) -> Iterator[None]:
-        """Email the host when Google refuses the client, the owner when an access ended.
+        """Email the host when Google refuses the client or answers "too many
+        requests", the owner when an access ended.
 
         Around a whole operation, so that no lock is held while an email is sent.
         """
@@ -197,6 +208,12 @@ class GoogleConnections:
             yield
         except GoogleClientRefusedError as exc:
             _tell_host_about_refused_client(exc)
+            raise
+        except GoogleTooManyRequestsError as exc:
+            # A limit of RelayPort's own asked Google nothing: ``RequestLimits``
+            # tells the host when a total of the deployment is used up.
+            if not isinstance(exc, RequestLimitError):
+                tell_host_google_refused_requests()
             raise
         except ConnectionJustEndedError as exc:
             self._tell_owner_that_access_ended(owner_id, exc.connection_id)
@@ -486,6 +503,41 @@ class GoogleConnections:
                 lambda access_token: list_spreadsheets(access_token, limit=limit), limit=limit,
             )
 
+    # The limits on requests to Google Sheets
+
+    def take_write_place(self, owner_id: OwnerId, connection_id: str) -> WritePlace:
+        """Take the right to make one write with this account. Asks Google nothing.
+
+        For a connection that is gone it is one without a limit: the checks
+        that come next refuse it before anything is sent.
+
+        Raises:
+            RequestLimitError: A limit is reached.
+        """
+        with connect() as conn:
+            account_hash = OwnedGoogleConnections(conn, owner_id).find_account_hash(connection_id)
+            if account_hash is None:
+                return UnlimitedWritePlace()
+            with_notifier = list_owners_with_enabled_notifier(conn, "google_sheet")
+            of_account = list_owners_of_google_account(conn, account_hash)
+        return self._limits.take_write(
+            owner_id, account_hash,
+            owner_ids_with_notifier=with_notifier, owner_ids_of_account=of_account,
+        )
+
+    def count_other_read(self, owner_id: OwnerId, connection_id: str) -> None:
+        """Count a read of a spreadsheet that no write comes with, right before it.
+
+        Raises:
+            RequestLimitError: It may not be sent now.
+            ConnectionNotFoundError: The owner has no such connection.
+        """
+        with connect() as conn:
+            account_hash = OwnedGoogleConnections(conn, owner_id).find_account_hash(connection_id)
+        if account_hash is None:
+            raise ConnectionNotFoundError("no such connection")
+        self._limits.take_other_read(owner_id, account_hash)
+
     def get_file_sheets(
         self, owner_id: OwnerId, connection_id: str, file_id: str,
     ) -> tuple[Spreadsheet, list[FileSheet]]:
@@ -497,6 +549,7 @@ class GoogleConnections:
         """
         def check_and_list(access_token: str) -> tuple[Spreadsheet, list[FileSheet]]:
             spreadsheet = check_spreadsheet(access_token, file_id)
+            self.count_other_read(owner_id, connection_id)
             return spreadsheet, list_sheets(access_token, file_id)
 
         with self._telling_who_can_fix_it(owner_id):
@@ -504,19 +557,30 @@ class GoogleConnections:
 
     def check_sheet_to_write(
         self, owner_id: OwnerId, connection_id: str, file_id: str, sheet_id: int,
-        *, limit: TimeLimit = _NO_LIMIT,
+        *, place: WritePlace | None = None, limit: TimeLimit = _NO_LIMIT,
     ) -> SheetToWrite:
         """Check that rows can be added to a sheet, with two requests.
+
+        The second is a read of Google Sheets. It counts with the write of
+        *place*, when there is one. Repeated after a refused token, it counts
+        on its own.
 
         Raises:
             SheetRefusedError: When the sheet is gone or protected.
             Others: As ``get_file_sheets``.
         """
+        unused_places = [] if place is None else [place]
+
         def check(access_token: str) -> SheetToWrite:
+            spreadsheet = check_spreadsheet(
+                access_token, file_id, deadline_s=limit.request_deadline_s(),
+            )
+            if unused_places:
+                unused_places.pop().mark_used()
+            else:
+                self.count_other_read(owner_id, connection_id)
             return SheetToWrite(
-                spreadsheet=check_spreadsheet(
-                    access_token, file_id, deadline_s=limit.request_deadline_s(),
-                ),
+                spreadsheet=spreadsheet,
                 sheet=check_sheet(
                     access_token, file_id, sheet_id, deadline_s=limit.request_deadline_s(),
                 ),

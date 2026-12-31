@@ -11,6 +11,7 @@ Code that serves a user must not import this module: nothing in
 
 import sqlite3
 from dataclasses import dataclass
+from typing import get_args
 
 from relay_core.encryption.keys import EncryptionKeys
 from relay_core.encryption.stored_value import DamagedValueError, find_key_id, to_current_key
@@ -19,10 +20,13 @@ from relay_core.relay_id import RelayId
 from relay_core.versioned_db import column_names, overwrite_deleted_content
 
 from ..store import DeliveryKey
-from .limits import MAX_CODE_RUNS_PER_OWNER
+from .limits import MAX_CODE_RUNS_PER_OWNER, WriteLimit
 from .store import error_detail_place, part_place, write_transaction
 
-EXPIRED_ERROR = "Not written before its time was up"
+# Shown to the owner. Also true when the owner has just set fewer days, or 0.
+EXPIRED_ERROR = (
+    "Some trades were deleted: they could not be written within the time this notifier keeps them."
+)
 UNREADABLE_ERROR = "Stored trades cannot be read"
 
 
@@ -55,6 +59,25 @@ def list_due_notifiers_of_all_owners(conn: sqlite3.Connection, now: int) -> list
             (now, now, now),
         ).fetchall()
     ]
+
+
+def find_next_wait_end_of_all_owners(conn: sqlite3.Connection, now: int) -> int | None:
+    """Return when the first notifier that waits for a turn or a limit can be tried.
+
+    A wait can be much shorter than the time between two looks for due
+    trades. None when no notifier with waiting trades is in one.
+    """
+    wait_causes = (*get_args(WriteLimit), "turn")
+    row = conn.execute(
+        "SELECT MIN(held_until) FROM trade_queue_notifiers AS notifier"
+        f" WHERE held_until > ? AND hold_cause IN ({', '.join('?' * len(wait_causes))})"
+        "  AND EXISTS (SELECT 1 FROM deliveries"
+        "   WHERE deliveries.owner_id = notifier.owner_id"
+        "    AND deliveries.notifier_id = notifier.notifier_id AND state = 'waiting')",
+        (now, *wait_causes),
+    ).fetchone()
+    wait_end: int | None = row[0]
+    return wait_end
 
 
 @dataclass(frozen=True, slots=True)
@@ -209,6 +232,10 @@ def prune_trade_queue_of_all_owners(
         conn.execute(
             "DELETE FROM trade_queue_direct_sends WHERE last_sent_at < ?",
             (now - seen_trade_days * 86400,),
+        )
+        conn.execute(
+            "DELETE FROM trade_queue_row_counts WHERE counted_minute < ?",
+            (now // 60 - 60,),
         )
         conn.execute(
             "DELETE FROM user_code_runs WHERE ran_at < ?", (now - code_run_days * 86400,),

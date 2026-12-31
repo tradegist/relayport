@@ -5,9 +5,12 @@ thread that polls or listens does not send to it. ``notify()`` commits its
 trades to the deliveries db (``relay_core.deliveries.trade_queue``), which
 counts as handled, and the queue's worker writes them in parts.
 
-A part is written in two steps, so that the worker can commit that it is
-about to send right before the only step with an effect outside the relay:
+A part is written in steps, so that a limit is checked before anything is
+run or asked, and so that the worker can commit that it is about to send right
+before the only step with an effect outside the relay:
 
+    take_write_place — the right to make one write, within the limits of the
+                   destination. Never waits.
     prepare_part — builds what will be sent. No effect outside: it can be
                    done again any number of times.
     write_part   — one request to the destination.
@@ -25,10 +28,11 @@ class.
 from abc import abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Generic, Literal, TypeVar
+from typing import Generic, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel
 
+from relay_core.deliveries.trade_queue.limits import WriteLimit
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import RelayName, Trade
@@ -43,6 +47,9 @@ DIRECT_SEND_LIMIT_S = 15.0
 # A direct send begins no write with less time left than this: one that is cut
 # off may have been written.
 MIN_DIRECT_WRITE_S = 5.0
+
+# Shown to the owner when a direct send had no time left for its write.
+OUT_OF_TIME_REASON = "Writing took too long and was stopped."
 
 # What a dispatch is. ``replay``: sent again on purpose, so a queued notifier
 # takes its trades once more. ``preliminary``: fills without their commission,
@@ -84,7 +91,9 @@ class QueuedSendError(NotifierSendError):
 
     ``can_retry_now``: the same part can succeed if it is prepared and
     written again at once. ``is_reported``: whoever can fix it was already
-    emailed by the notifier, so nobody else has to.
+    emailed by the notifier, so nobody else has to. ``reached_limit``: a
+    direct send or a test row was not sent because of a limit, which is not a
+    failure of the notifier.
     """
 
     def __init__(
@@ -97,6 +106,7 @@ class QueuedSendError(NotifierSendError):
         owner_detail: str = "",
         can_retry_now: bool = False,
         is_reported: bool = False,
+        reached_limit: WriteLimit | None = None,
     ) -> None:
         super().__init__(
             message,
@@ -111,6 +121,7 @@ class QueuedSendError(NotifierSendError):
         self.cause: FailureCause = cause
         self.owner_detail = owner_detail
         self.is_reported = is_reported
+        self.reached_limit: WriteLimit | None = reached_limit
 
 
 class PartMustWaitError(Exception):
@@ -118,12 +129,37 @@ class PartMustWaitError(Exception):
 
     For a turn that did not come, or a limit on writes: the part stays in
     the queue, nothing is counted against the notifier and nobody is told.
-    Raised by ``prepare_part`` only, so before anything is sent.
+    ``reached_limit`` is None for a turn. Raised before anything is sent, or
+    by ``write_part`` when the destination itself refuses because of a limit:
+    it then took nothing.
     """
 
-    def __init__(self, wait_s: float) -> None:
+    def __init__(self, wait_s: float, *, reached_limit: WriteLimit | None = None) -> None:
         super().__init__(f"The part must wait {wait_s:g} s")
         self.wait_s = wait_s
+        self.reached_limit: WriteLimit | None = reached_limit
+
+
+class WritePlace(Protocol):
+    """The right to make one write. Whoever takes it calls ``release``, once."""
+
+    def mark_used(self) -> None:
+        """Say that a request to the destination is about to be sent."""
+        ...
+
+    def release(self) -> None:
+        """End the place. One that was not used does not count. Never raises."""
+        ...
+
+
+class UnlimitedWritePlace:
+    """The place of a write that no limit of the destination concerns."""
+
+    def mark_used(self) -> None:
+        """Nothing counts it."""
+
+    def release(self) -> None:
+        """Nothing was taken."""
 
 
 PreparedPartT = TypeVar("PreparedPartT")
@@ -159,11 +195,31 @@ class QueuedNotifier(BaseNotifier, Generic[PreparedPartT]):
             )
         self.keep_unsent_days = keep_unsent_days
 
+    @property
+    def counts_rows(self) -> bool:
+        """Whether the rows it writes count towards its owner's rows per hour."""
+        return True
+
+    def take_write_place(self) -> WritePlace:
+        """Take the right to make one write, before anything is prepared.
+
+        Quick: it runs no code of the user's, asks the destination nothing
+        and never waits for a place.
+
+        Raises:
+            PartMustWaitError: A limit is reached.
+            QueuedSendError: The limits could not be looked at, with the
+                outcome ``not_sent``.
+        """
+        return UnlimitedWritePlace()
+
     @abstractmethod
     def prepare_part(
-        self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+        self, trades: Sequence[QueuedTrade], *, place: WritePlace, limit_s: float | None = None,
     ) -> PreparedPartT:
         """Build what ``write_part`` sends for *trades*. No effect outside the relay.
+
+        *place* is held by the caller until the part is released.
 
         *limit_s* is all the time it may take, in a direct send. None for a
         part of the queue: the notifier's own limits apply.
@@ -182,6 +238,8 @@ class QueuedNotifier(BaseNotifier, Generic[PreparedPartT]):
         answer": the caller cannot know that nothing was written.
 
         Raises:
+            PartMustWaitError: The destination says that it got too many
+                requests, and did not take the part.
             QueuedSendError: The part was not written, or may not have been.
         """
         ...

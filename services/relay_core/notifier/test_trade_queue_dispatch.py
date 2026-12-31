@@ -469,7 +469,10 @@ class TestZeroDays(_DispatchTestCase):
              OWNER_DIRECT_SENDS.take_turn(OWNER, wait_limit_s=1):
             self._notify([self.zero_days, self.webhook])
         self.assertEqual(self.zero_days.sent_directly, [])
-        self.assertEqual(self._rows()["q0"]["last_error"], "Another direct send was going on")
+        self.assertEqual(
+            self._rows()["q0"]["last_error"],
+            "Other trades were still being written, so these were not.",
+        )
 
     def test_another_owners_direct_send_does_not_make_this_one_wait(self) -> None:
         with OWNER_DIRECT_SENDS.take_turn(OTHER_OWNER, wait_limit_s=1):

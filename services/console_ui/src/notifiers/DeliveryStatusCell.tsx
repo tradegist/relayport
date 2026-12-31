@@ -3,6 +3,7 @@ import {
   IconAlertTriangle,
   IconCircleCheck,
   IconCircleDashed,
+  IconClock,
   IconPlayerPause,
   IconPlugConnectedX,
   IconQuestionMark,
@@ -18,6 +19,7 @@ import {
   describeDeliveryStatus,
   describeNotDelivered,
 } from "./deliveryStatus";
+import { describeNextWrite } from "./limitWait";
 
 interface Appearance {
   icon: ComponentType<{ size?: number; color?: string; "aria-hidden"?: boolean }>;
@@ -35,6 +37,7 @@ const APPEARANCE: Record<DeliveryStatusKind, Appearance> = {
   noDeliveries: { icon: IconCircleDashed, color: "gray" },
   retrying: { icon: IconRefresh, color: "yellow" },
   failing: { icon: IconAlertTriangle, color: "red" },
+  waiting: { icon: IconClock, color: "gray" },
   healthy: { icon: IconCircleCheck, color: "green" },
 };
 
@@ -59,6 +62,11 @@ export function DeliveryStatusCell({ status, now }: DeliveryStatusCellProps) {
       <Text size="xs" c="dimmed">
         {describeDeliveryStatus(status, lastAgo)}
       </Text>
+      {status.kind === "waiting" && (
+        <Text size="xs" c="dimmed">
+          {describeNextWrite(status.limitWait, status.waitingTradeCount)}
+        </Text>
+      )}
       {notDelivered !== null && (
         <Text size="xs" c="red">
           {notDelivered}

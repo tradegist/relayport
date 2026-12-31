@@ -14,6 +14,7 @@ from integrations.google.errors import (
     GoogleClientRefusedError,
     GoogleNoAnswerError,
     GoogleNotReachedError,
+    GoogleTooManyRequestsError,
     GoogleUnavailableError,
 )
 from integrations.google.http_client import (
@@ -231,9 +232,9 @@ class TestApiError(unittest.TestCase):
             (drive_error(404, "notFound"), None),
             (sheets_error(404, "NOT_FOUND"), None),
             (sheets_error(403, "PERMISSION_DENIED"), None),
-            (drive_error(403, "userRateLimitExceeded"), GoogleUnavailableError),
-            (drive_error(403, "rateLimitExceeded"), GoogleUnavailableError),
-            (sheets_error(429, "RESOURCE_EXHAUSTED"), GoogleUnavailableError),
+            (drive_error(403, "userRateLimitExceeded"), GoogleTooManyRequestsError),
+            (drive_error(403, "rateLimitExceeded"), GoogleTooManyRequestsError),
+            (sheets_error(429, "RESOURCE_EXHAUSTED"), GoogleTooManyRequestsError),
             (drive_error(403, "accessNotConfigured"), GoogleClientRefusedError),
             (disabled, GoogleClientRefusedError),
             (drive_error(500, "backendError"), GoogleUnavailableError),

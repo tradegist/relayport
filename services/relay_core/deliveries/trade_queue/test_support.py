@@ -28,6 +28,8 @@ from relay_core.notifier.queued_notifier import (
     QueuedNotifier,
     QueuedSendError,
     QueuedTrade,
+    UnlimitedWritePlace,
+    WritePlace,
 )
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
@@ -139,6 +141,10 @@ class RecordingQueuedNotifier(QueuedNotifier[list[QueuedTrade]]):
         # Parts that were prepared and not released yet.
         self.held_part_count = 0
         self.tests: list[str] = []
+        # Used up one per place that is asked for.
+        self.place_errors: list[Exception] = []
+        self.place_request_count = 0
+        self.are_rows_counted = True
 
     @property
     def destination(self) -> str:
@@ -148,8 +154,18 @@ class RecordingQueuedNotifier(QueuedNotifier[list[QueuedTrade]]):
     def written_order_ids(self) -> list[str]:
         return [order_id for part in self.written for order_id in part]
 
+    @property
+    def counts_rows(self) -> bool:
+        return self.are_rows_counted
+
+    def take_write_place(self) -> WritePlace:
+        self.place_request_count += 1
+        if self.place_errors:
+            raise self.place_errors.pop(0)
+        return UnlimitedWritePlace()
+
     def prepare_part(
-        self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+        self, trades: Sequence[QueuedTrade], *, place: WritePlace, limit_s: float | None = None,
     ) -> list[QueuedTrade]:
         if limit_s is None:
             self.prepared.append(order_ids(trades))

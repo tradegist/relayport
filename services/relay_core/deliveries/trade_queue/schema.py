@@ -14,6 +14,7 @@ TRADE_QUEUE_TABLES = frozenset({
     "trade_queue_direct_sends",
     "trade_queue_notifiers",
     "trade_queue_emails",
+    "trade_queue_row_counts",
     "user_code_runs",
 })
 
@@ -76,7 +77,8 @@ def create_trade_queue_schema(conn: sqlite3.Connection) -> None:
     # What the queue knows about a notifier as a whole.
     #   try_round  — goes up when the owner saves the notifier: a failure of
     #       an attempt that began before the save does not delay the next try.
-    #   held_until, hold_cause — none of its trades is tried before then.
+    #   held_until, hold_cause — none of its trades is tried before then: after
+    #       a failure, or because it waits for a turn or a limit.
     #   hold_failure_count — failures in a row that held it back.
     #   last_failure_at — when a write for it last failed, for any cause.
     conn.execute(
@@ -102,6 +104,16 @@ def create_trade_queue_schema(conn: sqlite3.Connection) -> None:
         "  kind TEXT NOT NULL,"
         "  sent_at INTEGER NOT NULL,"
         "  PRIMARY KEY (owner_id, notifier_id, kind)"
+        ")"
+    )
+    # How many rows each owner wrote in a minute of the clock, for the limit per
+    # hour. Counted before the write, and given back when nothing was written.
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS trade_queue_row_counts ("
+        "  owner_id TEXT NOT NULL,"
+        "  counted_minute INTEGER NOT NULL,"
+        "  row_count INTEGER NOT NULL,"
+        "  PRIMARY KEY (owner_id, counted_minute)"
         ")"
     )
     # One row per run of a user's code for a delivery. Sizes, times and the

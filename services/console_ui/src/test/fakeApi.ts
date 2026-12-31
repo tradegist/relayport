@@ -90,6 +90,7 @@ export function makeGoogleSheetNotifier(
     },
     lastProblem: null,
     waitingTradeCount: 0,
+    limitWait: null,
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
     ...overrides,
@@ -191,7 +192,9 @@ export class FakeApi {
    * What a try of the waiting trades changes on a Google Sheet notifier, as its
    * answer shows it. Nothing by default: the try shows no outcome in time.
    */
-  outcomeOfTry: Partial<Pick<GoogleSheetNotifier, "lastProblem" | "waitingTradeCount">> = {};
+  outcomeOfTry: Partial<
+    Pick<GoogleSheetNotifier, "lastProblem" | "waitingTradeCount" | "limitWait">
+  > = {};
   readonly calls: Call[] = [];
   private readonly canned = new Map<string, Canned>();
   private readonly held = new Map<string, Promise<void>>();

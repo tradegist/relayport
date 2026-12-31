@@ -27,6 +27,7 @@ export type {
   LoginRequest,
   NotifierCreate,
   NotifierDeliverySummary,
+  NotifierLimitWait,
   NotifierListResponse,
   NotifierPatch,
   NotifierProblem,
@@ -58,4 +59,5 @@ export type {
   WebhookSecretsPatch,
   WebhookSecretsView,
   WebhookSettings,
+  WriteLimit,
 } from "./types";

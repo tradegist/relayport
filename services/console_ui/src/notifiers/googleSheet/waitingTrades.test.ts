@@ -84,6 +84,14 @@ describe("what became of a try of the waiting trades", () => {
     );
   });
 
+  it("waits for a limit when one keeps it from being made", () => {
+    const limitWait = { limit: "rows_per_hour", until: "2026-06-01T13:00:00Z" } as const;
+    expect(findTryOutcome(before, after({ limitWait }))).toBe("waitsForLimit");
+    expect(findTryOutcome(before, after({ limitWait, lastProblem: null }))).toBe("waitsForLimit");
+    // A part was written first.
+    expect(findTryOutcome(before, after({ limitWait, waitingTradeCount: 5 }))).toBe("beingWritten");
+  });
+
   it("has a sentence for each", () => {
     expect(describeTryOutcome("written")).toBe("The waiting trades were written.");
     expect(describeTryOutcome("failedAgain")).toBe("Tried again, and it failed again.");

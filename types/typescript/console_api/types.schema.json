@@ -371,6 +371,16 @@
             }
           ]
         },
+        "limitWait": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifierLimitWait"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "createdAt": {
           "type": "string"
         },
@@ -387,6 +397,7 @@
         "settings",
         "lastProblem",
         "waitingTradeCount",
+        "limitWait",
         "createdAt",
         "updatedAt"
       ],
@@ -437,6 +448,24 @@
         "sheetName"
       ],
       "title": "GoogleSheetSettings",
+      "type": "object"
+    },
+    "NotifierLimitWait": {
+      "additionalProperties": false,
+      "description": "The limit that a notifier's trades wait for. Nothing is wrong.",
+      "properties": {
+        "limit": {
+          "$ref": "#/$defs/WriteLimit"
+        },
+        "until": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "limit",
+        "until"
+      ],
+      "title": "NotifierLimitWait",
       "type": "object"
     },
     "NotifierProblem": {
@@ -1703,6 +1732,13 @@
       "title": "ConsoleErrorResponse",
       "type": "object"
     },
+    "WriteLimit": {
+      "enum": [
+        "rows_per_hour",
+        "writes_per_minute"
+      ],
+      "type": "string"
+    },
     "NotifierType": {
       "enum": [
         "google_sheet",
@@ -1846,6 +1882,9 @@
     },
     {
       "$ref": "#/$defs/Source"
+    },
+    {
+      "$ref": "#/$defs/WriteLimit"
     }
   ]
 }

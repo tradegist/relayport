@@ -13,19 +13,22 @@ and the threads of ``asyncio.to_thread`` are the ones polls and the API use.
 Writing a part:
 
     1. The notifier is read as it is stored now.
-    2. ``prepare_part`` builds what will be sent. Nothing leaves the relay.
-    3. ``begin_send`` commits that the part is about to be sent.
-    4. ``write_part`` sends it: the only step with an effect outside.
-    5. The outcome is committed: the part deleted and its trades counted, or
+    2. The limits are checked: the place of a write, then the owner's rows of
+       the hour. Over one, the whole notifier waits until there is room, and
+       nothing was run or asked for it.
+    3. ``prepare_part`` builds what will be sent. Nothing leaves the relay.
+    4. ``begin_send`` commits that the part is about to be sent.
+    5. ``write_part`` sends it: the only step with an effect outside.
+    6. The outcome is committed: the part deleted and its trades counted, or
        the failure recorded.
 
-Whatever comes after step 2, ``release_part`` gives back what it took. A
+Whatever comes after step 3, ``release_part`` gives back what it took. A
 failure that says "at once" (a token that ended a moment ago) has the steps
 from 2 on done once more, with a commit of its own before the second write.
 
-A crash between 3 and 5 leaves a part that says "a send got no answer".
+A crash between 4 and 6 leaves a part that says "a send got no answer".
 Nobody can know whether it was written, so it is sent again, and after
-``MAX_UNANSWERED_SENDS`` in a row it is given up. A commit of step 5 that
+``MAX_UNANSWERED_SENDS`` in a row it is given up. A commit of step 6 that
 fails is repeated until it succeeds, while the owner stays claimed: sending
 that owner's next part first could write this one twice.
 """
@@ -36,6 +39,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import TypeVar
 
 from relay_core.encryption.stored_value import StoredValueError
@@ -46,6 +50,7 @@ from relay_core.notifier.queued_notifier import (
     QueuedNotifier,
     QueuedSendError,
     QueuedTrade,
+    WritePlace,
 )
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
@@ -53,7 +58,12 @@ from relay_core.versioned_db import SchemaVersionError
 
 from ..store import DeliveryKey, connect
 from .alerts import first_failure_email, send_owner_email_if_due, tell_host_of_server_failure
-from .all_owners import UNREADABLE_ERROR, DueNotifier, list_due_notifiers_of_all_owners
+from .all_owners import (
+    UNREADABLE_ERROR,
+    DueNotifier,
+    find_next_wait_end_of_all_owners,
+    list_due_notifiers_of_all_owners,
+)
 from .limits import (
     FIRST_FAILURE_EMAIL_INTERVAL_S,
     MAX_UNANSWERED_SENDS,
@@ -86,6 +96,20 @@ _DUE_DELIVERIES_PER_LOOK = 200
 _COMMIT_RETRY_DELAY_S = 2.0
 
 _ResultT = TypeVar("_ResultT")
+
+
+@dataclass(frozen=True, slots=True)
+class _PartResult:
+    """What became of one try of a part."""
+
+    # It can be prepared and written once more at once.
+    may_try_again: bool = False
+    # It was written, or nobody knows: its rows stay counted.
+    may_be_written: bool = False
+
+
+_NOT_WRITTEN = _PartResult()
+_MAY_BE_WRITTEN = _PartResult(may_be_written=True)
 
 
 class OwnerTurnLog:
@@ -180,12 +204,25 @@ class TradeQueueWorker:
                 log.error("Trade queue: a look for due trades failed (%s)", type(exc).__name__)
                 did_work = False
             if not did_work:
-                self._wake.wait(self._look_interval_s)
+                self._wake.wait(self._time_to_next_look_s())
                 self._wake.clear()
                 if self._is_stopping.is_set():
                     # The wake of ``stop`` is for every thread: one that was
                     # looking when this one cleared it has not seen it yet.
                     self._wake.set()
+
+    def _time_to_next_look_s(self) -> float:
+        """How long to wait when nothing is due: less when a turn or a limit ends sooner."""
+        try:
+            now = self._clock()
+            with connect() as conn:
+                wait_end = find_next_wait_end_of_all_owners(conn, int(now))
+        except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+            log.error("Trade queue: the next wait cannot be read (%s)", type(exc).__name__)
+            return self._look_interval_s
+        if wait_end is None:
+            return self._look_interval_s
+        return min(self._look_interval_s, max(wait_end - now, 0.0))
 
     # ── One turn ─────────────────────────────────────────────────────
 
@@ -367,31 +404,122 @@ class TradeQueueWorker:
             for trade in part.trades
         ]
         try:
-            prepared = notifier.prepare_part(trades)
+            result = self._write_part_within_limits(
+                queue, notifier, delivery, part, trades, owner_id, try_round,
+                is_second_try=is_second_try,
+            )
         except PartMustWaitError as wait:
-            queue.postpone_delivery(
-                key, until=int(self._clock()) + math.ceil(wait.wait_s), try_round=try_round,
+            # The whole notifier: its next delivery would wait for the same.
+            now = self._clock()
+            queue.hold_for_wait(
+                key.notifier_id, cause=wait.reached_limit or "turn",
+                until=math.ceil(now + wait.wait_s), try_round=try_round, now=int(now),
             )
             return
+        if result.may_try_again:
+            self._write_one_part(queue, notifier, delivery, try_round, is_second_try=True)
+
+    def _write_part_within_limits(
+        self,
+        queue: OwnedTradeQueue,
+        notifier: QueuedNotifier[PreparedPartT],
+        delivery: WaitingDelivery,
+        part: StoredPart,
+        trades: list[QueuedTrade],
+        owner_id: OwnerId,
+        try_round: int,
+        *,
+        is_second_try: bool,
+    ) -> _PartResult:
+        """Write the part within the limits: the place of a write, then the owner's rows.
+
+        A place that cannot be taken for another reason than a limit is
+        recorded as a failure of the part. A place that was taken is released
+        whatever happens. The rows, which only a notifier that counts them
+        takes, are given back when it is known that none was written: after a
+        result that says so, and when the part must wait. Any other error
+        leaves them counted.
+
+        Raises:
+            PartMustWaitError: A limit is reached or a turn did not come, or
+                the destination refused the write because of a limit. Nothing
+                was written.
+        """
+        try:
+            place = notifier.take_write_place()
         except QueuedSendError as error:
             self._record_failure(queue, owner_id, delivery, error, try_round)
-            return
+            return _NOT_WRITTEN
+        try:
+            if not notifier.counts_rows:
+                return self._prepare_and_write(
+                    queue, notifier, delivery, part, trades, place, owner_id, try_round,
+                    is_second_try=is_second_try,
+                )
+            counted_at = int(self._clock())
+            room_at = queue.count_rows(len(trades), now=counted_at)
+            if room_at is not None:
+                raise PartMustWaitError(room_at - counted_at, reached_limit="rows_per_hour")
+            # The rows go back only when it is known that none was written.
+            # Any other error leaves them counted: the part may be written.
+            try:
+                result = self._prepare_and_write(
+                    queue, notifier, delivery, part, trades, place, owner_id, try_round,
+                    is_second_try=is_second_try,
+                )
+            except PartMustWaitError:
+                self._give_back_rows(queue, delivery.key, len(trades), counted_at)
+                raise
+            if not result.may_be_written:
+                self._give_back_rows(queue, delivery.key, len(trades), counted_at)
+            return result
+        finally:
+            place.release()
+
+    def _give_back_rows(
+        self, queue: OwnedTradeQueue, key: DeliveryKey, row_count: int, counted_at: int,
+    ) -> None:
+        try:
+            queue.give_back_rows(row_count, counted_at=counted_at)
+        except sqlite3.Error as exc:
+            log.error(
+                "Delivery %s: rows that were not written stay counted for an hour (%s)",
+                key.delivery_id, type(exc).__name__,
+            )
+
+    def _prepare_and_write(
+        self,
+        queue: OwnedTradeQueue,
+        notifier: QueuedNotifier[PreparedPartT],
+        delivery: WaitingDelivery,
+        part: StoredPart,
+        trades: list[QueuedTrade],
+        place: WritePlace,
+        owner_id: OwnerId,
+        try_round: int,
+        *,
+        is_second_try: bool,
+    ) -> _PartResult:
+        try:
+            prepared = notifier.prepare_part(trades, place=place)
+        except PartMustWaitError:
+            raise
+        except QueuedSendError as error:
+            self._record_failure(queue, owner_id, delivery, error, try_round)
+            return _NOT_WRITTEN
         except Exception as exc:
             self._record_failure(queue, owner_id, delivery, QueuedSendError(
                 "prepare_part raised unexpectedly", reason=type(exc).__name__,
                 outcome="not_sent", cause="trade",
             ), try_round)
-            return
-
+            return _NOT_WRITTEN
         try:
-            may_try_again = self._write_prepared_part(
+            return self._write_prepared_part(
                 queue, notifier, delivery, part, prepared, owner_id, try_round,
                 is_second_try=is_second_try,
             )
         finally:
             notifier.release_part(prepared)
-        if may_try_again:
-            self._write_one_part(queue, notifier, delivery, try_round, is_second_try=True)
 
     def _write_prepared_part(
         self,
@@ -404,19 +532,27 @@ class TradeQueueWorker:
         try_round: int,
         *,
         is_second_try: bool,
-    ) -> bool:
-        """Send a part and commit what became of it. True when it is to be tried again now."""
+    ) -> _PartResult:
+        """Send a part and commit what became of it.
+
+        Raises:
+            PartMustWaitError: The destination says that a limit is reached.
+                It did not take the part.
+        """
         key = delivery.key
         if self._is_stopping.is_set():
-            return False
+            return _NOT_WRITTEN
         if not queue.begin_send(
             key, part.part_number,
             seen_unanswered_send_count=part.unanswered_send_count, now=int(self._clock()),
         ):
             # Ended, expired or begun by another process since it was read.
-            return False
+            return _NOT_WRITTEN
         try:
             notifier.write_part(prepared)
+        except PartMustWaitError:
+            self._record_send_end(owner_id, key, part, "refused")
+            raise
         except QueuedSendError as error:
             if error.can_retry_now and error.outcome != "no_answer" and not is_second_try:
                 self._record_send_end(owner_id, key, part, error.outcome)
@@ -424,16 +560,16 @@ class TradeQueueWorker:
                     "Delivery %s: notifier %s tries a part once more (%s)",
                     key.delivery_id, key.notifier_id, error.reason,
                 )
-                return True
+                return _PartResult(may_try_again=True)
             self._end_failed_send(queue, owner_id, delivery, part, error, try_round)
-            return False
+            return _MAY_BE_WRITTEN if error.outcome == "no_answer" else _NOT_WRITTEN
         except Exception as exc:
             # Nothing says that the request did not leave.
             self._end_failed_send(queue, owner_id, delivery, part, QueuedSendError(
                 "write_part raised unexpectedly", reason=type(exc).__name__,
                 outcome="no_answer", cause="destination",
             ), try_round)
-            return False
+            return _MAY_BE_WRITTEN
 
         now = int(self._clock())
         self._commit_until_done(
@@ -445,7 +581,7 @@ class TradeQueueWorker:
             "Delivery %s: part %d written by notifier %s (%d trade(s))",
             key.delivery_id, part.part_number, key.notifier_id, len(part.trades),
         )
-        return False
+        return _MAY_BE_WRITTEN
 
     def _read_first_part(self, queue: OwnedTradeQueue, key: DeliveryKey) -> StoredPart | None:
         part_number = queue.find_first_part_number(key)

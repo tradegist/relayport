@@ -221,3 +221,34 @@ describe("describeNotDelivered", () => {
     expect(describeNotDelivered(failing)).toBeNull();
   });
 });
+
+describe("trades that wait for a limit", () => {
+  const limitWait = { limit: "writes_per_minute", until: LAST_AT } as const;
+  const waiting = makeGoogleSheetNotifier({ limitWait, waitingTradeCount: 40 });
+
+  it.each([
+    ["delivered", { s1: summary() }],
+    ["nothing", {}],
+    ["skipped ones only", { s1: summary({ lastState: null, lastAt: null }) }],
+  ])("are waiting after %s", (_name, summaries) => {
+    const status = findStatus(waiting, summaries);
+    expect(status.kind).toBe("waiting");
+    expect(deliveryStatusLabel(status.kind)).toBe("Waiting");
+    expect(describeDeliveryStatus(status, "")).toBe(
+      "40 trades wait. Too many rows were sent in the last minute.",
+    );
+  });
+
+  it("do not hide a failure, a pause or an unknown state", () => {
+    expect(findStatus(waiting, { s1: summary({ lastState: "failed" }) }).kind).toBe("failing");
+    expect(findStatus(waiting, { s1: summary({ lastState: "retrying" }) }).kind).toBe("retrying");
+    expect(findStatus(waiting, { s1: summary({ retryingCount: 1 }) }).kind).toBe("retrying");
+    expect(findStatus({ ...waiting, enabled: false }, { s1: summary() }).kind).toBe("paused");
+    expect(findStatus(waiting, null).kind).toBe("unknown");
+  });
+
+  it("still count the deliveries that were lost", () => {
+    const status = findStatus(waiting, { s1: summary({ notDeliveredLast24hCount: 2 }) });
+    expect(describeNotDelivered(status)).toBe("2 lost deliveries in the last 24 h");
+  });
+});

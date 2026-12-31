@@ -68,6 +68,7 @@ _READABLE = {
         "hold_failure_count", "first_failure_at", "last_failure_at", "last_success_at",
     },
     "trade_queue_emails": {"owner_id", "notifier_id", "kind", "sent_at"},
+    "trade_queue_row_counts": {"owner_id", "counted_minute", "row_count"},
     "user_code_runs": {
         "owner_id", "notifier_id", "ran_at", "trade_count", "request_bytes", "waited_ms",
         "ran_ms", "outcome",

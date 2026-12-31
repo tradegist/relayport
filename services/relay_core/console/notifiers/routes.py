@@ -45,7 +45,7 @@ from relay_core.deliveries.trade_queue.notifier_changes import (
     try_waiting_trades_at_once,
     try_waiting_trades_on_request,
 )
-from relay_core.deliveries.trade_queue.store import LastProblem, OwnedTradeQueue
+from relay_core.deliveries.trade_queue.store import LastProblem, LimitWait, OwnedTradeQueue
 from relay_core.encryption.stored_value import StoredValueError
 from relay_core.notifier.base_record import NotifierType
 from relay_core.notifier.debug_inbox import debug_webhook_url
@@ -80,6 +80,7 @@ from ..api import (
 from ..auth.middleware import get_signed_in_owner_id
 from ..models import (
     NotifierDeliverySummary,
+    NotifierLimitWait,
     NotifierListResponse,
     NotifierProblem,
     NotifierTestResult,
@@ -159,6 +160,10 @@ def _to_notifier_problem(problem: LastProblem) -> NotifierProblem:
     )
 
 
+def _to_limit_wait(wait: LimitWait | None) -> NotifierLimitWait | None:
+    return None if wait is None else NotifierLimitWait(limit=wait.limit, until=to_iso(wait.until))
+
+
 def _read_queue_statuses_sync(
     owner_id: OwnerId,
     records: Collection[NotifierRecord],
@@ -183,9 +188,14 @@ def _read_queue_statuses_sync(
                     queue.find_last_problem(notifier_id) if includes_server_problem
                     else queue.find_last_delivery_problem(notifier_id)
                 )
+                waiting_trade_count = queue.count_waiting_trades(notifier_id)
                 statuses[notifier_id] = TradeQueueStatus(
                     last_problem=None if problem is None else _to_notifier_problem(problem),
-                    waiting_trade_count=queue.count_waiting_trades(notifier_id),
+                    waiting_trade_count=waiting_trade_count,
+                    # A hold can outlast the trades that waited.
+                    limit_wait=None if waiting_trade_count == 0 else _to_limit_wait(
+                        queue.find_limit_wait(notifier_id, now=int(time.time())),
+                    ),
                 )
     except (sqlite3.Error, OSError, SchemaVersionError, StoredValueError):
         log.exception("Console: cannot read the trade queue from the deliveries db")
@@ -220,6 +230,8 @@ def _shows_outcome_of_try(before: TradeQueueStatus, now: TradeQueueStatus) -> bo
         now.waiting_trade_count == 0
         # A part was written.
         or now.waiting_trade_count < before.waiting_trade_count
+        # A limit keeps the try from being made for now.
+        or now.limit_wait is not None
         # It failed again, or what had failed no longer waits.
         or now.last_problem != before.last_problem
     )

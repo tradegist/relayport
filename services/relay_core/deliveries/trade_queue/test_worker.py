@@ -9,6 +9,7 @@ from unittest.mock import patch
 from relay_core.deliveries.store import DeliveryKey, connect
 from relay_core.deliveries.trade_queue.limits import (
     LAST_RETRY_DELAY_S,
+    MAX_ROWS_PER_HOUR,
     MAX_UNANSWERED_SENDS,
     NOT_SENDABLE_RETRY_DELAY_S,
     SERVER_FAILURE_RETRY_DELAY_S,
@@ -39,6 +40,7 @@ from relay_core.notifier.queued_notifier import (
     PartMustWaitError,
     QueuedSendError,
     QueuedTrade,
+    WritePlace,
 )
 from relay_core.notifier.webhook.notifier import WebhookConfig, WebhookNotifier
 from relay_core.owner_id import OwnerId
@@ -414,8 +416,12 @@ class TestFailures(_WorkerTestCase):
         self.notifier.prepare_errors = [PartMustWaitError(12.5)]
         key = self.queue(self.notifier, make_trades(2))
         self.worker.work_once()
-        row = self.delivery(key)
-        self.assertEqual((row["failure_count"], row["next_attempt_at"]), (0, NOW + 13))
+        self.assertEqual(self.delivery(key)["failure_count"], 0)
+        with connect() as conn:
+            state = OwnedTradeQueue(conn, OWNER).get_notifier_state("q1")
+        self.assertEqual(
+            (state.held_until, state.hold_cause, state.hold_failure_count), (NOW + 13, "turn", 0),
+        )
         self.assertEqual(self.parts(key)[0]["unanswered_send_count"], 0)
         self.assertEqual(self.emails, [])
         self.clock.advance(13)
@@ -593,13 +599,14 @@ class TestNotifierThatChanged(_WorkerTestCase):
 
         class _OvertakenNotifier(RecordingQueuedNotifier):
             def prepare_part(
-                self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+                self, trades: Sequence[QueuedTrade], *, place: WritePlace,
+                limit_s: float | None = None,
             ) -> list[QueuedTrade]:
                 with connect() as conn:
                     OwnedTradeQueue(conn, OWNER).begin_send(
                         key, 0, seen_unanswered_send_count=0, now=NOW,
                     )
-                return super().prepare_part(trades, limit_s=limit_s)
+                return super().prepare_part(trades, place=place, limit_s=limit_s)
 
         overtaken = self.stored.save(_OvertakenNotifier("q1"))
         self.worker.work_once()
@@ -878,10 +885,11 @@ class TestThreads(_WorkerTestCase):
 
         class _StoppedWhilePreparing(RecordingQueuedNotifier):
             def prepare_part(
-                self, trades: Sequence[QueuedTrade], *, limit_s: float | None = None,
+                self, trades: Sequence[QueuedTrade], *, place: WritePlace,
+                limit_s: float | None = None,
             ) -> list[QueuedTrade]:
                 worker.stop(0)
-                return super().prepare_part(trades, limit_s=limit_s)
+                return super().prepare_part(trades, place=place, limit_s=limit_s)
 
         stopped = self.stored.save(_StoppedWhilePreparing("q1"))
         key = self.queue(stopped, make_trades(2))
@@ -897,3 +905,256 @@ class TestThreads(_WorkerTestCase):
                 worker.start()
         finally:
             worker.stop(5)
+
+
+def _over_the_limit(wait_s: float = 40.0) -> PartMustWaitError:
+    return PartMustWaitError(wait_s, reached_limit="writes_per_minute")
+
+
+class TestLimits(_WorkerTestCase):
+    def _row_count(self, owner_id: OwnerId = OWNER) -> int:
+        with connect() as conn:
+            (count,) = conn.execute(
+                "SELECT COALESCE(SUM(row_count), 0) FROM trade_queue_row_counts"
+                " WHERE owner_id = ?", (owner_id,),
+            ).fetchone()
+        return int(count)
+
+    def _use_rows(self, row_count: int) -> None:
+        with connect() as conn:
+            self.assertIsNone(
+                OwnedTradeQueue(conn, OWNER).count_rows(row_count, now=int(self.clock())),
+            )
+
+    def test_200_deliveries_over_a_limit_cost_one_look_and_no_run_of_the_code(self) -> None:
+        for number in range(1, 201):
+            self.queue(self.notifier, [make_trade(number)], delivery_id=f"d{number}")
+        self.notifier.place_errors = [_over_the_limit()]
+        self.assertEqual(self.work_until_idle(self.worker), 1)
+        self.assertEqual((self.notifier.place_request_count, self.notifier.prepared), (1, []))
+        self.clock.advance(39)
+        self.assertFalse(self.worker.work_once())
+        self.clock.advance(1)
+        self.work_until_idle(self.worker)
+        self.assertEqual(self.notifier.written_order_ids, _order_ids(1, 200))
+
+    def test_rows_of_the_hour_stop_the_code_from_being_run(self) -> None:
+        self._use_rows(MAX_ROWS_PER_HOUR - 30)
+        key = self.queue(self.notifier, make_trades(60))
+        self.work_until_idle(self.worker)
+        # In the middle of a delivery: what was written is remembered.
+        self.assertEqual(self.notifier.prepared, [_order_ids(1, 25)])
+        self.assertEqual(self.delivery(key)["written_trade_count"], 25)
+        with connect() as conn:
+            wait = OwnedTradeQueue(conn, OWNER).find_limit_wait("q1", now=int(self.clock()))
+        if wait is None:
+            raise AssertionError("no limit is waited for")
+        self.assertEqual((wait.limit, wait.until), ("rows_per_hour", NOW + 61 * 60))
+        self.clock.now = wait.until
+        self.work_until_idle(self.worker)
+        self.assertEqual(self.notifier.written_order_ids, _order_ids(1, 60))
+        self.assertEqual(self.delivery(key)["state"], "delivered")
+
+    def test_wait_for_a_limit_is_no_failure(self) -> None:
+        self.notifier.place_errors = [_over_the_limit(60)] * 30
+        key = self.queue(self.notifier, make_trades(2))
+        upkeep = self.make_upkeep(self.worker.turn_log)
+        for _ in range(30):
+            self.work_until_idle(self.worker)
+            upkeep.run_once()
+            self.clock.advance(60)
+        # Not even the host's email about a queue that is late.
+        self.assertEqual((self.emails, upkeep.find_late_waits_s()), ([], []))
+        row = self.delivery(key)
+        self.assertEqual((row["failure_count"], row["last_error"]), (0, None))
+        with connect() as conn:
+            queue = OwnedTradeQueue(conn, OWNER)
+            state = queue.get_notifier_state("q1")
+            self.assertIsNone(queue.find_last_problem("q1"))
+        self.assertEqual(
+            (state.first_failure_at, state.last_failure_at, state.hold_failure_count),
+            (None, None, 0),
+        )
+
+    def test_trades_that_expire_meanwhile_are_reported_as_ever(self) -> None:
+        notifier = self.stored.save(RecordingQueuedNotifier("q1", keep_unsent_days=1))
+        notifier.place_errors = [_over_the_limit(2 * DAY_S)]
+        key = self.queue(notifier, make_trades(2))
+        self.worker.work_once()
+        self.clock.advance(DAY_S)
+        self.make_upkeep().run_once()
+        self.assertEqual(self.delivery(key)["state"], "failed")
+        self.assertEqual(len(self.emails), 1)
+
+    def test_only_what_may_be_written_counts_as_rows(self) -> None:
+        cases: list[tuple[Exception | None, int]] = [
+            (None, 2), (send_failure("no_answer", "destination"), 2),
+            (send_failure("refused"), 0), (send_failure("not_sent"), 0),
+            (_over_the_limit(), 0), (RuntimeError("bug"), 2),
+        ]
+        for number, (error, expected) in enumerate(cases):
+            with self.subTest(error=error):
+                notifier = self.stored.save(RecordingQueuedNotifier(f"n{number}"))
+                notifier.write_errors = [] if error is None else [error]
+                before = self._row_count()
+                self.queue(notifier, make_trades(2))
+                self.worker.work_once()
+                self.assertEqual(self._row_count() - before, expected)
+
+    def test_rows_are_given_back_when_nothing_is_sent(self) -> None:
+        for error in (send_failure("not_sent", "code"), PartMustWaitError(5), RuntimeError("bug")):
+            self.notifier.prepare_errors.append(error)
+        self.queue(self.notifier, make_trades(2))
+        for _ in range(3):
+            self.worker.work_once()
+            self.assertEqual(self._row_count(), 0)
+            self.clock.advance(DAY_S // 4)
+
+    def test_error_after_the_write_leaves_the_rows_counted(self) -> None:
+        cases: list[tuple[Exception | None, str]] = [
+            (None, "record_notifier_success"),
+            (send_failure("no_answer", "destination"), "record_failure"),
+        ]
+        for number, (error, failing_record) in enumerate(cases):
+            with self.subTest(failing_record):
+                notifier = self.stored.save(RecordingQueuedNotifier(f"n{number}"))
+                notifier.write_errors = [] if error is None else [error]
+                before = self._row_count()
+                self.queue(notifier, make_trades(2))
+                with patch.object(
+                    OwnedTradeQueue, failing_record,
+                    side_effect=sqlite3.OperationalError("database is locked"),
+                ):
+                    self.worker.work_once()
+                self.assertEqual(len(notifier.write_attempts), 1)
+                self.assertEqual(self._row_count() - before, 2)
+
+    def test_second_try_takes_another_place_and_the_same_rows(self) -> None:
+        self.notifier.write_errors = [QueuedSendError(
+            "x", reason="HTTP 401", outcome="refused", cause="destination", can_retry_now=True,
+        )]
+        self.queue(self.notifier, make_trades(2))
+        self.worker.work_once()
+        self.assertEqual(self.notifier.written, [_order_ids(1, 2)])
+        self.assertEqual((self.notifier.place_request_count, self._row_count()), (2, 2))
+
+    def test_destination_that_refuses_for_a_limit_holds_the_notifier_and_loses_nothing(
+        self,
+    ) -> None:
+        self.notifier.write_errors = [_over_the_limit(60)] * 5
+        key = self.queue(self.notifier, make_trades(2))
+        for _ in range(5):
+            self.work_until_idle(self.worker)
+            # Five refusals in a row: none counts as a send without an answer.
+            self.assertEqual(self.parts(key)[0]["unanswered_send_count"], 0)
+            self.assertEqual((self.emails, self.delivery(key)["failure_count"]), ([], 0))
+            self.assertEqual(self.notifier.held_part_count, 0)
+            self.clock.advance(60)
+        self.work_until_idle(self.worker)
+        self.assertEqual(self.notifier.written, [_order_ids(1, 2)])
+
+    def test_debug_inbox_gets_rows_without_a_count(self) -> None:
+        self.notifier.are_rows_counted = False
+        self._use_rows(MAX_ROWS_PER_HOUR)
+        self.queue(self.notifier, make_trades(30))
+        self.work_until_idle(self.worker)
+        self.assertEqual(len(self.notifier.written_order_ids), 30)
+        self.assertEqual(self._row_count(), MAX_ROWS_PER_HOUR)
+
+    def test_replay_counts_as_rows(self) -> None:
+        self.queue(self.notifier, make_trades(2))
+        self.queue(self.notifier, make_trades(2), replay_id="again")
+        self.work_until_idle(self.worker)
+        self.assertEqual(self._row_count(), 4)
+
+    def test_restart_keeps_the_rows_of_the_hour(self) -> None:
+        self._use_rows(MAX_ROWS_PER_HOUR)
+        self.queue(self.notifier, make_trades(1))
+        self.make_worker().work_once()
+        self.assertEqual(self.notifier.prepared, [])
+
+    def test_owner_over_a_limit_does_not_hold_up_another(self) -> None:
+        others = self.stored.save(RecordingQueuedNotifier("q9", owner_id=OTHER_OWNER))
+        self._use_rows(MAX_ROWS_PER_HOUR)
+        self.queue(self.notifier, make_trades(30))
+        self.queue(others, make_trades(30))
+        self.work_until_idle(self.worker)
+        self.assertEqual((self.notifier.written, len(others.written_order_ids)), ([], 30))
+
+    def test_two_notifiers_of_an_owner_share_the_hour(self) -> None:
+        second = self.stored.save(RecordingQueuedNotifier("q2"))
+        self._use_rows(MAX_ROWS_PER_HOUR - 25)
+        self.queue(self.notifier, make_trades(25))
+        self.queue(second, make_trades(25))
+        self.work_until_idle(self.worker)
+        self.assertEqual(len(self.notifier.written) + len(second.written), 1)
+
+    def test_save_has_the_limit_looked_at_again_and_does_not_pass_it(self) -> None:
+        self._use_rows(MAX_ROWS_PER_HOUR)
+        self.queue(self.notifier, make_trades(1))
+        self.work_until_idle(self.worker)
+        with connect() as conn:
+            OwnedTradeQueue(conn, OWNER).try_at_once("q1", now=int(self.clock()))
+        self.assertTrue(self.worker.work_once())
+        self.assertFalse(self.worker.work_once())
+        self.assertEqual(self.notifier.prepared, [])
+
+    def test_threads_look_again_when_the_wait_ends_not_later(self) -> None:
+        worker = self.make_worker(look_interval_s=30)
+        self.assertEqual(worker._time_to_next_look_s(), 30)
+        self.notifier.place_errors = [_over_the_limit(8)]
+        self.queue(self.notifier, make_trades(1))
+        worker.work_once()
+        self.assertEqual(worker._time_to_next_look_s(), 8)
+        self.clock.advance(7.5)
+        self.assertEqual(worker._time_to_next_look_s(), 0.5)
+
+    def test_wait_that_cannot_be_read_leaves_the_usual_time_between_looks(self) -> None:
+        worker = self.make_worker(look_interval_s=30)
+        self.notifier.place_errors = [_over_the_limit(8)]
+        self.queue(self.notifier, make_trades(1))
+        worker.work_once()
+        with patch(
+            "relay_core.deliveries.trade_queue.worker.find_next_wait_end_of_all_owners",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            self.assertEqual(worker._time_to_next_look_s(), 30)
+        self.assertEqual(
+            [line for line in self.log_lines if "the next wait" in line],
+            [
+                "ERROR deliveries.trade_queue Trade queue: the next wait cannot be read "
+                "(OperationalError)",
+            ],
+        )
+
+    def test_rows_that_cannot_be_counted_are_not_written(self) -> None:
+        self.queue(self.notifier, make_trades(1))
+        with patch.object(
+            OwnedTradeQueue, "count_rows", side_effect=sqlite3.OperationalError("disk is full"),
+        ):
+            self.worker.work_once()
+        self.assertEqual((self.notifier.prepared, self.notifier.write_attempts), ([], []))
+
+    def test_rows_that_cannot_be_given_back_change_nothing_else(self) -> None:
+        """The failure is recorded and the wait is kept: the rows only stay counted."""
+        self.notifier.write_errors = [send_failure("refused"), _over_the_limit(40)]
+        key = self.queue(self.notifier, make_trades(2))
+        with patch.object(
+            OwnedTradeQueue, "give_back_rows",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            self.worker.work_once()
+            row = self.delivery(key)
+            self.assertEqual((row["failure_count"], row["last_error"]), (1, "HTTP 503"))
+            self.clock.advance(60)
+            self.worker.work_once()
+        with connect() as conn:
+            wait = OwnedTradeQueue(conn, OWNER).find_limit_wait("q1", now=int(self.clock()))
+        if wait is None:
+            raise AssertionError("no limit is waited for")
+        self.assertEqual((wait.limit, wait.until), ("writes_per_minute", NOW + 100))
+        self.assertEqual((self.delivery(key)["failure_count"], self._row_count()), (1, 4))
+        self.assertEqual(
+            sum("stay counted for an hour (OperationalError)" in line for line in self.log_lines),
+            2,
+        )

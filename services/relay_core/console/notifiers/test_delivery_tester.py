@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import sqlite3
 import unittest
 from collections.abc import Iterator
 from typing import Any
@@ -12,6 +13,19 @@ from unittest.mock import MagicMock, patch
 import httpx
 
 from relay_core.console.notifiers.delivery_tester import send_test
+from relay_core.deliveries.store import connect
+from relay_core.deliveries.trade_queue.limits import MAX_ROWS_PER_HOUR
+from relay_core.deliveries.trade_queue.store import OwnedTradeQueue
+from relay_core.deliveries.trade_queue.test_support import (
+    NOW,
+    OTHER_OWNER,
+    OWNER,
+    OWNER_DETAIL,
+    FakeClock,
+    QueueTestCase,
+    RecordingQueuedNotifier,
+    send_failure,
+)
 from relay_core.notifier.webhook.record import WebhookRecord
 from relay_core.notifier.webhook.settings import WebhookSecrets, WebhookSettings
 from relay_core.owner_id import OwnerId
@@ -115,6 +129,81 @@ class TestSendTest(unittest.TestCase):
         with _env({}):
             send_test(_record(), "ibkr", RelayId("ibkr"))
         mock_alert.assert_not_called()
+
+
+class TestTestRow(QueueTestCase):
+    """A test of a notifier that writes rows: it counts as one row of its owner's hour."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.notifier = RecordingQueuedNotifier("n1")
+        built = patch(
+            "relay_core.console.notifiers.delivery_tester.build_notifier",
+            return_value=self.notifier,
+        )
+        built.start()
+        self.addCleanup(built.stop)
+
+    def _send_test(self, *, now: int = NOW) -> tuple[bool, str]:
+        result = send_test(_record(), "ibkr", RelayId("ibkr"), clock=FakeClock(now))
+        return result.ok, result.detail
+
+    def _use_rows(self, row_count: int, owner_id: OwnerId = OWNER) -> None:
+        with connect() as conn:
+            OwnedTradeQueue(conn, owner_id).count_rows(row_count, now=NOW)
+
+    def test_last_row_of_the_hour_and_the_one_after(self) -> None:
+        self._use_rows(MAX_ROWS_PER_HOUR - 1)
+        self.assertEqual(self._send_test(), (True, "Delivered"))
+        self.assertEqual(self._send_test(now=NOW + 49 * 60 + 1), (
+            False, "Not added: at most 1,000 rows are written per hour. Try again in 12 minutes",
+        ))
+        self.assertEqual(
+            self._send_test(now=NOW + 60 * 60 + 30)[1][-len("Try again in 1 minute"):],
+            "Try again in 1 minute",
+        )
+        self.assertEqual(len(self.notifier.tests), 1)
+        self.assertEqual(self._send_test(now=NOW + 61 * 60), (True, "Delivered"))
+
+    def test_another_owners_rows_do_not_count(self) -> None:
+        self._use_rows(MAX_ROWS_PER_HOUR, OTHER_OWNER)
+        self.assertEqual(self._send_test(), (True, "Delivered"))
+
+    def test_row_that_was_not_written_does_not_count(self) -> None:
+        for error, left_count in (
+            (send_failure("refused"), 1), (send_failure("not_sent"), 1),
+            (send_failure("no_answer"), 0),
+        ):
+            with self.subTest(outcome=error.outcome):
+                self.execute("DELETE FROM trade_queue_row_counts")
+                self._use_rows(MAX_ROWS_PER_HOUR - 1)
+                self.notifier.write_errors = [error]
+                self.assertFalse(self._send_test()[0])
+                self.assertEqual(self._send_test()[0], left_count == 1)
+
+    def test_debug_inbox_does_not_count(self) -> None:
+        self.notifier.are_rows_counted = False
+        self._use_rows(MAX_ROWS_PER_HOUR)
+        self.assertEqual(self._send_test(), (True, "Delivered"))
+
+    def test_row_that_cannot_be_given_back_leaves_the_answer_as_it_is(self) -> None:
+        self._use_rows(MAX_ROWS_PER_HOUR - 1)
+        self.notifier.write_errors = [send_failure("refused")]
+        with patch.object(
+            OwnedTradeQueue, "give_back_rows",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            self.assertEqual(self._send_test(), (False, OWNER_DETAIL))
+        # The row stays counted, so the next one is over the limit.
+        self.assertIn("Not added: at most 1,000 rows", self._send_test()[1])
+        self.assertEqual(
+            sum("stays counted for an hour (OperationalError)" in line for line in self.log_lines),
+            1,
+        )
+
+
+# The tests of the imported base class run in its own module.
+del QueueTestCase
 
 
 if __name__ == "__main__":

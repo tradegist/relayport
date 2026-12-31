@@ -4,6 +4,8 @@ from relay_core.console_db.all_owners import (
     encrypt_google_connections_of_all_owners,
     encrypt_notifiers_of_all_owners,
     find_key_ids_of_all_owners,
+    list_owners_of_google_account,
+    list_owners_with_enabled_notifier,
     list_quiet_google_connections_of_all_owners,
 )
 from relay_core.console_db.connection import connect
@@ -108,3 +110,43 @@ class TestListQuietGoogleConnections(GoogleConnectionStoreTestCase):
             list_quiet_google_connections_of_all_owners(self.conn, refreshed_before=500),
             [(USER_OWNER_ID, "u1"), (ADMIN_OWNER_ID, "c1")],
         )
+
+
+class TestOwnersForTheLimits(GoogleConnectionStoreTestCase):
+    def _add_notifier(
+        self, notifier_id: str, owner_id: OwnerId, *, is_enabled: bool = True,
+        notifier_type: str = "google_sheet",
+    ) -> None:
+        OwnedNotifiers(self.conn, owner_id).insert_notifier(NotifierRow(
+            id=notifier_id, owner_id=owner_id, type=notifier_type, name=notifier_id,
+            enabled=is_enabled, relays=None, settings_json="{}", secrets_json="{}",
+            created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+        ))
+
+    def test_owners_with_an_enabled_notifier_of_the_type(self) -> None:
+        self._add_notifier("n1", ADMIN_OWNER_ID)
+        self._add_notifier("n2", ADMIN_OWNER_ID)
+        self._add_notifier("n3", USER_OWNER_ID, is_enabled=False)
+        self._add_notifier("n4", USER_OWNER_ID, notifier_type="webhook")
+        self.assertEqual(
+            list_owners_with_enabled_notifier(self.conn, "google_sheet"), {ADMIN_OWNER_ID},
+        )
+        self._add_notifier("n5", USER_OWNER_ID)
+        self.assertEqual(
+            list_owners_with_enabled_notifier(self.conn, "google_sheet"),
+            {ADMIN_OWNER_ID, USER_OWNER_ID},
+        )
+
+    def test_owners_of_an_account_whose_access_works(self) -> None:
+        save(self.conn, "c1", make_account("p1"))
+        save(self.conn, "u1", make_account("p1"), owner_id=USER_OWNER_ID)
+        save(self.conn, "c2", make_account("p2"))
+        account_hash = self.admins.find_account_hash("c1")
+        if account_hash is None:
+            raise AssertionError("no connection c1")
+        self.assertEqual(
+            list_owners_of_google_account(self.conn, account_hash),
+            {ADMIN_OWNER_ID, USER_OWNER_ID},
+        )
+        self.admins.record_ended("c1", self.refresh_token("c1"), now=250)
+        self.assertEqual(list_owners_of_google_account(self.conn, account_hash), {USER_OWNER_ID})

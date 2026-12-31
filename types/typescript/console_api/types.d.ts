@@ -39,10 +39,12 @@ export type TypesSchema =
   | NotifierType
   | RelayName
   | SampleTradeName
-  | Source;
+  | Source
+  | WriteLimit;
 export type NotifierCreate = WebhookNotifierCreate | GoogleSheetNotifierCreate;
 export type NotifierPatch = WebhookNotifierPatch | GoogleSheetNotifierPatch;
 export type NotifierView = WebhookNotifierView | GoogleSheetNotifierView;
+export type WriteLimit = "rows_per_hour" | "writes_per_minute";
 export type NotifierType = "google_sheet" | "webhook";
 export type RelayName = "ibkr" | "kraken";
 export type BuySell = "buy" | "sell";
@@ -159,6 +161,7 @@ export interface GoogleSheetNotifierView {
   settings: GoogleSheetSettings;
   lastProblem: NotifierProblem | null;
   waitingTradeCount: number | null;
+  limitWait: NotifierLimitWait | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -180,6 +183,13 @@ export interface GoogleSheetSettings {
 export interface NotifierProblem {
   message: string;
   at: string;
+}
+/**
+ * The limit that a notifier's trades wait for. Nothing is wrong.
+ */
+export interface NotifierLimitWait {
+  limit: WriteLimit;
+  until: string;
 }
 export interface NotifierListResponse {
   notifiers: (WebhookNotifierView | GoogleSheetNotifierView)[];
