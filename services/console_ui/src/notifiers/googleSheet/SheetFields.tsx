@@ -38,10 +38,12 @@ interface SheetFieldsProps {
   form: UseFormReturnType<GoogleSheetFormValues>;
   test: TestDeliveryParts;
   /**
-   * What last kept the trades from being written, if anything. Left out while
-   * the fields find themselves that the account or the file cannot be used:
-   * they then say what is wrong now, and a new try would fail the same way.
-   * Left out too until that is known, so that it does not show and then go.
+   * What the queue says of this notifier's trades: what last kept them from
+   * being written, and the limit they wait for, if any. Both are left out
+   * while the fields find themselves that the account or the file cannot be
+   * used. The fields then say what is wrong now: a new try would fail the same
+   * way, and a wait that says "nothing is wrong" would not be true. Left out
+   * too until that is known, so that neither shows and then goes.
    */
   queueNotes: ReactNode;
 }

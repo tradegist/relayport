@@ -208,6 +208,8 @@ class QueuedNotifier(BaseNotifier, Generic[PreparedPartT]):
 
         Raises:
             PartMustWaitError: A limit is reached.
+            QueuedSendError: The limits could not be looked at, with the
+                outcome ``not_sent``.
         """
         return UnlimitedWritePlace()
 

@@ -1010,6 +1010,25 @@ class TestLimits(_WorkerTestCase):
             self.assertEqual(self._row_count(), 0)
             self.clock.advance(DAY_S // 4)
 
+    def test_error_after_the_write_leaves_the_rows_counted(self) -> None:
+        cases: list[tuple[Exception | None, str]] = [
+            (None, "record_notifier_success"),
+            (send_failure("no_answer", "destination"), "record_failure"),
+        ]
+        for number, (error, failing_record) in enumerate(cases):
+            with self.subTest(failing_record):
+                notifier = self.stored.save(RecordingQueuedNotifier(f"n{number}"))
+                notifier.write_errors = [] if error is None else [error]
+                before = self._row_count()
+                self.queue(notifier, make_trades(2))
+                with patch.object(
+                    OwnedTradeQueue, failing_record,
+                    side_effect=sqlite3.OperationalError("database is locked"),
+                ):
+                    self.worker.work_once()
+                self.assertEqual(len(notifier.write_attempts), 1)
+                self.assertEqual(self._row_count() - before, 2)
+
     def test_second_try_takes_another_place_and_the_same_rows(self) -> None:
         self.notifier.write_errors = [QueuedSendError(
             "x", reason="HTTP 401", outcome="refused", cause="destination", can_retry_now=True,
@@ -1090,6 +1109,24 @@ class TestLimits(_WorkerTestCase):
         self.clock.advance(7.5)
         self.assertEqual(worker._time_to_next_look_s(), 0.5)
 
+    def test_wait_that_cannot_be_read_leaves_the_usual_time_between_looks(self) -> None:
+        worker = self.make_worker(look_interval_s=30)
+        self.notifier.place_errors = [_over_the_limit(8)]
+        self.queue(self.notifier, make_trades(1))
+        worker.work_once()
+        with patch(
+            "relay_core.deliveries.trade_queue.worker.find_next_wait_end_of_all_owners",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            self.assertEqual(worker._time_to_next_look_s(), 30)
+        self.assertEqual(
+            [line for line in self.log_lines if "the next wait" in line],
+            [
+                "ERROR deliveries.trade_queue Trade queue: the next wait cannot be read "
+                "(OperationalError)",
+            ],
+        )
+
     def test_rows_that_cannot_be_counted_are_not_written(self) -> None:
         self.queue(self.notifier, make_trades(1))
         with patch.object(
@@ -1097,3 +1134,27 @@ class TestLimits(_WorkerTestCase):
         ):
             self.worker.work_once()
         self.assertEqual((self.notifier.prepared, self.notifier.write_attempts), ([], []))
+
+    def test_rows_that_cannot_be_given_back_change_nothing_else(self) -> None:
+        """The failure is recorded and the wait is kept: the rows only stay counted."""
+        self.notifier.write_errors = [send_failure("refused"), _over_the_limit(40)]
+        key = self.queue(self.notifier, make_trades(2))
+        with patch.object(
+            OwnedTradeQueue, "give_back_rows",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            self.worker.work_once()
+            row = self.delivery(key)
+            self.assertEqual((row["failure_count"], row["last_error"]), (1, "HTTP 503"))
+            self.clock.advance(60)
+            self.worker.work_once()
+        with connect() as conn:
+            wait = OwnedTradeQueue(conn, OWNER).find_limit_wait("q1", now=int(self.clock()))
+        if wait is None:
+            raise AssertionError("no limit is waited for")
+        self.assertEqual((wait.limit, wait.until), ("writes_per_minute", NOW + 100))
+        self.assertEqual((self.delivery(key)["failure_count"], self._row_count()), (1, 4))
+        self.assertEqual(
+            sum("stay counted for an hour (OperationalError)" in line for line in self.log_lines),
+            2,
+        )

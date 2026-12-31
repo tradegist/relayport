@@ -22,6 +22,7 @@ from integrations.google.test_support import (
     FakeAccount,
     FakeGoogle,
     GoogleReturn,
+    sheets_error,
     use_fake_google,
 )
 from relay_core.console.api import CONSOLE_API_PREFIX
@@ -585,6 +586,22 @@ class TestGetSheets(GoogleRoutesTestCase):
         await self.assert_refused(await self._get_sheets(connection_id="none"), 404, "not found")
         self.google.answer("sheets", httpx.Response(503))
         await self.assert_refused(await self._get_sheets(), 502, "Try again later")
+        self.send_alert.assert_not_called()
+
+    async def test_too_many_requests_at_google_are_told_to_the_host(self) -> None:
+        self.google.answer("sheets", sheets_error(429, "RESOURCE_EXHAUSTED"))
+        resp = await self._get_sheets()
+        await self.assert_refused(resp, 429, "Try again in a minute")
+        self.assertEqual(resp.headers["Retry-After"], "60")
+        self.send_alert.assert_called_once()
+        self.assertEqual(self.send_alert.call_args.kwargs["key"], "google-too-many-requests")
+
+    async def test_email_that_cannot_be_sent_leaves_the_answer_as_it_is(self) -> None:
+        self.send_alert.return_value = "failed"
+        self.google.answer("sheets", sheets_error(429, "RESOURCE_EXHAUSTED"))
+        resp = await self._get_sheets()
+        await self.assert_refused(resp, 429, "Try again in a minute")
+        self.assertEqual(resp.headers["Retry-After"], "60")
 
     async def test_limited(self) -> None:
         for _ in range(MAX_FILE_CHECKS_PER_MINUTE):

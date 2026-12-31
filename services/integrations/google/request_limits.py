@@ -61,11 +61,12 @@ class _CountedRequest:
     counts_until: float | None = None
 
 
-class WritePlace:
+class CountedWritePlace:
     """The right to send one write, and the read that comes before it.
 
-    Implements ``WritePlace`` of ``relay_core.notifier.queued_notifier``.
-    Whoever takes it must call ``release``, once.
+    Counted by the ``RequestLimits`` it was taken from. Implements
+    ``WritePlace`` of ``relay_core.notifier.queued_notifier``. Whoever takes it
+    must call ``release``, once.
     """
 
     def __init__(self, limits: "RequestLimits", request: _CountedRequest) -> None:
@@ -141,7 +142,7 @@ class RequestLimits:
         *,
         owner_ids_with_notifier: Collection[OwnerId],
         owner_ids_of_account: Collection[OwnerId],
-    ) -> WritePlace:
+    ) -> CountedWritePlace:
         """Take the place of one write.
 
         *owner_ids_with_notifier* have an enabled notifier, and
@@ -171,7 +172,7 @@ class RequestLimits:
             if blocking is None:
                 request = _CountedRequest(owner_id, account_hash)
                 self._writes.append(request)
-                return WritePlace(self, request)
+                return CountedWritePlace(self, request)
             wait_s = self._wait_s(blocking)
         if is_total_reached:
             self._tell_total_reached("writes")

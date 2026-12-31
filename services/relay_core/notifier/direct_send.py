@@ -166,14 +166,12 @@ class _DirectSend:
                 return self._prepare_and_write(trades, place)
             if self._trade_queue.count_rows(len(trades)) is not None:
                 return _limit_reached("rows_per_hour")
-            may_be_written = False
-            try:
-                failure = self._prepare_and_write(trades, place)
-                may_be_written = failure is None or failure.outcome == "no_answer"
-                return failure
-            finally:
-                if not may_be_written:
-                    self._trade_queue.give_back_rows(len(trades))
+            failure = self._prepare_and_write(trades, place)
+            # The rows go back only when a failure says that none was written.
+            # An error that is raised leaves them counted: the part may be written.
+            if failure is not None and failure.outcome != "no_answer":
+                self._trade_queue.give_back_rows(len(trades))
+            return failure
         finally:
             place.release()
 

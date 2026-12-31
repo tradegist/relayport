@@ -2,7 +2,8 @@
 
 Two different things: the deployment's own totals are used up
 (``request_limits``), or Google itself refused a request. Both mean that trades
-wait, and that only the host can change it.
+wait or that a user of the console is asked to try again, and that only the
+host can change it.
 """
 
 import threading
@@ -76,15 +77,19 @@ class TotalReachedEmails:
 def tell_host_google_refused_requests() -> None:
     """Email the host that Google answered "too many requests". Never raises.
 
-    The cooldown of the alerts keeps it to one an hour by default.
+    One text for every request that met it, of a trade or of the console: the
+    cooldown of the alerts keeps it to one email an hour by default, whichever
+    request was the first.
     """
     alert_host(
         subject="[relayport] Google refuses requests: too many in a minute",
         body=(
             "Google answered that RelayPort sent too many requests, although RelayPort "
-            "stays below the limits it knows. Trades wait a minute and are tried again. "
-            "Google's quota for this project may be lower than 300 a minute, another "
-            "program may use the same project, or RelayPort was just restarted.\n"
+            "stays below the limits it knows. A trade whose write was refused this way "
+            "waits a minute and is tried again. A user of the web console who met the "
+            "refusal was asked to try again. Google's quota for this project may be "
+            "lower than 300 a minute, another program may use the same project, or "
+            "RelayPort was just restarted.\n"
             "\n"
             f"{_ASK_GOOGLE}"
         ),

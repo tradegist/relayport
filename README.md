@@ -1222,9 +1222,10 @@ Google allows a project 300 writes and 300 reads a minute, and 60 of each per Go
 
 - **Over a limit, trades wait and are written later.** The list says **Waiting** and the form says which limit it is. **Try again now** checks the limit again: it does not go around it.
 - **A notifier with Save the trade and try again turned off cannot wait.** Over a limit, its trades are lost when another notifier received them, and are sent again by the relay when it is the only one.
+- **Neither can a notifier that saves trades, once its user's queue is full** (5,000 trades or 64 MB waiting, see [the trade queue](#the-trade-queue)). New trades are then sent directly, and over a limit the same happens to them: lost when another notifier received them, sent again by the relay when it is the only one. A trade that is sent again is stored once the queue has room. The rows written from the queue count towards the same 1,000 an hour, so a full queue can use them up.
 - **A test row counts** as one write and one row.
 - **The limits per minute are held in memory**, and start at zero when the relay restarts. The rows per hour are kept.
-- **The host gets an email when all 250 writes or all 40 other reads of a minute were used**, at most once a day for each, if [alert emails](#operational-alerts) are set up. It gets none when only one user or one Google account reached its own limit. A second email, at most one per `ALERT_COOLDOWN_MINUTES`, says that Google itself refused requests.
+- **The host gets an email when all 250 writes or all 40 other reads of a minute were used**, at most once a day for each, if [alert emails](#operational-alerts) are set up. It gets none when only one user or one Google account reached its own limit. A second email, at most one per `ALERT_COOLDOWN_MINUTES`, says that Google itself refused requests, of a trade or of the web console.
 
 **To raise the limits**, ask Google for a larger quota: in the Google Cloud console, open **Quotas & System Limits**, choose the Google Sheets API, and raise **Read requests per minute** and **Write requests per minute**, both by the same amount. Then change the constants at the top of [`services/integrations/google/request_limits.py`](services/integrations/google/request_limits.py) and deploy: RelayPort does not read Google's quota.
 

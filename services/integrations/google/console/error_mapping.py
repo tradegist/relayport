@@ -87,6 +87,7 @@ def google_errors_as_api_errors() -> Iterator[None]:
         # Logged, and the host told, where it was found.
         raise ApiError(502, CLIENT_REFUSED) from None
     except GoogleTooManyRequestsError as exc:
+        # When Google itself said so, the host was told where it was found.
         log.warning("Request refused: %s", exc)
         raise ApiError(
             429, TOO_MANY_REQUESTS, headers={"Retry-After": str(math.ceil(exc.wait_s))},

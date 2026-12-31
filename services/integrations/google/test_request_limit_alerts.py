@@ -64,3 +64,13 @@ class TestRefusedByGoogle(_AlertsTestCase):
         self.assertEqual(
             self.send_alert.call_args.kwargs["key"], "google-too-many-requests",
         )
+
+    def test_says_what_follows_for_a_trade_and_for_a_user_of_the_console(self) -> None:
+        tell_host_google_refused_requests()
+        body = self.send_alert.call_args.kwargs["body"]
+        for expected in (
+            "A trade whose write was refused this way waits a minute",
+            "A user of the web console who met the refusal was asked to try again",
+            "Google Sheets API",
+        ):
+            self.assertIn(expected, body)

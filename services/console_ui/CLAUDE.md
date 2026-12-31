@@ -33,9 +33,9 @@ src/
                            PlainCodeBox (stands in for it) · codeBox.ts (what both offer) · codeSize.ts · untrustedText.ts
                            contextFields.ts (what `$context` holds) · contextPaths.ts · contextReferences.ts · contextCompletion.ts   ← pure logic, no React
   notifiers/  NotifiersSection · NotifierList · NotifierDrawer · NotifierTypePicker · NotifierForm · ConfirmModals · DeliveryStatusCell
-              form.ts · newNotifierRoutes.ts · relaysWithoutNotifier.ts · consequences.ts · deliveryStatus.ts · format.ts   ← pure logic, no React
+              form.ts · newNotifierRoutes.ts · relaysWithoutNotifier.ts · consequences.ts · deliveryStatus.ts · limitWait.ts · format.ts   ← pure logic, no React
               webhook/  what only a webhook has: WebhookForm · WebhookFields · webhookValues.ts (pure logic)
-              googleSheet/  GoogleSheetForm · LastProblem · SheetFields (account, file, sheet) · FileSelect · SheetSelect · ColumnsFields (code, fields, preview) · TradeFields
+              googleSheet/  GoogleSheetForm · LastProblem · LimitWaitNote · SheetFields (account, file, sheet) · FileSelect · SheetSelect · ColumnsFields (code, fields, preview) · TradeFields
                             KeptTradesSwitches · PreviewResults · KeepUnsentDaysField
                             googleSheetValues.ts · fileOptions.ts · seenTrades.ts · waitingTrades.ts (texts)   ← pure logic, no React
   googleAccounts/  GoogleAccountsSection · DisconnectAccountModal · RepairButtons · RepairOutcome

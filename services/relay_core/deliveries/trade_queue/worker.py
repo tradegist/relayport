@@ -431,11 +431,19 @@ class TradeQueueWorker:
         *,
         is_second_try: bool,
     ) -> _PartResult:
-        """Take what the limits allow, write the part, and give back what was not used.
+        """Write the part within the limits: the place of a write, then the owner's rows.
+
+        A place that cannot be taken for another reason than a limit is
+        recorded as a failure of the part. A place that was taken is released
+        whatever happens. The rows, which only a notifier that counts them
+        takes, are given back when it is known that none was written: after a
+        result that says so, and when the part must wait. Any other error
+        leaves them counted.
 
         Raises:
-            PartMustWaitError: A limit is reached, or a turn did not come.
-                Nothing was sent.
+            PartMustWaitError: A limit is reached or a turn did not come, or
+                the destination refused the write because of a limit. Nothing
+                was written.
         """
         try:
             place = notifier.take_write_place()
@@ -452,16 +460,19 @@ class TradeQueueWorker:
             room_at = queue.count_rows(len(trades), now=counted_at)
             if room_at is not None:
                 raise PartMustWaitError(room_at - counted_at, reached_limit="rows_per_hour")
-            result = _NOT_WRITTEN
+            # The rows go back only when it is known that none was written.
+            # Any other error leaves them counted: the part may be written.
             try:
                 result = self._prepare_and_write(
                     queue, notifier, delivery, part, trades, place, owner_id, try_round,
                     is_second_try=is_second_try,
                 )
-                return result
-            finally:
-                if not result.may_be_written:
-                    self._give_back_rows(queue, delivery.key, len(trades), counted_at)
+            except PartMustWaitError:
+                self._give_back_rows(queue, delivery.key, len(trades), counted_at)
+                raise
+            if not result.may_be_written:
+                self._give_back_rows(queue, delivery.key, len(trades), counted_at)
+            return result
         finally:
             place.release()
 

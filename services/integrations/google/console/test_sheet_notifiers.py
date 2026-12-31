@@ -591,10 +591,11 @@ class TestLimits(_SheetRoutesTestCase):
             for _ in range(2):
                 self.assertEqual((await self.post({"fileId": FILE_ID}, path=path)).status, 200)
             sheet_reads = self.google.calls["sheets"]
-            for resp in (
-                await self.post({"fileId": FILE_ID}, path=path), await self.post(self.body()),
-            ):
+            refused_read = await self.post({"fileId": FILE_ID}, path=path)
+            for resp in (refused_read, await self.post(self.body())):
                 await self.assert_refused(resp, 429, "Try again in a minute")
+            # Whole seconds, until the first read of the minute no longer counts.
+            self.assertIn(int(refused_read.headers["Retry-After"]), range(1, 61))
         self.assertEqual(self.google.calls["sheets"], sheet_reads)
         self.assertEqual(self._stored_count(), 0)
 

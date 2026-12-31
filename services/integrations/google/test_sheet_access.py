@@ -130,6 +130,20 @@ def _lose_the_client(test: _SheetAccessTestCase) -> None:
     test.access = test.make_access(has_client=False)
 
 
+def _refuse_the_rows_and_lose_the_console_db(test: _SheetAccessTestCase) -> None:
+    """The console db cannot be read from the moment Google refuses the rows."""
+    def refuse() -> httpx.Response:
+        patcher = unittest.mock.patch(
+            "integrations.google.connections.connect",
+            side_effect=sqlite3.OperationalError("ZZ-PATH"),
+        )
+        patcher.start()
+        test.addCleanup(patcher.stop)
+        return sheets_error(400, "INVALID_ARGUMENT")
+
+    test.google.before["append"] = refuse
+
+
 _CLIENT_REFUSED = httpx.Response(401, json={"error": "invalid_client"})
 _UNAVAILABLE = "Google did not answer as expected"
 
@@ -190,6 +204,9 @@ _FAILURES_OF_THE_WRITE = [
              "refused", "destination", "Google refused the rows", "Google: HTTP 400"),
     _Failure("the rows are refused",
              _google_answers("append", sheets_error(400, "INVALID_ARGUMENT")),
+             "refused", "destination", "Google refused the rows", "Google: HTTP 400"),
+    _Failure("the rows are refused and the console db cannot be read",
+             _refuse_the_rows_and_lose_the_console_db,
              "refused", "destination", "Google refused the rows", "Google: HTTP 400"),
     _Failure("the file became view-only", _just_before_the_write(_file_becomes(can_edit=False)),
              "refused", "destination", "only view", "The Google Sheet cannot be used"),
@@ -527,6 +544,25 @@ class TestTooManyRequests(_SheetAccessTestCase):
                 self.assertEqual(self.file.rows, {})
                 self.now_of_turns += 10
 
+    def test_of_the_look_at_why_rows_were_refused(self) -> None:
+        def refuse_the_rows() -> httpx.Response:
+            self.google.answer("sheets", sheets_error(429, "RESOURCE_EXHAUSTED"))
+            return sheets_error(400, "INVALID_ARGUMENT")
+
+        self.google.before["append"] = refuse_the_rows
+        append = self.prepare()
+        with self.assertRaises(QueuedSendError) as raised:
+            append.send(limit_s=None)
+        error = raised.exception
+        # The refusal of the rows is what the trades met, and why stays unknown.
+        self.assertEqual((error.outcome, error.reason), ("refused", "Google: HTTP 400"))
+        self.assertIsNone(error.reached_limit)
+        # An email takes time, and the refusal is not recorded yet.
+        self.send_alert.assert_not_called()
+        append.release()
+        self._assert_host_was_told_once()
+        self.assertEqual(self.file.rows, {})
+
     def test_check_of_the_form(self) -> None:
         self.google.answer("sheets", sheets_error(429, "RESOURCE_EXHAUSTED"))
         with self.assertRaises(SheetCheckError) as raised:
@@ -631,6 +667,8 @@ class TestOwnLimits(_SheetAccessTestCase):
         self.assertEqual((error.outcome, error.reason), ("refused", "Google: HTTP 400"))
         # The one that came with the write.
         self.assertEqual(self.google.calls["sheets"], reads + 1)
+        # Google refused nothing for too many requests: the limit is RelayPort's.
+        self.send_alert.assert_not_called()
 
     def test_restart_forgets_the_last_minute(self) -> None:
         self.assertEqual(self.left_places(), MAX_WRITES_PER_ACCOUNT)

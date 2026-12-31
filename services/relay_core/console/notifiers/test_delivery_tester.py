@@ -4,6 +4,7 @@ import contextlib
 import dataclasses
 import json
 import os
+import sqlite3
 import unittest
 from collections.abc import Iterator
 from typing import Any
@@ -19,6 +20,7 @@ from relay_core.deliveries.trade_queue.test_support import (
     NOW,
     OTHER_OWNER,
     OWNER,
+    OWNER_DETAIL,
     FakeClock,
     QueueTestCase,
     RecordingQueuedNotifier,
@@ -129,10 +131,6 @@ class TestSendTest(unittest.TestCase):
         mock_alert.assert_not_called()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestTestRow(QueueTestCase):
     """A test of a notifier that writes rows: it counts as one row of its owner's hour."""
 
@@ -188,6 +186,25 @@ class TestTestRow(QueueTestCase):
         self._use_rows(MAX_ROWS_PER_HOUR)
         self.assertEqual(self._send_test(), (True, "Delivered"))
 
+    def test_row_that_cannot_be_given_back_leaves_the_answer_as_it_is(self) -> None:
+        self._use_rows(MAX_ROWS_PER_HOUR - 1)
+        self.notifier.write_errors = [send_failure("refused")]
+        with patch.object(
+            OwnedTradeQueue, "give_back_rows",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            self.assertEqual(self._send_test(), (False, OWNER_DETAIL))
+        # The row stays counted, so the next one is over the limit.
+        self.assertIn("Not added: at most 1,000 rows", self._send_test()[1])
+        self.assertEqual(
+            sum("stays counted for an hour (OperationalError)" in line for line in self.log_lines),
+            1,
+        )
+
 
 # The tests of the imported base class run in its own module.
 del QueueTestCase
+
+
+if __name__ == "__main__":
+    unittest.main()

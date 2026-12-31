@@ -62,13 +62,15 @@ from .errors import (
     FileRefusedError,
     GoogleClientRefusedError,
     GoogleNotConfiguredError,
+    GoogleTooManyRequestsError,
     GoogleUnavailableError,
     GrantRefusedError,
     SignInOverlapsDisconnectError,
     WrongAccountError,
 )
 from .oauth import AccessToken, SignInTokens, exchange_code, refresh_access_token, revoke_grant
-from .request_limits import RequestLimits
+from .request_limit_alerts import tell_host_google_refused_requests
+from .request_limits import RequestLimitError, RequestLimits
 from .settings import GoogleClient
 from .sheets import FileSheet, check_sheet, list_sheets
 from .time_limit import TimeLimit
@@ -197,7 +199,8 @@ class GoogleConnections:
 
     @contextlib.contextmanager
     def _telling_who_can_fix_it(self, owner_id: OwnerId) -> Iterator[None]:
-        """Email the host when Google refuses the client, the owner when an access ended.
+        """Email the host when Google refuses the client or answers "too many
+        requests", the owner when an access ended.
 
         Around a whole operation, so that no lock is held while an email is sent.
         """
@@ -205,6 +208,12 @@ class GoogleConnections:
             yield
         except GoogleClientRefusedError as exc:
             _tell_host_about_refused_client(exc)
+            raise
+        except GoogleTooManyRequestsError as exc:
+            # A limit of RelayPort's own asked Google nothing: ``RequestLimits``
+            # tells the host when a total of the deployment is used up.
+            if not isinstance(exc, RequestLimitError):
+                tell_host_google_refused_requests()
             raise
         except ConnectionJustEndedError as exc:
             self._tell_owner_that_access_ended(owner_id, exc.connection_id)

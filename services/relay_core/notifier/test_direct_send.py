@@ -382,6 +382,18 @@ class TestLimits(_DirectSendTestCase):
                 self.send(make_trades(2))
                 self.assertEqual(self._row_count(), expected)
 
+    def test_error_after_the_write_leaves_the_rows_counted(self) -> None:
+        cases: list[tuple[Exception | None, int]] = [(None, 1), (send_failure("no_answer"), 3)]
+        for error, first_order in cases:
+            with self.subTest(error=error):
+                self.notifier.direct_errors = [] if error is None else [error]
+                before = self._row_count()
+                with patch.object(
+                    self.notifier, "release_part", side_effect=RuntimeError("bug"),
+                ), self.assertRaises(RuntimeError):
+                    self.send(make_trades(2, first=first_order))
+                self.assertEqual(self._row_count() - before, 2)
+
     def test_refusal_of_the_destination_for_a_limit_is_an_answer(self) -> None:
         self.notifier.direct_errors = [self._over_the_limit()] * (MAX_UNANSWERED_SENDS + 1)
         for _ in range(MAX_UNANSWERED_SENDS + 1):
@@ -395,3 +407,22 @@ class TestLimits(_DirectSendTestCase):
         ):
             self.assertFalse(self.send(make_trades(2)))
         self.assertEqual(self.notifier.direct_limits_s, [])
+
+    def test_rows_that_cannot_be_given_back_change_nothing_else(self) -> None:
+        """The send ends as the failure it was: the rows only stay counted."""
+        self.notifier.direct_errors = [send_failure("refused")]
+        with patch.object(
+            OwnedTradeQueue, "give_back_rows",
+            side_effect=sqlite3.OperationalError("database is locked"),
+        ):
+            self.assertFalse(self.send(make_trades(2)))
+        row = self._rows()["q0"]
+        self.assertEqual(
+            (row["state"], row["is_resent_by_engine"], row["last_error"]),
+            ("failed", 1, "HTTP 503"),
+        )
+        self.assertEqual(self._row_count(), 2)
+        self.assertEqual(
+            sum("stay counted for an hour (OperationalError)" in line for line in self.log_lines),
+            1,
+        )

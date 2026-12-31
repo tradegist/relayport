@@ -21,12 +21,14 @@ from integrations.google.errors import (
     FileRefusedError,
     GoogleClientRefusedError,
     GoogleNotConfiguredError,
+    GoogleTooManyRequestsError,
     GoogleUnavailableError,
     GrantRefusedError,
     ScopeNotGrantedError,
     SignInOverlapsDisconnectError,
     WrongAccountError,
 )
+from integrations.google.request_limits import MAX_OTHER_READS_PER_ACCOUNT, RequestLimitError
 from integrations.google.settings import GoogleClient
 from integrations.google.test_support import (
     CLIENT,
@@ -34,6 +36,7 @@ from integrations.google.test_support import (
     FakeAccount,
     FakeGoogleTestCase,
     drive_error,
+    sheets_error,
 )
 from integrations.google.time_limit import TimeLimit
 from relay_core.console_db.connection import connect
@@ -576,6 +579,72 @@ class TestGetFileSheets(GoogleConnectionsTestCase):
     def test_connection_of_another_user_is_not_found(self) -> None:
         with self.assertRaises(ConnectionNotFoundError):
             self._get_titles(USER_OWNER_ID)
+
+
+class TestTooManyRequestsAtGoogle(GoogleConnectionsTestCase):
+    """Google says so itself: the host is told, whichever request met it."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.connection_id = self.connect_account()
+
+    def _get_file_sheets(self) -> None:
+        self.connections.get_file_sheets(ADMIN_OWNER_ID, self.connection_id, _FILE)
+
+    def _assert_host_was_told_once(self) -> None:
+        self.send_alert.assert_called_once()
+        email = self.send_alert.call_args.kwargs
+        self.assertEqual(email["key"], "google-too-many-requests")
+        for private in ("A message of Google", _FILE, self.account.email, self.connection_id):
+            self.assertNotIn(private, email["subject"] + email["body"])
+        self.send_alert.reset_mock()
+
+    def test_each_request_that_no_trade_waits_for(self) -> None:
+        requests: tuple[tuple[str, str, httpx.Response, Callable[[], object]], ...] = (
+            ("the sheets of a file", "sheets", sheets_error(429, "RESOURCE_EXHAUSTED"),
+             self._get_file_sheets),
+            ("the check of a file", "file", drive_error(403, "rateLimitExceeded"),
+             self._get_file_sheets),
+            ("the list of files", "files", drive_error(403, "userRateLimitExceeded"),
+             lambda: self.connections.list_files(
+                 ADMIN_OWNER_ID, self.connection_id, limit=TimeLimit(None),
+             )),
+            ("the account of a sign-in", "about", drive_error(403, "rateLimitExceeded"),
+             self.connect_account),
+        )
+        for name, endpoint, answer, send in requests:
+            with self.subTest(name):
+                self.google.answer(endpoint, answer)
+                with self.assertRaises(GoogleTooManyRequestsError) as raised:
+                    send()
+                self.assertNotIsInstance(raised.exception, RequestLimitError)
+                self._assert_host_was_told_once()
+                del self.google.before[endpoint]
+
+    def test_checks_of_the_files_after_a_reconnection(self) -> None:
+        self.google.answer("file", drive_error(403, "rateLimitExceeded"))
+        self.assertEqual(
+            self.connections.check_files(ADMIN_OWNER_ID, self.connection_id, [_FILE]), {},
+        )
+        self._assert_host_was_told_once()
+
+    def test_host_is_told_while_no_lock_is_held(self) -> None:
+        """The email can take seconds."""
+        held: list[int] = []
+        self.send_alert.side_effect = lambda **_: held.append(len(self.connections._locks._locks))
+        self.google.answer("sheets", sheets_error(429, "RESOURCE_EXHAUSTED"))
+        with self.assertRaises(GoogleTooManyRequestsError):
+            self._get_file_sheets()
+        self.assertEqual(held, [0])
+
+    def test_limit_of_relayport_itself_is_not_googles_refusal(self) -> None:
+        for _ in range(MAX_OTHER_READS_PER_ACCOUNT):
+            self._get_file_sheets()
+        reads = self.google.calls["sheets"]
+        with self.assertRaises(RequestLimitError):
+            self._get_file_sheets()
+        self.assertEqual(self.google.calls["sheets"], reads)
+        self.send_alert.assert_not_called()
 
 
 class TestDisconnect(GoogleConnectionsTestCase):

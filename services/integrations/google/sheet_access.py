@@ -158,7 +158,7 @@ class _GoogleSheetAppend:
         self._sheet = checked.sheet
         self._access_token = checked.access_token
         self._has_written = False
-        self._was_refused_for_too_many = False
+        self._has_google_refused_requests = False
         self.names = to_checked_sheet(checked)
 
     def send(self, *, limit_s: float | None) -> None:
@@ -176,15 +176,16 @@ class _GoogleSheetAppend:
             )
         except GoogleTooManyRequestsError as error:
             log.warning("A write was refused: %s", error)
-            self._was_refused_for_too_many = True
+            self._has_google_refused_requests = True
             raise _to_wait(error) from None
         except GoogleError as error:
             raise self._describe_failed_write(error, limit) from None
 
     def release(self) -> None:
         self._turns.give_back(self._target.file_id, has_written=self._has_written)
-        if self._was_refused_for_too_many:
-            # Here: between a write and the record of it, nothing may take time.
+        if self._has_google_refused_requests:
+            # Here, for the write and for the look at why its rows were refused:
+            # between a write and the record of it, nothing may take time.
             tell_host_google_refused_requests()
 
     def _describe_failed_write(self, error: GoogleError, limit: TimeLimit) -> QueuedSendError:
@@ -234,6 +235,22 @@ class _GoogleSheetAppend:
             return _SHEET_CANNOT_BE_USED, refused.user_message
         except GoogleError as unknown:
             log.info("Why Google refused the rows is not known (%s)", unknown)
+            if (
+                isinstance(unknown, GoogleTooManyRequestsError)
+                # A limit of RelayPort's own asked Google nothing.
+                and not isinstance(unknown, RequestLimitError)
+            ):
+                self._has_google_refused_requests = True
+        except (sqlite3.Error, OSError, SchemaVersionError) as unreadable:
+            # The console db could not be read to count the request. Caught
+            # here: any error but a ``QueuedSendError`` that leaves ``send`` is
+            # taken for a write without an answer. The type only: the message
+            # can hold a file path.
+            log.error(
+                "Google connection %s: why Google refused the rows could not be looked "
+                "up (%s)",
+                self._target.connection_id, type(unreadable).__name__,
+            )
         return _to_reason(error), ROWS_REFUSED
 
 
@@ -265,9 +282,8 @@ class GoogleSheetAccess:
         except FileRefusedError as refused:
             raise SheetCheckError("file_refused", refused.user_message) from None
         except GoogleTooManyRequestsError as error:
+            # ``GoogleConnections`` emailed the host when Google itself said so.
             log.warning("A Google Sheet could not be checked: %s", error)
-            if not isinstance(error, RequestLimitError):
-                tell_host_google_refused_requests()
             raise SheetCheckError("too_many_requests", TOO_MANY_REQUESTS) from None
         except GoogleError as error:
             log.warning("A Google Sheet could not be checked: %s", error)
@@ -299,9 +315,8 @@ class GoogleSheetAccess:
             )
             left_s = limit.left_s()
         except GoogleTooManyRequestsError as error:
+            # ``GoogleConnections`` emailed the host when Google itself said so.
             log.warning("A sheet could not be checked before a write: %s", error)
-            if not isinstance(error, RequestLimitError):
-                tell_host_google_refused_requests()
             raise _to_wait(error) from None
         except GoogleError as error:
             raise _describe_unsent(error) from None

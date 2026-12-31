@@ -9,10 +9,10 @@ from integrations.google.request_limits import (
     MAX_OTHER_READS_PER_ACCOUNT,
     MAX_WRITES,
     MAX_WRITES_PER_ACCOUNT,
+    CountedWritePlace,
     DeploymentTotal,
     RequestLimitError,
     RequestLimits,
-    WritePlace,
 )
 from relay_core.owner_id import OwnerId
 
@@ -32,7 +32,7 @@ class _LimitsTestCase(unittest.TestCase):
         # Every owner has Google accounts of their own unless a test says otherwise.
         self.owners_of_account: dict[str, set[OwnerId]] = {}
 
-    def take(self, owner_id: OwnerId, account: str | None = None) -> WritePlace:
+    def take(self, owner_id: OwnerId, account: str | None = None) -> CountedWritePlace:
         account = account or f"account of {owner_id}"
         return self.limits.take_write(
             owner_id, account,
