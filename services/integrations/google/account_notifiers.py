@@ -6,12 +6,14 @@ blocks (SQLite): call it from a worker thread.
 
 import logging
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 
 from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import OwnedNotifiers, StoreCorruptError
 from relay_core.deliveries.trade_queue.notifier_changes import try_waiting_trades_at_once
-from relay_core.notifier.google_sheet.record import GoogleSheetRecord
+from relay_core.notifier.google_sheet.record import GoogleSheetRecord, to_sheet_target
+from relay_core.notifier.google_sheet.sheet_access import CheckedSheet
+from relay_core.notifier.google_sheet.stored_names import store_names_given_by_google
 from relay_core.notifier.records import load_records
 from relay_core.owner_id import OwnerId
 from relay_core.versioned_db import SchemaVersionError
@@ -63,6 +65,31 @@ def list_notifiers_of_connection_if_readable(
             connection_id, type(exc).__name__, consequence,
         )
         return []
+
+
+def store_names_of_file(
+    owner_id: OwnerId, connection_id: str, file_id: str, *,
+    file_name: str, sheet_names: Mapping[int, str],
+) -> None:
+    """Store what Google now calls a file and its sheets, for the notifiers that write to it.
+
+    For the owner's notifiers of the connection and the file. One whose sheet
+    is not among *sheet_names* (by sheet id) keeps the name of its sheet.
+    Never raises: the names are for display.
+    """
+    notifiers = list_notifiers_of_connection_if_readable(
+        owner_id, connection_id, consequence="the names of its files stay as they are stored",
+    )
+    for notifier in notifiers:
+        settings = notifier.settings
+        if settings.fileId != file_id:
+            continue
+        names = CheckedSheet(
+            file_name=file_name,
+            sheet_name=sheet_names.get(settings.sheetId, settings.sheetName),
+        )
+        if names != CheckedSheet(file_name=settings.fileName, sheet_name=settings.sheetName):
+            store_names_given_by_google(owner_id, notifier.id, to_sheet_target(settings), names)
 
 
 def find_files_to_ask_for(notifiers: Iterable[GoogleSheetRecord]) -> list[str]:

@@ -3,7 +3,7 @@ import type { UseFormReturnType } from "@mantine/form";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 
 import { isApiError } from "../../api/client";
 import {
@@ -12,6 +12,7 @@ import {
   useGoogleFiles,
   useGoogleFileSheets,
 } from "../../api/queries/googleAccounts";
+import { NOTIFIERS_KEY } from "../../api/queries/notifiers";
 import type { GoogleAccount, GoogleSignInRequest, GoogleSignInResult } from "../../api/types";
 import { FormSectionTitle } from "../../components/form/FormSectionTitle";
 import { RepairButtons } from "../../googleAccounts/RepairButtons";
@@ -74,6 +75,16 @@ export function SheetFields({ form, test, lastProblem }: SheetFieldsProps) {
   // The chosen sheet can be gone or protected by now: there is then nothing to test.
   const chosenSheet = sheets.data?.sheets.find((item) => item.id === sheetId);
   const hasUsableSheet = chosenSheet !== undefined && !chosenSheet.isProtected;
+
+  // The file or the sheet was renamed at Google. The relay stored the new
+  // names when it read the sheets, so the list behind the form is read again.
+  const areNamesOutOfDate =
+    sheets.data !== undefined &&
+    (sheets.data.spreadsheet.name !== fileName ||
+      (chosenSheet !== undefined && chosenSheet.title !== sheetName));
+  useEffect(() => {
+    if (areNamesOutOfDate) void queryClient.invalidateQueries({ queryKey: NOTIFIERS_KEY });
+  }, [areNamesOutOfDate, queryClient]);
 
   const [started, setStarted] = useState<StartedSignIn | null>(null);
   const [repair, setRepair] = useState<AccountRepair | null>(null);

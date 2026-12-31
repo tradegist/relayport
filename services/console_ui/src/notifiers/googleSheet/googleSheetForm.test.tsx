@@ -517,6 +517,30 @@ describe("the sheet of the chosen file", () => {
     );
   });
 
+  it("has the dashboard show its new name, without a save or a trade", async () => {
+    const { api, user } = await openSavedForm(undefined, {
+      prepare: (fake) => {
+        fake.google.sheets = [{ id: 0, title: "Renamed", isHidden: false, isProtected: false }];
+      },
+    });
+    expect(await sheetField()).toHaveValue("Renamed");
+    // The relay stored the name when it read the sheets: the list is read again.
+    await waitFor(() => {
+      expect(api.callsTo("GET /notifiers")).toHaveLength(2);
+    });
+
+    // Nothing of the form changed, so this sends nothing.
+    await user.click(button("Save changes"));
+    expect(await screen.findByText("Trades 2026 › Renamed")).toBeInTheDocument();
+    expect(api.callsTo("PATCH /notifiers/s1")).toEqual([]);
+  });
+
+  it("does not read the list again while the names are those it has", async () => {
+    const { api } = await openSavedForm();
+    expect(await sheetField()).toHaveValue("Journal sheet");
+    expect(api.callsTo("GET /notifiers")).toHaveLength(1);
+  });
+
   it("keeps the reload button next to the field when an error is under it", async () => {
     await openSavedForm(undefined, {
       prepare: (api) => {

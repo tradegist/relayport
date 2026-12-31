@@ -694,6 +694,75 @@ class TestTestRow(_SheetRoutesTestCase):
         self.assertIn("This sheet is gone", result["detail"])
 
 
+class TestNamesOfARenamedFile(_SheetRoutesTestCase):
+    """Reading the sheets of a file for the form stores what Google now calls them."""
+
+    async def _read_sheets(self, file_id: str = FILE_ID) -> None:
+        resp = await self.client.post(
+            f"{CONNECTIONS_PATH}/{self.connection_id}/files/get-sheets",
+            json={"fileId": file_id}, headers=self.auth,
+        )
+        self.assertEqual(resp.status, 200, await resp.text())
+
+    def _names(self, notifier_id: str) -> tuple[str, str]:
+        settings = self.stored_settings(notifier_id)
+        return settings["fileName"], settings["sheetName"]
+
+    async def test_notifiers_of_the_file_get_its_new_names(self) -> None:
+        self.file.sheets.append(
+            {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
+        )
+        first = await self.create_sheet()
+        second = await self.create_sheet(name="Other", settings=self.settings(sheetId=7))
+        before = self.stored_settings(first["id"])
+        self.file.name = "ZZ-RENAMED-FILE"
+        self.file.sheets = [
+            {"properties": {"sheetId": 0, "title": "ZZ-RENAMED-SHEET", "sheetType": "GRID"}},
+            {"properties": {"sheetId": 7, "title": "Second", "sheetType": "GRID"}},
+        ]
+        await self._read_sheets()
+        self.assertEqual(self._names(first["id"]), ("ZZ-RENAMED-FILE", "ZZ-RENAMED-SHEET"))
+        self.assertEqual(self._names(second["id"]), ("ZZ-RENAMED-FILE", "Second"))
+        # Nothing else of the notifier changed, and the list shows the names.
+        self.assertEqual(self.stored_settings(first["id"]), {
+            **before, "fileName": "ZZ-RENAMED-FILE", "sheetName": "ZZ-RENAMED-SHEET",
+        })
+        listed = await (await self.client.get(NOTIFIERS_PATH, headers=self.auth)).json()
+        self.assertEqual(
+            [notifier["settings"]["sheetName"] for notifier in listed["notifiers"]],
+            ["ZZ-RENAMED-SHEET", "Second"],
+        )
+
+    async def test_sheet_that_is_gone_keeps_its_name(self) -> None:
+        created = await self.create_sheet()
+        sheet_name = self._names(created["id"])[1]
+        self.file.name = "ZZ-RENAMED-FILE"
+        self.file.sheets = [
+            {"properties": {"sheetId": 7, "title": "Another", "sheetType": "GRID"}},
+        ]
+        await self._read_sheets()
+        self.assertEqual(self._names(created["id"]), ("ZZ-RENAMED-FILE", sheet_name))
+
+    async def test_notifiers_of_another_file_keep_their_names(self) -> None:
+        created = await self.create_sheet()
+        names = self._names(created["id"])
+        other = self.account.add_file(_OTHER_FILE, name="ZZ-OTHER-FILE")
+        self.account.picked.add(_OTHER_FILE)
+        other.sheets = [
+            {"properties": {"sheetId": 0, "title": "ZZ-OTHER-SHEET", "sheetType": "GRID"}},
+        ]
+        await self._read_sheets(_OTHER_FILE)
+        self.assertEqual(self._names(created["id"]), names)
+
+    async def test_unchanged_names_write_nothing(self) -> None:
+        await self.create_sheet()
+        with unittest.mock.patch(
+            "integrations.google.account_notifiers.store_names_given_by_google",
+        ) as store_names:
+            await self._read_sheets()
+        store_names.assert_not_called()
+
+
 class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
     """The answer to "try now" says what became of the try, when the queue shows it in time."""
 

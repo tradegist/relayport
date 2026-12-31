@@ -2,6 +2,7 @@ import { vi } from "vitest";
 
 import { API_BASE, CSRF_HEADER } from "../api/client";
 import type {
+  GoogleFileSheetsResponse,
   GoogleSheetNotifier,
   Notifier,
   NotifierCreate,
@@ -276,6 +277,9 @@ export class FakeApi {
     }
     const googleAnswer = this.google.handle(method, path, body, this.notifiers);
     if (googleAnswer !== null) {
+      if (googleAnswer.status === 200 && path.endsWith("/files/get-sheets")) {
+        this.storeNamesOfFile(googleAnswer.body as GoogleFileSheetsResponse);
+      }
       return googleAnswer.body === undefined
         ? new Response(null, { status: googleAnswer.status })
         : json(googleAnswer.status, googleAnswer.body);
@@ -354,6 +358,27 @@ export class FakeApi {
     const updated = this.patch(existing, patch);
     this.notifiers = this.notifiers.map((notifier) => (notifier.id === id ? updated : notifier));
     return json(200, updated);
+  }
+
+  /**
+   * As the real API: when the sheets of a file are read, the notifiers that
+   * write to it get the names Google gives now.
+   */
+  private storeNamesOfFile({ spreadsheet, sheets }: GoogleFileSheetsResponse): void {
+    this.notifiers = this.notifiers.map((notifier) => {
+      if (notifier.type !== "google_sheet" || notifier.settings.fileId !== spreadsheet.id) {
+        return notifier;
+      }
+      const sheet = sheets.find((item) => item.id === notifier.settings.sheetId);
+      return {
+        ...notifier,
+        settings: {
+          ...notifier.settings,
+          fileName: spreadsheet.name,
+          sheetName: sheet?.title ?? notifier.settings.sheetName,
+        },
+      };
+    });
   }
 
   /**
