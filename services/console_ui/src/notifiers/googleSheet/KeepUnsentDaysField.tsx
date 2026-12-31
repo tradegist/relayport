@@ -66,9 +66,9 @@ export function KeepUnsentDaysField({ form, notifier }: KeepUnsentDaysFieldProps
           <Text size="sm" c="dimmed">
             This does not cover two other things: the latest trade of each relay and source, kept
             for the preview (you can turn that off above), and a log of all fills, kept for 30 days.
-            The administrator of this RelayPort can read that log. It holds the symbol, side,
-            volume, price, cost, fee, time and order number of each fill, but not the raw data of
-            your broker.
+            The administrator of this RelayPort can read that log. It holds what RelayPort knows of
+            each fill and trade, such as the symbol, side, volume, price, cost, fee, time, and order
+            and execution numbers, but not the raw data of your broker.
           </Text>
         </Stack>
       </div>

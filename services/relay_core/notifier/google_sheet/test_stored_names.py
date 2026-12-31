@@ -112,11 +112,17 @@ class TestStoredNames(QueueTestCase):
             )
             OwnedNotifiers(conn, OWNER).update_notifier(broken)
         store_names_given_by_google(OWNER, "s1", self.target, _NEW_NAMES)
+        with connect() as conn:
+            conn.execute(
+                "UPDATE notifiers SET settings = 'ZZ-DAMAGED' WHERE owner_id = ?", (OWNER,),
+            )
+            conn.commit()
+        store_names_given_by_google(OWNER, "s1", self.target, _NEW_NAMES)
         blocker = self.tmp_dir / "not-a-directory"
         blocker.write_text("")
         with patch.dict(os.environ, {"CONSOLE_DB_PATH": str(blocker / "console.sqlite")}):
             store_names_given_by_google(OWNER, "s1", self.target, _NEW_NAMES)
-        self.assertEqual(len(self.log_lines), 2)
+        self.assertEqual(len(self.log_lines), 3)
         for line in self.log_lines:
             self.assertIn("could not be stored", line)
             for private in ("ZZ-", "not-a-directory"):

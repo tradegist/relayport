@@ -18,8 +18,8 @@ import type { GoogleAccount, Notifier, NotifierListResponse } from "../api/types
 export type DeliveryStatus =
   | { kind: "unknown" }
   | { kind: "paused" }
-  | { kind: "accountNotConnected" }
-  | { kind: "accountAccessEnded" }
+  | { kind: "accountNotConnected"; notDeliveredLast24hCount: number }
+  | { kind: "accountAccessEnded"; notDeliveredLast24hCount: number }
   | { kind: "noDeliveries" }
   | { kind: "retrying"; retryingCount: number; notDeliveredLast24hCount: number }
   | { kind: "failing"; lastAt: string; notDeliveredLast24hCount: number }
@@ -34,12 +34,19 @@ export type DeliveryStatusKind = DeliveryStatus["kind"];
  */
 function findAccountStatus(
   notifier: Notifier,
+  deliverySummaries: NotifierListResponse["deliverySummaries"],
   googleAccounts: readonly GoogleAccount[] | null,
 ): DeliveryStatus | null {
   if (notifier.type !== "google_sheet" || googleAccounts === null) return null;
   const account = googleAccounts.find((item) => item.id === notifier.settings.connectionId);
-  if (account === undefined) return { kind: "accountNotConnected" };
-  return account.endedAt === null ? null : { kind: "accountAccessEnded" };
+  if (account !== undefined && account.endedAt === null) return null;
+  // Its waiting trades are lost when their time is up. 0 as well when the
+  // records could not be read: the status itself does not come from them.
+  const notDeliveredLast24hCount = deliverySummaries?.[notifier.id]?.notDeliveredLast24hCount ?? 0;
+  return {
+    kind: account === undefined ? "accountNotConnected" : "accountAccessEnded",
+    notDeliveredLast24hCount,
+  };
 }
 
 export function findDeliveryStatus(
@@ -51,7 +58,7 @@ export function findDeliveryStatus(
   // Paused comes first: it is true whatever the records say.
   if (!notifier.enabled) return { kind: "paused" };
   // Then the account: its last delivery says nothing about the next one.
-  const accountStatus = findAccountStatus(notifier, googleAccounts);
+  const accountStatus = findAccountStatus(notifier, deliverySummaries, googleAccounts);
   if (accountStatus !== null) return accountStatus;
   if (deliverySummaries === null) return { kind: "unknown" };
 

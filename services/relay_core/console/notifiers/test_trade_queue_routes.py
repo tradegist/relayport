@@ -299,17 +299,22 @@ class TestTryingWaitingTradesOnRequest(_WaitingTradesTestCase):
             self.assertTrue(queue.begin_send(
                 key, 0, seen_unanswered_send_count=0, now=int(time.time()),
             ))
+            # The answer is the same while the send is going on.
+            await self._assert_not_tried(auth, notifier_id)
             queue.end_send(key, 0, "no_answer")
+        await self._assert_not_tried(auth, notifier_id)
+        self.assertEqual(self._row(self.admin_owner_id, key)["next_attempt_at"], later)
+
+    async def _assert_not_tried(self, auth: dict[str, str], notifier_id: str) -> None:
         with self._built_as_a_queued_notifier(notifier_id):
             resp = await self.client.post(
                 self._path(notifier_id), headers={**auth, **CSRF_HEADERS},
             )
         self.assertEqual(resp.status, 409)
         self.assertEqual((await resp.json())["error"], (
-            "The last write got no answer, so its trades may already be written. "
-            "The next try comes on its own"
+            "The last write is still going on or got no answer, so its trades may already "
+            "be written. The next try comes on its own"
         ))
-        self.assertEqual(self._row(self.admin_owner_id, key)["next_attempt_at"], later)
 
     async def test_notifier_that_keeps_no_trades_waiting_is_refused(self) -> None:
         auth = await self._login()

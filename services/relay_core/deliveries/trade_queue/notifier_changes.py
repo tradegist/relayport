@@ -27,7 +27,7 @@ log = logging.getLogger("deliveries.trade_queue")
 
 # What became of an owner's request to try a notifier's waiting trades now.
 #   trying — they are due now.
-#   send_unanswered — a part was sent without an answer: nothing changed.
+#   send_unanswered — a part was sent and has no answer, or none yet: nothing changed.
 #   queue_not_writable — the deliveries db could not be written: nothing changed.
 RequestedTryOutcome = Literal["trying", "send_unanswered", "queue_not_writable"]
 

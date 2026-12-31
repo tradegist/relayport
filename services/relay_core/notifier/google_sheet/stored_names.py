@@ -12,7 +12,7 @@ import sqlite3
 from pydantic import ValidationError
 
 from relay_core.console_db.connection import connect
-from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
+from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers, StoreCorruptError
 from relay_core.encryption.stored_value import StoredValueError
 from relay_core.owner_id import OwnerId
 from relay_core.versioned_db import SchemaVersionError
@@ -29,6 +29,7 @@ def _rename_in_row(
     """Return the notifier's row with *names* in its settings. None when there is nothing to store.
 
     Raises:
+        StoreCorruptError: When the stored notifier cannot be read.
         ValidationError: When the stored settings are invalid.
     """
     row = notifiers.get_notifier(notifier_id)
@@ -73,7 +74,8 @@ def store_names_given_by_google(
             # Commits.
             notifiers.update_notifier(renamed)
     except (
-        sqlite3.Error, OSError, SchemaVersionError, StoredValueError, ValidationError,
+        sqlite3.Error, OSError, SchemaVersionError, StoreCorruptError, StoredValueError,
+        ValidationError,
     ) as exc:
         # The type only: the message of a ValidationError quotes the settings.
         log.warning(

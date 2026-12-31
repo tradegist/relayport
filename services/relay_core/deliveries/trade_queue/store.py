@@ -155,10 +155,13 @@ class NotifierQueueState:
     hold_cause: HoldCause | None
     hold_failure_count: int
     first_failure_at: int | None
+    # Of any cause, also one that is not the notifier's.
+    last_failure_at: int | None
 
 
 _NEW_NOTIFIER_STATE = NotifierQueueState(
     try_round=0, held_until=None, hold_cause=None, hold_failure_count=0, first_failure_at=None,
+    last_failure_at=None,
 )
 
 
@@ -872,11 +875,20 @@ class OwnedTradeQueue:
             StoredValueError: When what is stored cannot be read.
         """
         state = self.get_notifier_state(notifier_id)
-        if state.hold_cause == "deployment" and state.held_until is not None:
-            return LastProblem(
-                is_of_deployment=True, message="",
-                at=state.held_until - DEPLOYMENT_RETRY_DELAY_S,
-            )
+        if state.hold_cause == "deployment" and state.last_failure_at is not None:
+            return LastProblem(is_of_deployment=True, message="", at=state.last_failure_at)
+        return self.find_last_delivery_problem(notifier_id)
+
+    def find_last_delivery_problem(self, notifier_id: str) -> LastProblem | None:
+        """Return what last went wrong with a delivery of the notifier. None when nothing did since.
+
+        ``find_last_problem`` without the reason of the deployment, which is
+        only known while it holds the notifier back: ``try_at_once`` ends it
+        before anything is tried.
+
+        Raises:
+            StoredValueError: When what is stored cannot be read.
+        """
         waiting = self._conn.execute(
             "SELECT relay_id, delivery_id, replay_id, last_error, updated_at FROM deliveries"
             " WHERE owner_id = ? AND notifier_id = ? AND state = 'waiting' AND failure_count > 0"
@@ -997,16 +1009,21 @@ class OwnedTradeQueue:
     def get_notifier_state(self, notifier_id: str) -> NotifierQueueState:
         """Return the queue's state of a notifier: a new one when it has none."""
         row = self._conn.execute(
-            "SELECT try_round, held_until, hold_cause, hold_failure_count, first_failure_at"
+            "SELECT try_round, held_until, hold_cause, hold_failure_count, first_failure_at,"
+            "  last_failure_at"
             " FROM trade_queue_notifiers WHERE owner_id = ? AND notifier_id = ?",
             (self._owner_id, notifier_id),
         ).fetchone()
         if row is None:
             return _NEW_NOTIFIER_STATE
-        try_round, held_until, hold_cause, hold_failure_count, first_failure_at = row
+        (
+            try_round, held_until, hold_cause, hold_failure_count, first_failure_at,
+            last_failure_at,
+        ) = row
         return NotifierQueueState(
             try_round=try_round, held_until=held_until, hold_cause=_to_hold_cause(hold_cause),
             hold_failure_count=hold_failure_count, first_failure_at=first_failure_at,
+            last_failure_at=last_failure_at,
         )
 
     def _create_notifier_state_if_missing(self, notifier_id: str) -> None:
@@ -1025,8 +1042,8 @@ class OwnedTradeQueue:
         With a *hold_cause*, none of its trades is tried until a delay has
         passed: a minute for ``deployment``, else the queue's schedule over
         its failures in a row, and *min_hold_s* when that is longer.
-        ``deployment`` is not the notifier's failure and leaves its record of
-        failures alone.
+        ``deployment`` is not the notifier's failure: only the time of its
+        last failure is recorded, not a failure in a row nor a first one.
 
         *is_reported*: its owner was emailed about this one by the notifier.
         It is not the first failure then, so that a later one of another kind
@@ -1043,9 +1060,10 @@ class OwnedTradeQueue:
             if hold_cause == "deployment":
                 deployment_held_until = now + max(DEPLOYMENT_RETRY_DELAY_S, min_hold_s)
                 self._conn.execute(
-                    "UPDATE trade_queue_notifiers SET held_until = ?, hold_cause = ?"
+                    "UPDATE trade_queue_notifiers SET held_until = ?, hold_cause = ?,"
+                    "  last_failure_at = ?"
                     " WHERE owner_id = ? AND notifier_id = ?",
-                    (deployment_held_until, hold_cause, self._owner_id, notifier_id),
+                    (deployment_held_until, hold_cause, now, self._owner_id, notifier_id),
                 )
                 return RecordedFailure(is_first_failure=False, held_until=deployment_held_until)
             hold_failure_count = state.hold_failure_count + (hold_cause is not None)

@@ -970,9 +970,29 @@ class TestFindLastProblem(_StoreTestCase):
             is_of_deployment=True, message="", at=NOW,
         ))
 
+    def test_failure_of_the_deployment_keeps_its_time_in_a_longer_hold(self) -> None:
+        self.queue_store.record_notifier_failure(
+            "q1", hold_cause="deployment", try_round=0, now=NOW, min_hold_s=900,
+        )
+        problem = self.queue_store.find_last_problem("q1")
+        self.assertEqual(None if problem is None else problem.at, NOW)
+
+    def test_problem_of_a_delivery_is_found_behind_that_of_the_deployment(self) -> None:
+        self.assertIsNone(self.queue_store.find_last_delivery_problem("q1"))
+        self._fail(self.queue(self.notifier, [make_trade(1)]), detail="x", now=NOW)
+        self.queue_store.record_notifier_failure(
+            "q1", hold_cause="deployment", try_round=0, now=NOW + 5,
+        )
+        behind = LastProblem(is_of_deployment=False, message="x", at=NOW)
+        self.assertEqual(self.queue_store.find_last_delivery_problem("q1"), behind)
+        # A try ends the hold before anything is tried.
+        self.queue_store.try_at_once("q1", now=NOW + 10)
+        self.assertEqual(self.queue_store.find_last_problem("q1"), behind)
+
     def test_another_owner_finds_nothing(self) -> None:
         self._fail(self.queue(self.notifier, [make_trade(1)]), detail="x", now=NOW)
         self.assertIsNone(self.others_queue.find_last_problem("q1"))
+        self.assertIsNone(self.others_queue.find_last_delivery_problem("q1"))
 
 
 class TestWhatARetryCanBecome(_StoreTestCase):

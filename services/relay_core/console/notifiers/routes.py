@@ -160,10 +160,15 @@ def _to_notifier_problem(problem: LastProblem) -> NotifierProblem:
 
 
 def _read_queue_statuses_sync(
-    owner_id: OwnerId, records: Collection[NotifierRecord],
+    owner_id: OwnerId,
+    records: Collection[NotifierRecord],
+    *,
+    includes_deployment_problem: bool = True,
 ) -> dict[str, TradeQueueStatus]:
     """What the trade queue knows about each Google Sheet notifier, by its id.
 
+    Without *includes_deployment_problem*, the last problem is that of a
+    delivery even while a problem of the deployment holds the notifier back.
     Empty when the deliveries db cannot be read: the notifiers must still load.
     """
     notifier_ids = [record.id for record in records if isinstance(record, GoogleSheetRecord)]
@@ -174,7 +179,10 @@ def _read_queue_statuses_sync(
         with connect_deliveries_db() as conn:
             queue = OwnedTradeQueue(conn, owner_id)
             for notifier_id in notifier_ids:
-                problem = queue.find_last_problem(notifier_id)
+                problem = (
+                    queue.find_last_problem(notifier_id) if includes_deployment_problem
+                    else queue.find_last_delivery_problem(notifier_id)
+                )
                 statuses[notifier_id] = TradeQueueStatus(
                     last_problem=None if problem is None else _to_notifier_problem(problem),
                     waiting_trade_count=queue.count_waiting_trades(notifier_id),
@@ -184,8 +192,13 @@ def _read_queue_statuses_sync(
     return statuses
 
 
-async def _read_queue_status(record: NotifierRecord) -> TradeQueueStatus:
-    statuses = await asyncio.to_thread(_read_queue_statuses_sync, record.owner_id, [record])
+async def _read_queue_status(
+    record: NotifierRecord, *, includes_deployment_problem: bool = True,
+) -> TradeQueueStatus:
+    statuses = await asyncio.to_thread(
+        _read_queue_statuses_sync, record.owner_id, [record],
+        includes_deployment_problem=includes_deployment_problem,
+    )
     return statuses.get(record.id, UNKNOWN_QUEUE_STATUS)
 
 
@@ -194,16 +207,20 @@ async def _to_current_view(record: NotifierRecord) -> NotifierView:
 
 
 def _shows_outcome_of_try(before: TradeQueueStatus, now: TradeQueueStatus) -> bool:
-    """Whether the queue shows what became of a try that was asked for after *before*."""
+    """Whether the queue shows what became of a try that was asked for after *before*.
+
+    *before* holds no problem of the deployment: asking for the try ends that
+    one, whatever becomes of the try. One in *now* is therefore a new one.
+    """
     if now.waiting_trade_count is None or before.waiting_trade_count is None:
         # The queue cannot be read: waiting would tell nothing.
         return True
     return (
-        # Everything is written, or nothing that waits has failed.
-        now.last_problem is None
+        # Nothing waits any more.
+        now.waiting_trade_count == 0
         # A part was written.
         or now.waiting_trade_count < before.waiting_trade_count
-        # It failed again.
+        # It failed again, or what had failed no longer waits.
         or now.last_problem != before.last_problem
     )
 
@@ -594,14 +611,14 @@ async def handle_try_waiting_trades(request: web.Request) -> web.StreamResponse:
     if not isinstance(build_notifier(record), QueuedNotifier):
         raise ApiError(400, "This type of notifier keeps no trades waiting")
     enforce_change_limit(state, owner_id)
-    before = await _read_queue_status(record)
+    before = await _read_queue_status(record, includes_deployment_problem=False)
     outcome = await asyncio.to_thread(try_waiting_trades_on_request, owner_id, notifier_id)
     match outcome:
         case "send_unanswered":
             raise ApiError(
                 409,
-                "The last write got no answer, so its trades may already be written. "
-                "The next try comes on its own",
+                "The last write is still going on or got no answer, so its trades may already "
+                "be written. The next try comes on its own",
             )
         case "queue_not_writable":
             raise ApiError(

@@ -719,7 +719,25 @@ describe("renaming a notifier", () => {
     expect(api.callsTo("PATCH /notifiers/n2")).toHaveLength(0);
   });
 
-  it("lets a notifier keep a name it shares already, and change its capitals", async () => {
+  it("lets a notifier change the capitals of a name that only it has", async () => {
+    const api = installFakeApi({ notifiers: [prod, backup] });
+    const { user } = renderConsole("/notifiers/n2");
+    const drawer = await screen.findByRole("dialog", { name: "Backup hook" });
+    const name = within(drawer).getByLabelText(/^Name/);
+
+    await user.clear(name);
+    await user.type(name, "BACKUP hook");
+    await user.click(within(drawer).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(api.callsTo("PATCH /notifiers/n2")).toHaveLength(1);
+    });
+    expect(api.callsTo("PATCH /notifiers/n2")[0]?.body).toEqual({
+      type: "webhook",
+      name: "BACKUP hook",
+    });
+  });
+
+  it("lets a notifier keep a name it shares already", async () => {
     const twin = makeNotifier({ id: "n2", name: "Prod hook" });
     const api = installFakeApi({ notifiers: [prod, twin] });
     const { user } = renderConsole("/notifiers/n2");

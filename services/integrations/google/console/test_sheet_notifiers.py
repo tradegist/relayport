@@ -810,6 +810,14 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
                 key, 0, now=int(time.time()),
             )
 
+    def _hold_for_the_deployment(self, *, try_round: int) -> None:
+        """Hold the notifier back as while the code cannot be run, or Google refuses the client."""
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_notifier_failure(
+                self.notifier_id, hold_cause="deployment", try_round=try_round,
+                now=int(time.time()),
+            )
+
     def _fail_again(self, key: DeliveryKey) -> None:
         with connect_deliveries_db() as conn:
             OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
@@ -823,11 +831,11 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
         """Ask for a try. *worker_does* runs just before the queue is read for the *at_look*-th time."""
         read_statuses = notifier_routes._read_queue_statuses_sync
 
-        def read_after_the_worker(*args: Any) -> Any:
+        def read_after_the_worker(*args: Any, **options: Any) -> Any:
             self.looks += 1
             if worker_does is not None and self.looks == at_look:
                 worker_does()
-            return read_statuses(*args)
+            return read_statuses(*args, **options)
 
         with unittest.mock.patch(
             f"{self._ROUTES}._read_queue_statuses_sync", read_after_the_worker,
@@ -875,6 +883,43 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
         })
         self.assertEqual(view["waitingTradeCount"], 1)
         self.assertGreater(self.looks, 2)
+
+    async def test_end_of_a_problem_of_the_deployment_is_not_an_outcome(self) -> None:
+        self.queue_trades(self.notifier_id)
+        self._hold_for_the_deployment(try_round=0)
+        view = await self._try_now(wait_s=0.05)
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 1))
+        self.assertGreater(self.looks, 2)
+
+    async def test_older_problem_behind_that_of_the_deployment_is_not_an_outcome(self) -> None:
+        self._queue_trades_that_failed()
+        self._hold_for_the_deployment(try_round=0)
+        view = await self._try_now(wait_s=0.05)
+        self.assertEqual(view["lastProblem"]["message"], "You can only view this file")
+        self.assertGreater(self.looks, 2)
+
+    async def test_outcome_after_a_problem_of_the_deployment_is_waited_for(self) -> None:
+        key = self.queue_trades(self.notifier_id)
+        self._hold_for_the_deployment(try_round=0)
+        view = await self._try_now(
+            worker_does=lambda: self._hold_for_the_deployment(try_round=1), at_look=4,
+        )
+        self.assertIn("administrator", view["lastProblem"]["message"])
+        self.assertEqual(self.looks, 4)
+        self.looks = 0
+        view = await self._try_now(worker_does=lambda: self._write_part(key), at_look=4)
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 0))
+        self.assertEqual(self.looks, 4)
+
+    async def test_nothing_that_waits_is_not_waited_for(self) -> None:
+        key = self._queue_trades_that_failed()
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).end_delivery(
+                key, error="Its time is up", reports_loss=True, now=int(time.time()),
+            )
+        view = await self._try_now()
+        self.assertEqual(view["lastProblem"]["message"], "Its time is up")
+        self.assertEqual((view["waitingTradeCount"], self.looks), (0, 2))
 
     async def test_queue_that_cannot_be_read_is_not_waited_for(self) -> None:
         self._queue_trades_that_failed()

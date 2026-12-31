@@ -78,9 +78,11 @@ export function describeSheetPauseInstead(count: number | null): string {
  * What became of a try of the waiting trades that the user asked for.
  *
  * - `written`: no trade waits any more.
- * - `beingWritten`: some were written, or nothing that waits has failed.
+ * - `beingWritten`: some were written.
  * - `failedAgain`: the try ended with a problem of its own.
- * - `notKnownYet`: the answer came before the try showed anything.
+ * - `notKnownYet`: the answer came before the try showed anything. A problem
+ *   that is gone shows nothing by itself: one of this RelayPort ends when the
+ *   try is asked for, and an older one can then come to light.
  */
 export type TryOutcome = "written" | "beingWritten" | "failedAgain" | "notKnownYet";
 
@@ -93,13 +95,13 @@ export function findTryOutcome(
   const waitsNow = after.waitingTradeCount;
   // The number could not be read: nothing is claimed.
   if (waitsNow === null) return "notKnownYet";
-  if (after.lastProblem === null) return waitsNow === 0 ? "written" : "beingWritten";
+  if (waitsNow === 0 && after.lastProblem === null) return "written";
   if (waitedBefore !== null && waitsNow < waitedBefore) return "beingWritten";
-  const isSameProblem =
-    before.lastProblem !== null &&
-    before.lastProblem.at === after.lastProblem.at &&
-    before.lastProblem.message === after.lastProblem.message;
-  return isSameProblem ? "notKnownYet" : "failedAgain";
+  if (after.lastProblem === null) return "notKnownYet";
+  const isNewProblem =
+    before.lastProblem === null ||
+    Date.parse(after.lastProblem.at) > Date.parse(before.lastProblem.at);
+  return isNewProblem ? "failedAgain" : "notKnownYet";
 }
 
 const TRY_OUTCOME_TEXTS: Record<TryOutcome, string> = {

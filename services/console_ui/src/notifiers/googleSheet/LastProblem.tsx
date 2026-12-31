@@ -1,5 +1,5 @@
 import { Alert, Button, Stack, Text } from "@mantine/core";
-import { IconAlertTriangle, IconCircleCheck } from "@tabler/icons-react";
+import { IconAlertTriangle, IconCircleCheck, IconInfoCircle } from "@tabler/icons-react";
 import { useState } from "react";
 
 import { errorMessageWithWait } from "../../api/client";
@@ -32,9 +32,15 @@ export function LastProblem({ notifier }: LastProblemProps) {
   if (problem === null) {
     // Said only to who has just asked for the try that ended the problem.
     if (answeredTry === null) return null;
+    const outcome = findTryOutcome(answeredTry.before, notifier);
+    const isKnown = outcome !== "notKnownYet";
     return (
-      <Alert color="green" icon={<IconCircleCheck />} role="status">
-        {describeTryOutcome(notifier.waitingTradeCount === 0 ? "written" : "beingWritten")}
+      <Alert
+        color={isKnown ? "green" : "yellow"}
+        icon={isKnown ? <IconCircleCheck /> : <IconInfoCircle />}
+        role="status"
+      >
+        {describeTryOutcome(outcome)}
       </Alert>
     );
   }

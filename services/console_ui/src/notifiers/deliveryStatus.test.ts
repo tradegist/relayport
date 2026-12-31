@@ -104,14 +104,33 @@ describe("the status of a notifier that writes with a Google account", () => {
     for (const accounts of [[], others]) {
       expect(findDeliveryStatus(sheet, delivered, accounts)).toEqual({
         kind: "accountNotConnected",
+        notDeliveredLast24hCount: 0,
       });
-      expect(findDeliveryStatus(sheet, null, accounts)).toEqual({ kind: "accountNotConnected" });
+      for (const nothingKnown of [null, {}]) {
+        expect(findDeliveryStatus(sheet, nothingKnown, accounts)).toEqual({
+          kind: "accountNotConnected",
+          notDeliveredLast24hCount: 0,
+        });
+      }
     }
   });
 
   it("is 'access ended' when Google ended the access of its account", () => {
     const ended = [{ ...account, endedAt: "2026-05-01T00:00:00Z" }];
-    expect(findDeliveryStatus(sheet, delivered, ended)).toEqual({ kind: "accountAccessEnded" });
+    expect(findDeliveryStatus(sheet, delivered, ended)).toEqual({
+      kind: "accountAccessEnded",
+      notDeliveredLast24hCount: 0,
+    });
+  });
+
+  it("still counts the lost deliveries while the account cannot be used", () => {
+    const losing = { n1: summary({ lastState: "failed", notDeliveredLast24hCount: 2 }) };
+    const ended = { ...account, endedAt: "2026-05-01T00:00:00Z" };
+    for (const accounts of [[], [ended]]) {
+      expect(describeNotDelivered(findDeliveryStatus(sheet, losing, accounts))).toBe(
+        "2 lost deliveries in the last 24 h",
+      );
+    }
   });
 
   it("claims nothing about the account while the accounts are not known", () => {
@@ -129,14 +148,16 @@ describe("the status of a notifier that writes with a Google account", () => {
 
   it("says what to do", () => {
     expect(deliveryStatusLabel("accountNotConnected")).toBe("Not connected");
-    expect(describeDeliveryStatus({ kind: "accountNotConnected" }, "")).toBe(
+    const notConnected = findDeliveryStatus(sheet, delivered, []);
+    expect(describeDeliveryStatus(notConnected, "")).toBe(
       "Its Google account was disconnected. Choose the Google Sheet again",
     );
     expect(deliveryStatusLabel("accountAccessEnded")).toBe("Access ended");
-    expect(describeDeliveryStatus({ kind: "accountAccessEnded" }, "")).toBe(
+    const ended = [{ ...account, endedAt: "2026-05-01T00:00:00Z" }];
+    expect(describeDeliveryStatus(findDeliveryStatus(sheet, delivered, ended), "")).toBe(
       "Google ended the access of its account. Reconnect it under Google accounts",
     );
-    expect(describeNotDelivered({ kind: "accountNotConnected" })).toBeNull();
+    expect(describeNotDelivered(notConnected)).toBeNull();
   });
 });
 

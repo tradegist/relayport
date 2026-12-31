@@ -1332,6 +1332,19 @@ describe("editing a Google Sheet notifier", () => {
       expect(screen.queryByRole("note", { name: /^Last problem/ })).not.toBeInTheDocument();
     });
 
+    it("are not said to be written when only the problem is gone", async () => {
+      const { user } = await openSavedForm(failing(), {
+        prepare: (fake) => {
+          fake.outcomeOfTry = { lastProblem: null };
+        },
+      });
+      await user.click((await findProblem()).getByRole("button", { name: "Try again now" }));
+      expect(
+        await screen.findByText(/^The waiting trades are being tried\. Close this form/),
+      ).toBeInTheDocument();
+      expect(screen.queryByText(/It works again/)).not.toBeInTheDocument();
+    });
+
     it("show the new problem when the try failed again", async () => {
       const { user } = await openSavedForm(failing(), {
         prepare: (fake) => {
@@ -1374,7 +1387,7 @@ describe("editing a Google Sheet notifier", () => {
 
     it("say why they are not tried", async () => {
       const refusal =
-        "The last write got no answer, so its trades may already be written. The next try comes on its own";
+        "The last write is still going on or got no answer, so its trades may already be written. The next try comes on its own";
       const { user } = await openSavedForm(failing(), {
         prepare: (api) => {
           api.respondOnce(TRY, { status: 409, body: { error: refusal } });
@@ -1458,7 +1471,7 @@ describe("editing a Google Sheet notifier", () => {
     expect(screen.getByText(/tries again for this long/)).toBeInTheDocument();
     expect(
       screen.getByText(
-        /a log of all fills, kept for 30 days\. .*but not the raw data of your broker\.$/,
+        /a log of all fills, kept for 30 days\. .* It holds what RelayPort knows of each fill and trade, such as the symbol, side, volume, price, cost, fee, time, and order and execution numbers, but not the raw data of your broker\.$/,
       ),
     ).toBeInTheDocument();
 
@@ -1509,7 +1522,7 @@ describe("editing a Google Sheet notifier", () => {
     // What is kept elsewhere is said either way.
     expect(
       screen.getByText(
-        /a log of all fills, kept for 30 days\. .*but not the raw data of your broker\.$/,
+        /a log of all fills, kept for 30 days\. .* It holds what RelayPort knows of each fill and trade, such as the symbol, side, volume, price, cost, fee, time, and order and execution numbers, but not the raw data of your broker\.$/,
       ),
     ).toBeInTheDocument();
 

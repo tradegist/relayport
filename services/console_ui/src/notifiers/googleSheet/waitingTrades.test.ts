@@ -50,7 +50,7 @@ describe("what became of a try of the waiting trades", () => {
     );
   });
 
-  it("is being written while trades wait that have no problem, or fewer wait", () => {
+  it("is being written when fewer wait, with or without a problem", () => {
     expect(findTryOutcome(before, after({ lastProblem: null, waitingTradeCount: 5 }))).toBe(
       "beingWritten",
     );
@@ -61,11 +61,20 @@ describe("what became of a try of the waiting trades", () => {
     );
   });
 
-  it("failed again when the problem is another one, or a later one", () => {
+  it("failed again when the problem is a later one", () => {
     const later = { ...problem, at: "2026-06-01T12:05:00Z" };
-    const other = { ...problem, message: "This sheet is gone" };
     expect(findTryOutcome(before, after({ lastProblem: later }))).toBe("failedAgain");
-    expect(findTryOutcome(before, after({ lastProblem: other }))).toBe("failedAgain");
+  });
+
+  it("is not known yet when the problem is gone, or an older one shows, and as many wait", () => {
+    const older = { at: "2026-06-01T11:00:00Z", message: "This sheet is gone" };
+    for (const lastProblem of [null, older]) {
+      expect(findTryOutcome(before, after({ lastProblem }))).toBe("notKnownYet");
+      // More can wait: trades that arrived meanwhile.
+      expect(findTryOutcome(before, after({ lastProblem, waitingTradeCount: 31 }))).toBe(
+        "notKnownYet",
+      );
+    }
   });
 
   it("is not known yet when nothing changed, or the number cannot be read", () => {
