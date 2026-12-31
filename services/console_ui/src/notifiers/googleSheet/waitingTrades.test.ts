@@ -34,8 +34,9 @@ describe("saving fewer days", () => {
 });
 
 it("says that 0 days means one try", () => {
-  expect(describeKeepUnsentDays(0)).toMatch(/^Each trade is sent once and not kept for later\./);
+  expect(describeKeepUnsentDays(0)).toMatch(/^Each trade is sent once and not saved for later\./);
   expect(describeKeepUnsentDays(7)).toMatch(/tries again for this long/);
+  expect(describeKeepUnsentDays(7)).toMatch(/After that, the trade is deleted from the database/);
 });
 
 describe("what became of a try of the waiting trades", () => {

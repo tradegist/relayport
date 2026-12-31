@@ -1154,7 +1154,7 @@ A Google Sheet notifier adds one row per trade to a sheet of a Google Sheets fil
 5. Click **Add test row to sheet**, which appears once a sheet is chosen, to write one real row. It shows that the connection works, and needs neither a name nor finished code.
 6. Write the **code**. The form starts with an example that works. Next to it are the fields of your latest trades, `raw` included, with their values: **Insert** puts one into the code. The editor suggests the same fields while you type.
 7. Click **Run preview**, under the code, to see the rows that the code gives for your latest trades and for four invented ones. Nothing is written to the sheet.
-8. Under **Retention**, say for how many days a trade is kept when its row cannot be written (1 to 30, 7 by default), or turn **Enabled** off: each trade is then sent once and not kept for later, which the API holds as 0 days.
+8. Under **If a trade can't be written**, say for how many days the trade is saved and tried again (1 to 30, 7 by default; after that it is deleted from the database), or turn **Save the trade and try again** off: each trade is then sent once and not saved for later, which the API holds as 0 days.
 9. Click **Add notifier**.
 
 **The code** is the body of a function that runs once for each trade. What it can read is in `$context`:

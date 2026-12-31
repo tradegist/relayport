@@ -38,10 +38,10 @@ export function describeSheetDeletion(count: number | null): string {
 /** What the form says of the days that a trade is kept. */
 export function describeKeepUnsentDays(days: number): string {
   return days === 0
-    ? "Each trade is sent once and not kept for later. If that fails, its row can be missing " +
+    ? "Each trade is sent once and not saved for later. If that fails, its row can be missing " +
         "from the sheet for good."
-    : "If a row cannot be written, RelayPort keeps the trade and tries again for this long. " +
-        "After that, the trade is not added to the sheet.";
+    : "If a row cannot be written, RelayPort saves the trade and tries again for this long. " +
+        "After that, the trade is deleted from the database and is not added to the sheet.";
 }
 
 /**

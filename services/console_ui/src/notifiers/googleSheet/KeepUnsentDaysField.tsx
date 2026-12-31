@@ -28,13 +28,10 @@ export function KeepUnsentDaysField({ form, notifier }: KeepUnsentDaysFieldProps
       : describeFewerDays(days, notifier.settings.keepUnsentDays, notifier.waitingTradeCount);
   return (
     <>
-      <FormSectionTitle>Retention</FormSectionTitle>
+      <FormSectionTitle>{"If a trade can't be written"}</FormSectionTitle>
       <div className={classes.switchAndDays}>
         <Switch
-          label="Enabled"
-          // The form has another switch that reads "Enabled", for the notifier itself.
-          aria-label="Retention enabled"
-          description="Keeps a trade whose row could not be written, and tries again."
+          label="Save the trade and try again"
           // An error of the days has no field to show on while they are hidden.
           error={keepsUnsentTrades ? undefined : form.errors.keepUnsentDays}
           {...form.getInputProps("keepsUnsentTrades", { type: "checkbox" })}
@@ -68,8 +65,10 @@ export function KeepUnsentDaysField({ form, notifier }: KeepUnsentDaysFieldProps
           {days !== null && <Text size="sm">{describeKeepUnsentDays(days)}</Text>}
           <Text size="sm" c="dimmed">
             This does not cover two other things: the latest trade of each relay and source, kept
-            for the preview (you can turn that off above), and a log of all fills, kept for 30 days,
-            which the administrator of this RelayPort can read.
+            for the preview (you can turn that off above), and a log of all fills, kept for 30 days.
+            The administrator of this RelayPort can read that log. It holds the symbol, side,
+            volume, price, cost, fee, time and order number of each fill, but not the raw data of
+            your broker.
           </Text>
         </Stack>
       </div>

@@ -780,7 +780,9 @@ describe("the fields next to the code", () => {
       name: /^Keep the latest trades of IBKR for the preview/,
     });
     expect(keeps).toBeChecked();
-    expect(keeps).toHaveAccessibleName(/Turning it off deletes them\.$/);
+    expect(keeps).toHaveAccessibleName(
+      /A setting of the relay, shared by all your notifiers\. .*Turning it off deletes them\.$/,
+    );
 
     api.respondOnce("PATCH /relays/ibkr", {
       status: 429,
@@ -1454,7 +1456,11 @@ describe("editing a Google Sheet notifier", () => {
     const { user } = await openSavedForm(saved);
     const days = screen.getByLabelText(/^Keep unsent trades for/);
     expect(screen.getByText(/tries again for this long/)).toBeInTheDocument();
-    expect(screen.getByText(/a log of all fills, kept for 30 days/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /a log of all fills, kept for 30 days\. .*but not the raw data of your broker\.$/,
+      ),
+    ).toBeInTheDocument();
 
     await user.clear(days);
     await user.type(days, "2");
@@ -1489,7 +1495,7 @@ describe("editing a Google Sheet notifier", () => {
   it("keeps no unsent trade once that is turned off, and says what it means", async () => {
     const saved = makeGoogleSheetNotifier({ waitingTradeCount: 4 });
     const { api, user } = await openSavedForm(saved);
-    const keeps = screen.getByRole("switch", { name: "Retention enabled" });
+    const keeps = screen.getByRole("switch", { name: "Save the trade and try again" });
     expect(keeps).toBeChecked();
 
     await user.click(keeps);
@@ -1497,9 +1503,15 @@ describe("editing a Google Sheet notifier", () => {
     expect(
       screen.getByText("When you save, all 4 trades that wait are given up."),
     ).toBeInTheDocument();
-    expect(screen.getByText(/^Each trade is sent once and not kept for later/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Each trade is sent once and not saved for later/),
+    ).toBeInTheDocument();
     // What is kept elsewhere is said either way.
-    expect(screen.getByText(/a log of all fills, kept for 30 days/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /a log of all fills, kept for 30 days\. .*but not the raw data of your broker\.$/,
+      ),
+    ).toBeInTheDocument();
 
     await user.click(button("Save changes"));
     await waitFor(() => {
@@ -1512,7 +1524,7 @@ describe("editing a Google Sheet notifier", () => {
 
   it("proposes the days it had when unsent trades are kept again", async () => {
     const { user } = await openSavedForm();
-    const keeps = screen.getByRole("switch", { name: "Retention enabled" });
+    const keeps = screen.getByRole("switch", { name: "Save the trade and try again" });
     await user.click(keeps);
     await user.click(keeps);
     expect(screen.getByLabelText(/^Keep unsent trades for/)).toHaveValue("30 days");
@@ -1522,7 +1534,7 @@ describe("editing a Google Sheet notifier", () => {
     const saved = makeGoogleSheetNotifier();
     saved.settings.keepUnsentDays = 0;
     const { user } = await openSavedForm(saved);
-    const keeps = screen.getByRole("switch", { name: "Retention enabled" });
+    const keeps = screen.getByRole("switch", { name: "Save the trade and try again" });
     expect(keeps).not.toBeChecked();
     expect(screen.queryByLabelText(/^Keep unsent trades for/)).not.toBeInTheDocument();
 
