@@ -38,6 +38,7 @@ from relay_core.versioned_db import SchemaVersionError
 from ..api import to_iso
 from ..models import (
     NotifierCodeError,
+    NotifierCodeLine,
     NotifierCodeStackFrame,
     NotifierLimitWait,
     NotifierPauseByRelayPort,
@@ -97,6 +98,10 @@ def _to_notifier_code_error(error: SavedCodeError) -> NotifierCodeError:
         stack=[
             NotifierCodeStackFrame(functionName=frame.function_name, line=frame.line)
             for frame in error.detail.stack
+        ],
+        codeLines=[
+            NotifierCodeLine(line=code_line.line, text=code_line.text)
+            for code_line in error.detail.code_lines
         ],
         at=to_iso(error.at),
     )

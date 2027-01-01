@@ -42,7 +42,7 @@ _WAITING_DELIVERY = DeliveryKey(relay_id=_IBKR, delivery_id="d3", notifier_id="n
 _SECRET = "0123456789abcdef-signing-key"
 _ACCOUNT = "UXXXXXXX"
 _ERROR_DETAIL = f"ReferenceError: {_ACCOUNT} is not defined"
-_CODE_ERROR = CodeErrorDetail("The code crashed", _ERROR_DETAIL, 1, ())
+_CODE_ERROR = CodeErrorDetail("The code crashed", _ERROR_DETAIL, 1, (), ())
 _GOOGLE_EMAIL = "person@google.example.com"
 _GOOGLE_TOKEN = "1//refresh-token-value"
 _LATEST_TRADE = Trade(

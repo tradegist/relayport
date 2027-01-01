@@ -8,8 +8,14 @@ import {
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { javascriptLanguage } from "@codemirror/lang-javascript";
 import { bracketMatching, HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import type { Extension } from "@codemirror/state";
-import { Compartment, EditorState, RangeSetBuilder } from "@codemirror/state";
+import type { Extension, Text } from "@codemirror/state";
+import {
+  Compartment,
+  EditorState,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+} from "@codemirror/state";
 import type { DecorationSet, ViewUpdate } from "@codemirror/view";
 import {
   Decoration,
@@ -59,6 +65,12 @@ const appearance = EditorView.theme({
   ".cm-unknownField": {
     textDecoration: "underline wavy var(--mantine-color-error)",
     textUnderlineOffset: "3px",
+  },
+  // The bar says it without the colour. The selection is drawn behind the lines, so that the
+  // background must let it through.
+  ".cm-failedLine": {
+    backgroundColor: "color-mix(in srgb, var(--mantine-color-error) 15%, transparent)",
+    boxShadow: "inset 3px 0 var(--mantine-color-error)",
   },
   ".cm-tooltip": {
     color: "var(--mantine-color-text)",
@@ -126,6 +138,31 @@ const unknownFieldUnderlines = ViewPlugin.fromClass(
   { decorations: (plugin) => plugin.decorations },
 );
 
+const failedLine = Decoration.line({ class: "cm-failedLine" });
+const markFailedLines = StateEffect.define<readonly number[]>();
+
+function buildFailedLineMarks(lines: readonly number[], code: Text): DecorationSet {
+  // The code can be shorter than the one that failed.
+  const existing = lines.filter((line) => line >= 1 && line <= code.lines);
+  return Decoration.set(
+    existing.map((line) => failedLine.range(code.line(line).from)),
+    true,
+  );
+}
+
+const failedLineMarks = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(marks, transaction) {
+    for (const effect of transaction.effects) {
+      if (effect.is(markFailedLines)) {
+        return buildFailedLineMarks(effect.value, transaction.newDoc);
+      }
+    }
+    return marks.map(transaction.changes);
+  },
+  provide: (field) => EditorView.decorations.from(field),
+});
+
 /**
  * The code box with suggestions and colours. A form uses `CodeField`, which
  * loads this file only when it is shown: it is large.
@@ -139,6 +176,7 @@ export function CodeEditor({
   describedBy,
   isInvalid,
   seenContexts,
+  failedLines,
 }: CodeBoxProps) {
   const containerRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -175,6 +213,7 @@ export function CodeEditor({
         latest.current.onUnknownFieldsChange(findUnknownFieldsOf(update.state));
       }),
       unknownFieldUnderlines,
+      failedLineMarks,
       keepsEscape,
       accessibility.of([]),
       appearance,
@@ -207,6 +246,12 @@ export function CodeEditor({
     view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } });
   }, [value]);
 
+  // After the one above, so that the lines are those of this value. Again for
+  // every value: a change can take the mark of a line with it.
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: markFailedLines.of(failedLines) });
+  }, [value, failedLines]);
+
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: accessibility.reconfigure(
@@ -232,6 +277,16 @@ export function CodeEditor({
         // Not at an edge, where the title of the drawer covers it.
         effects: EditorView.scrollIntoView(from + insert.length, { y: "center" }),
         userEvent: "input",
+      });
+      view.focus();
+    },
+    showLine: (line) => {
+      const view = viewRef.current;
+      if (view === null || line < 1 || line > view.state.doc.lines) return;
+      const { from } = view.state.doc.line(line);
+      view.dispatch({
+        selection: { anchor: from },
+        effects: EditorView.scrollIntoView(from, { y: "center" }),
       });
       view.focus();
     },

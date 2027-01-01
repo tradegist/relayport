@@ -22,3 +22,9 @@ export async function writeCode(code: string): Promise<void> {
 export async function readCode(): Promise<string> {
   return (await findCodeEditor()).state.doc.toString();
 }
+
+/** The text of each line that is marked as failed, in order. */
+export async function readMarkedLines(): Promise<(string | null)[]> {
+  const { dom } = await findCodeEditor();
+  return [...dom.querySelectorAll(".cm-failedLine")].map((line) => line.textContent);
+}

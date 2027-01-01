@@ -528,6 +528,12 @@
           },
           "type": "array"
         },
+        "codeLines": {
+          "items": {
+            "$ref": "#/$defs/NotifierCodeLine"
+          },
+          "type": "array"
+        },
         "at": {
           "type": "string"
         }
@@ -537,9 +543,28 @@
         "message",
         "line",
         "stack",
+        "codeLines",
         "at"
       ],
       "title": "NotifierCodeError",
+      "type": "object"
+    },
+    "NotifierCodeLine": {
+      "additionalProperties": false,
+      "description": "A line of the user's code, as it was when the code ran.",
+      "properties": {
+        "line": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "line",
+        "text"
+      ],
+      "title": "NotifierCodeLine",
       "type": "object"
     },
     "NotifierCodeStackFrame": {

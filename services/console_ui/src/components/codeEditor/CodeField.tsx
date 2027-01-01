@@ -1,9 +1,9 @@
 import { Alert, Center, Code, Input, List, Loader, Stack, Text } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import type { ReactNode, Ref } from "react";
-import { lazy, Suspense, useId, useState } from "react";
+import { lazy, Suspense, useId, useMemo, useState } from "react";
 
-import type { CodeBoxHandle } from "./codeBox";
+import type { CodeBoxHandle, FailedLine } from "./codeBox";
 import { CODE_BOX_MIN_HEIGHT } from "./codeBox";
 import { countBytes, MAX_CODE_BYTES } from "./codeSize";
 import type { SeenContext } from "./contextPaths";
@@ -36,6 +36,21 @@ function UnknownFields({ fields }: { fields: readonly UnknownField[] }) {
   );
 }
 
+/** The lines that failed, in words. */
+function FailedLines({ id, lines }: { id: string; lines: readonly FailedLine[] }) {
+  return (
+    <div id={id}>
+      {lines.map(({ line, note }) => (
+        <Text key={`${line} ${note}`} size="sm" c="var(--mantine-color-error)">
+          Line {line}: {note}
+        </Text>
+      ))}
+    </div>
+  );
+}
+
+const NO_FAILED_LINES: readonly FailedLine[] = [];
+
 interface CodeFieldProps {
   /** To put the path of a field into the code. */
   ref?: Ref<CodeBoxHandle>;
@@ -46,6 +61,8 @@ interface CodeFieldProps {
   error?: ReactNode;
   /** The trades whose `raw` fields are suggested. */
   seenContexts: readonly SeenContext[];
+  /** The lines of `value` that are known to have failed. */
+  failedLines?: readonly FailedLine[];
 }
 
 /**
@@ -59,9 +76,11 @@ export function CodeField({
   description,
   error,
   seenContexts,
+  failedLines = NO_FAILED_LINES,
 }: CodeFieldProps) {
   const id = useId();
   const [unknownFields, setUnknownFields] = useState<readonly UnknownField[]>([]);
+  const markedLines = useMemo(() => failedLines.map(({ line }) => line), [failedLines]);
   return (
     <Stack gap="xs" miw={0}>
       <div>
@@ -83,9 +102,10 @@ export function CodeField({
           onChange={onChange}
           onUnknownFieldsChange={setUnknownFields}
           labelledBy={`${id}-label`}
-          describedBy={`${id}-about ${id}-size ${id}-error`}
+          describedBy={`${id}-about ${id}-size ${id}-error ${id}-failed`}
           isInvalid={error !== undefined && error !== null}
           seenContexts={seenContexts}
+          failedLines={markedLines}
         />
       </Suspense>
       <Input.Error id={`${id}-error`} style={{ overflowWrap: "anywhere" }}>
@@ -94,6 +114,7 @@ export function CodeField({
       <Text size="xs" c="dimmed" id={`${id}-size`}>
         {countBytes(value).toLocaleString("en")} of {MAX_CODE_BYTES.toLocaleString("en")} bytes
       </Text>
+      <FailedLines id={`${id}-failed`} lines={failedLines} />
       <UnknownFields fields={unknownFields} />
     </Stack>
   );

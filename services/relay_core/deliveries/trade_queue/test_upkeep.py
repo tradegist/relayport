@@ -408,6 +408,7 @@ class TestNotifiersOfTheConsoleDb(QueueTestCase):
         with connect() as conn:
             OwnedTradeQueue(conn, OWNER).record_code_error("s2", CodeErrorDetail(
                 what_failed="The code failed", message="ZZ-CODE-ERROR-TEXT", line=3, stack=(),
+                code_lines=(),
             ), try_round=0, now=NOW)
         self.upkeep = TradeQueueUpkeep(OwnerTurnLog(self.clock), clock=self.clock)
 

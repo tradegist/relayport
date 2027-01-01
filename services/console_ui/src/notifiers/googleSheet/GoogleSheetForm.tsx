@@ -1,11 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import type { ReactNode } from "react";
+import { useRef, useState } from "react";
 
 import { errorMessageWithWait, isApiError } from "../../api/client";
 import { GOOGLE_ACCOUNTS_KEY } from "../../api/queries/googleAccounts";
 import type { GoogleSheetNotifier } from "../../api/types";
+import type { CodeBoxHandle } from "../../components/codeEditor/codeBox";
 import type { NotifierFormProps } from "../NotifierForm";
 import { NotifierForm } from "../NotifierForm";
+import { CodeInFormContext } from "../sandboxCode/codeInForm";
 import { SaveLastCodeErrorField } from "../sandboxCode/SaveLastCodeErrorField";
 import { KeepUnsentDaysField } from "../tradeQueue/KeepUnsentDaysField";
 import { LastProblem } from "../tradeQueue/LastProblem";
@@ -35,6 +38,20 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
   // The one the form was filled from: a change made elsewhere meanwhile is then
   // not taken for a change of the user's.
   const [original] = useState(notifier);
+  const codeBoxRef = useRef<CodeBoxHandle>(null);
+  /** For the notes that link to the last error of the code, which are in two places. */
+  const provideCode = (code: string, children: ReactNode) => (
+    <CodeInFormContext
+      value={{
+        code,
+        showLine: (line) => {
+          codeBoxRef.current?.showLine(line);
+        },
+      }}
+    >
+      {children}
+    </CodeInFormContext>
+  );
   return (
     <NotifierForm
       {...props}
@@ -52,7 +69,11 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
       toTestedValues={(values) => toTestedSheetValues(original, values)}
       enabledDescription="While off, new trades are not added to the sheet, now or later."
       renderPauseNote={(form) =>
-        notifier !== null && <SheetPauseNote notifier={notifier} values={form.values} />
+        notifier !== null &&
+        provideCode(
+          form.values.sandboxCode,
+          <SheetPauseNote notifier={notifier} values={form.values} />,
+        )
       }
       describeError={errorMessageWithWait}
       onServerError={(error) => {
@@ -77,15 +98,22 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
             form={form}
             test={test}
             queueNotes={
-              notifier !== null && (
+              notifier !== null &&
+              provideCode(
+                form.values.sandboxCode,
                 <>
                   <LastProblem notifier={notifier} />
                   <LimitWaitNote notifier={notifier} />
-                </>
+                </>,
               )
             }
           />
-          <ColumnsFields form={form} relays={relays} />
+          <ColumnsFields
+            form={form}
+            relays={relays}
+            lastCodeError={notifier?.lastCodeError ?? null}
+            codeBoxRef={codeBoxRef}
+          />
           <KeepUnsentDaysField form={form} notifier={notifier} texts={SHEET_QUEUE_TEXTS} />
           <SaveLastCodeErrorField form={form} />
         </>

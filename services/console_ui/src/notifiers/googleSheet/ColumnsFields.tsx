@@ -1,17 +1,19 @@
 import { Alert, Button, Center, Code, Collapse, Group, Loader, Stack, Text } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
 import { IconAlertTriangle, IconPlayerPlay } from "@tabler/icons-react";
-import { useCallback, useMemo, useRef, useState } from "react";
+import type { RefObject } from "react";
+import { useCallback, useMemo, useState } from "react";
 
 import { errorMessage, errorMessageWithWait, isApiError } from "../../api/client";
 import { usePreview, usePreviewTrades } from "../../api/queries/sandboxCode";
 import type {
+  NotifierCodeError,
   PreviewTradesResponse,
   RelayId,
   RelaySummary,
   SandboxCodePreviewRequest,
 } from "../../api/types";
-import type { CodeBoxHandle } from "../../components/codeEditor/codeBox";
+import type { CodeBoxHandle, FailedLine } from "../../components/codeEditor/codeBox";
 import { CodeField } from "../../components/codeEditor/CodeField";
 import { FormSectionTitle } from "../../components/form/FormSectionTitle";
 import { useIsPhone } from "../../components/useIsPhone";
@@ -19,6 +21,7 @@ import { relaysOf } from "../form";
 import classes from "./ColumnsFields.module.css";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
 import { findCodeProblem } from "./googleSheetValues";
+import { findLineOfLastError, listFailedLinesOfPreview } from "../sandboxCode/failedLines";
 import { KeptTradesSwitches } from "../sandboxCode/KeptTradesSwitches";
 import { PreviewResults } from "./PreviewResults";
 import type { SeenTrade } from "../sandboxCode/seenTrades";
@@ -43,12 +46,14 @@ interface ColumnsFieldsProps {
   form: UseFormReturnType<GoogleSheetFormValues>;
   /** Relays the instance runs; null while that is not known. */
   relays: readonly RelaySummary[] | null;
+  /** The last error of the saved code for a real trade. */
+  lastCodeError: NotifierCodeError | null;
+  codeBoxRef: RefObject<CodeBoxHandle | null>;
 }
 
 /** The code that makes the cells of a row, what it can read, and a try without the sheet. */
-export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
+export function ColumnsFields({ form, relays, lastCodeError, codeBoxRef }: ColumnsFieldsProps) {
   const isPhone = useIsPhone();
-  const codeBoxRef = useRef<CodeBoxHandle>(null);
   const [showsFields, setShowsFields] = useState(false);
   const trades = usePreviewTrades();
   const preview = usePreview();
@@ -63,9 +68,25 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
   const relaysInScope = trades.data === undefined ? [] : findRelaysInScope(trades.data, scope);
   const hasLatestTrade = seenTrades.some((trade) => !trade.isSample);
 
-  const insertPath = useCallback((pathCode: string) => {
-    codeBoxRef.current?.insertPath(pathCode);
-  }, []);
+  const insertPath = useCallback(
+    (pathCode: string) => {
+      codeBoxRef.current?.insertPath(pathCode);
+    },
+    [codeBoxRef],
+  );
+
+  const failedLines = useMemo(() => {
+    const lines: FailedLine[] = [];
+    const line = lastCodeError === null ? null : findLineOfLastError(lastCodeError, sandboxCode);
+    if (line !== null) lines.push({ line, note: "the last error of the code came from here." });
+    // Of a preview of this very code only.
+    if (preview.data !== undefined && previewed?.sandboxCode === sandboxCode) {
+      for (const failed of listFailedLinesOfPreview(preview.data)) {
+        lines.push({ line: failed, note: "the preview failed here." });
+      }
+    }
+    return lines;
+  }, [lastCodeError, sandboxCode, preview.data, previewed]);
 
   const runPreview = () => {
     const problem = findCodeProblem(sandboxCode);
@@ -160,6 +181,7 @@ export function ColumnsFields({ form, relays }: ColumnsFieldsProps) {
             }
             error={form.errors.sandboxCode}
             seenContexts={seenTrades}
+            failedLines={failedLines}
           />
           <Group>
             <Button

@@ -246,6 +246,15 @@ class NotifierCodeStackFrame(BaseModel):
     line: int
 
 
+class NotifierCodeLine(BaseModel):
+    """A line of the user's code, as it was when the code ran."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    line: int
+    text: str = Field(repr=False)
+
+
 class NotifierCodeError(BaseModel):
     """The last error of a notifier's code. All of it can quote the code or a trade."""
 
@@ -259,6 +268,9 @@ class NotifierCodeError(BaseModel):
     line: int | None
     # The calls that led to it, the innermost one first. Empty when not known.
     stack: list[NotifierCodeStackFrame] = Field(repr=False)
+    # The lines named by ``line`` and ``stack``, each once, in the order of the
+    # code. One whose text is not known is left out.
+    codeLines: list[NotifierCodeLine] = Field(repr=False)
     # ISO-8601 UTC.
     at: str
 

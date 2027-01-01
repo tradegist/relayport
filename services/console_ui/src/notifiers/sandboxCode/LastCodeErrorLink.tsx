@@ -1,13 +1,18 @@
-import { Anchor, Code, List, Modal, Stack, Text } from "@mantine/core";
-import { useState } from "react";
+import { Anchor, Button, Code, List, Modal, Stack, Text } from "@mantine/core";
+import { use, useState } from "react";
 
 import type { NotifierCodeError } from "../../api/types";
 import { useEscapeBeforeDrawer } from "../../components/dialogOverDrawer";
 import { relativeAge } from "../../components/status/Freshness";
 import { useFocusReturnOnUnmount } from "../../components/useFocusReturnOnUnmount";
+import { shortenText, showControlCharacters } from "../../components/codeEditor/untrustedText";
 import { endWithDot } from "../format";
+import { CodeInFormContext } from "./codeInForm";
+import { findLineOfLastError } from "./failedLines";
 
 type StackFrame = NotifierCodeError["stack"][number];
+
+const MAX_SHOWN_LINE_CHARACTERS = 200;
 
 const WRAPPED = { overflowWrap: "anywhere", whiteSpace: "pre-wrap" } as const;
 
@@ -25,6 +30,9 @@ interface CodeErrorModalProps {
 function CodeErrorModal({ error, now, onClose }: CodeErrorModalProps) {
   useEscapeBeforeDrawer();
   useFocusReturnOnUnmount();
+  const codeInForm = use(CodeInFormContext);
+  const lineInForm = codeInForm === null ? null : findLineOfLastError(error, codeInForm.code);
+  const textOfLine = new Map(error.codeLines.map(({ line, text }) => [line, text.trim()]));
   const lines =
     error.stack.length === 0 && error.line !== null
       ? [{ functionName: null, line: error.line }]
@@ -49,16 +57,39 @@ function CodeErrorModal({ error, now, onClose }: CodeErrorModalProps) {
                 : "Where it happened, and the calls that led there:"}
             </Text>
             <List type="ordered" size="sm" aria-label="Lines of the code">
-              {lines.map((frame, index) => (
-                <List.Item key={index} style={WRAPPED}>
-                  {describeFrame(frame)}
-                </List.Item>
-              ))}
+              {lines.map((frame, index) => {
+                const text = textOfLine.get(frame.line);
+                return (
+                  <List.Item key={index} style={WRAPPED}>
+                    {describeFrame(frame)}
+                    {text !== undefined && (
+                      <>
+                        :{" "}
+                        <Code>
+                          {shortenText(showControlCharacters(text), MAX_SHOWN_LINE_CHARACTERS)}
+                        </Code>
+                      </>
+                    )}
+                  </List.Item>
+                );
+              })}
             </List>
             <Text size="xs" c="dimmed">
-              These are the lines of the code that ran. They can differ if you have changed it
-              since.
+              This is the code that ran. You may have changed it since.
             </Text>
+            {codeInForm !== null && lineInForm !== null && (
+              <Button
+                variant="default"
+                style={{ alignSelf: "flex-start" }}
+                onClick={() => {
+                  onClose();
+                  // The focus is then in the code, and not given back to the link.
+                  codeInForm.showLine(lineInForm);
+                }}
+              >
+                Show in the code
+              </Button>
+            )}
           </>
         )}
       </Stack>

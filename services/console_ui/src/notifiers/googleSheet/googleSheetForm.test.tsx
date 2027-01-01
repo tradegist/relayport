@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { openSignInChannel } from "../../googleAccounts/signIn/signInChannel";
 import { MAX_CODE_BYTES } from "../../components/codeEditor/codeSize";
 import { renderBetweenKeyListeners } from "../../test/browserKeys";
-import { findCodeEditor, readCode, writeCode } from "../../test/codeBox";
+import { findCodeEditor, readCode, readMarkedLines, writeCode } from "../../test/codeBox";
 import type { GoogleSheetNotifier } from "../../api/types";
 import type { FakeApi } from "../../test/fakeApi";
 import { envRelay, installFakeApi, makeContext, makeGoogleSheetNotifier } from "../../test/fakeApi";
@@ -987,6 +987,26 @@ describe("the preview", () => {
     });
   });
 
+  it("marks the lines it failed on, for the code that it ran only", async () => {
+    const { api, user } = await openNewForm();
+    const code = "const a = 1;\nfail();\nreturn [a];";
+    await writeCode(code);
+    api.runCode = () => ({
+      results: [
+        { trade, cells: null, error: { message: "no", line: 2 } },
+        { trade, cells: null, error: { message: "no", line: 40 } },
+      ],
+    });
+    await user.click(button("Run preview"));
+    await screen.findByRole("table");
+    expect(screen.getByText("Line 2: the preview failed here.")).toBeInTheDocument();
+    expect(await readMarkedLines()).toEqual(["fail();"]);
+
+    await writeCode(`${code}\n`);
+    expect(screen.queryByText(/the preview failed here/)).not.toBeInTheDocument();
+    expect(await readMarkedLines()).toEqual([]);
+  });
+
   it("runs on the trades of the chosen relays only", async () => {
     const { api, user } = await openNewForm({
       notifiers: [],
@@ -1327,6 +1347,10 @@ describe("editing a Google Sheet notifier", () => {
         { functionName: "toPrice", line: 3 },
         { functionName: null, line: 9 },
       ],
+      codeLines: [
+        { line: 3, text: `  return trade.${HTML}();\u202e` },
+        { line: 9, text: `return ["${"x".repeat(300)}"];` },
+      ],
       at: AT,
     };
     const failed = (overrides: Partial<GoogleSheetNotifier> = {}) =>
@@ -1358,7 +1382,11 @@ describe("editing a Google Sheet notifier", () => {
         within(dialog)
           .getAllByRole("listitem")
           .map((item) => item.textContent),
-      ).toEqual(["Line 3, in toPrice()", "Line 9"]);
+      ).toEqual([
+        // As it was when it ran, without what would reorder it, and cut.
+        `Line 3, in toPrice(): return trade.${HTML}();\\u202e`,
+        `Line 9: return ["${"x".repeat(191)}…`,
+      ]);
       expect(document.querySelector("img")).toBeNull();
 
       await user.keyboard("{Escape}");
@@ -1373,11 +1401,11 @@ describe("editing a Google Sheet notifier", () => {
     });
 
     it.each([
-      ["the line alone when the calls are not known", 3, ["Line 3"]],
+      ["the line alone when the calls and its text are not known", 3, ["Line 3"]],
       ["no line when none is known", null, []],
     ])("shows %s", async (_, line, lines) => {
       const { user } = await openSavedForm(
-        failed({ lastCodeError: { ...lastCodeError, stack: [], line } }),
+        failed({ lastCodeError: { ...lastCodeError, stack: [], codeLines: [], line } }),
       );
       await user.click(await link());
       const dialog = await screen.findByRole("dialog", { name: "Last error of the code" });
@@ -1387,6 +1415,70 @@ describe("editing a Google Sheet notifier", () => {
           .map((item) => item.textContent),
       ).toEqual(lines);
       expect(within(dialog).queryByText(/^Where it happened/) !== null).toBe(lines.length > 0);
+    });
+
+    describe("in the code", () => {
+      const CODE = "const symbol = $context.trade.symbol;\n\nfail(symbol);\nreturn [symbol];";
+      const NOTE = /^Line \d+: the last error of the code came from here\.$/;
+      const failedOnLine3 = (overrides: Partial<GoogleSheetNotifier> = {}) =>
+        failed({
+          settings: { ...makeGoogleSheetNotifier().settings, sandboxCode: CODE },
+          lastCodeError: {
+            ...lastCodeError,
+            stack: [{ functionName: null, line: 3 }],
+            codeLines: [{ line: 3, text: "fail(symbol);" }],
+          },
+          ...overrides,
+        });
+      const showButton = () => screen.queryByRole("button", { name: "Show in the code" });
+
+      it("marks its line, in words too, until that line changes", async () => {
+        await openSavedForm(failedOnLine3());
+        const note = await screen.findByText(NOTE);
+        expect(note).toHaveTextContent("Line 3: ");
+        expect(await readMarkedLines()).toEqual(["fail(symbol);"]);
+        expect(screen.getByRole("textbox", { name: "Code" })).toHaveAccessibleDescription(
+          /Line 3: the last error of the code came from here/,
+        );
+
+        await writeCode(`// A note\n${CODE}`);
+        expect(screen.getByText(NOTE)).toHaveTextContent("Line 4: ");
+        expect(await readMarkedLines()).toEqual(["fail(symbol);"]);
+
+        await writeCode(CODE.replace("fail(symbol)", "work(symbol)"));
+        expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
+        expect(await readMarkedLines()).toEqual([]);
+
+        await writeCode(CODE);
+        expect(screen.getByText(NOTE)).toHaveTextContent("Line 3: ");
+        expect(await readMarkedLines()).toEqual(["fail(symbol);"]);
+      });
+
+      it.each([
+        ["with a problem", {}],
+        ["with a pause", { enabled: false, pausedByRelayPort: { at: AT, afterDays: 7 } }],
+      ])("is where the dialog leads to, from a note %s", async (_, overrides) => {
+        const { user } = await openSavedForm(failedOnLine3(overrides));
+        await writeCode(`// A note\n${CODE}`);
+        await user.click(await link());
+        await user.click(await screen.findByRole("button", { name: "Show in the code" }));
+        await waitFor(() => {
+          expect(
+            screen.queryByRole("dialog", { name: "Last error of the code" }),
+          ).not.toBeInTheDocument();
+        });
+        const { state } = await findCodeEditor();
+        expect(state.doc.lineAt(state.selection.main.head).number).toBe(4);
+        expect(screen.getByRole("textbox", { name: "Code" })).toHaveFocus();
+      });
+
+      it("is not offered once the line changed", async () => {
+        const { user } = await openSavedForm(failedOnLine3());
+        await writeCode("return [1];");
+        await user.click(await link());
+        await screen.findByRole("dialog", { name: "Last error of the code" });
+        expect(showButton()).not.toBeInTheDocument();
+      });
     });
 
     it("has no link when there is none", async () => {

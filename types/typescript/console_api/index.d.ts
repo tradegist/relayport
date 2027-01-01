@@ -26,6 +26,7 @@ export type {
   GoogleSpreadsheet,
   LoginRequest,
   NotifierCodeError,
+  NotifierCodeLine,
   NotifierCodeStackFrame,
   NotifierCreate,
   NotifierDeliverySummary,
