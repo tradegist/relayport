@@ -31,7 +31,8 @@ export function PlainCodeBox({
     showLine: (line) => {
       const textarea = textareaRef.current;
       if (textarea === null) return;
-      const linesBefore = value.split("\n").slice(0, line - 1);
+      // The box's own text, where every line break is one character, also when `value` has "\r\n".
+      const linesBefore = textarea.value.split("\n").slice(0, line - 1);
       const start = linesBefore.reduce((length, text) => length + text.length + 1, 0);
       textarea.focus();
       textarea.setSelectionRange(start, start);

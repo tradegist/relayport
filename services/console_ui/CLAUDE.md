@@ -37,8 +37,8 @@ src/
               webhook/  what only a webhook has: WebhookForm · WebhookFields · webhookValues.ts (pure logic)
               tradeQueue/   for every type that uses the relay's trade queue: LastProblem · ProblemText · TryWaitingTrades · EndedProblemNote · RelayPortPauseNote · LimitWaitNote · KeepUnsentDaysField
                             queuedNotifier.ts (`QueuedNotifier`, and the texts a type brings) · keepUnsentDays.ts · limitWait.ts · relayPortPause.ts · tryOutcome.ts   ← pure logic, no React
-              sandboxCode/  for every type that runs the user's code: LastCodeErrorLink (and its dialog) · SaveLastCodeErrorField · TradeFields (what the code can read) · KeptTradesSwitches
-                            codeInForm.ts (the form's code, for the notes next to it) · failedLines.ts · seenTrades.ts   ← pure logic, no React
+              sandboxCode/  for every type that runs the user's code: LastCodeErrorLink (and its dialog) · SaveLastCodeErrorField · TradeFields (what the code can read) · KeptTradesSwitches · codeInForm.ts (`CodeInFormContext`: the form's code, for the notes next to it)
+                            failedLines.ts · seenTrades.ts   ← pure logic, no React
               googleSheet/  what only a Google Sheet has: GoogleSheetForm · SheetPauseNote · SheetFields (account, file, sheet) · FileSelect · SheetSelect · ColumnsFields (code, fields, preview) · PreviewResults (rows)
                             googleSheetValues.ts · fileOptions.ts · sheetNotifierTexts.ts   ← pure logic, no React
   googleAccounts/  GoogleAccountsSection · DisconnectAccountModal · RepairButtons · RepairOutcome
