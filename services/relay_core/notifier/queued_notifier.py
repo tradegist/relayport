@@ -32,6 +32,7 @@ from typing import Generic, Literal, Protocol, TypeVar
 
 from pydantic import BaseModel
 
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.limits import WriteLimit
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
@@ -89,6 +90,10 @@ class QueuedSendError(NotifierSendError):
     the owner only: it can quote the user's code or a trade, so it is stored
     encrypted and never logged or emailed.
 
+    ``code_error``: what the user's code failed with, for the owner only as
+    well. None for any other failure, and for a notifier whose owner does not
+    want it saved (``QueuedNotifier.saves_last_code_error``).
+
     ``can_retry_now``: the same part can succeed if it is prepared and
     written again at once. ``is_reported``: whoever can fix it was already
     emailed by the notifier, so nobody else has to. ``reached_limit``: a
@@ -110,6 +115,7 @@ class QueuedSendError(NotifierSendError):
         outcome: PartOutcome,
         cause: FailureCause,
         owner_detail: str = "",
+        code_error: CodeErrorDetail | None = None,
         can_retry_now: bool = False,
         is_reported: bool = False,
         reached_limit: WriteLimit | None = None,
@@ -127,6 +133,7 @@ class QueuedSendError(NotifierSendError):
         self.outcome: PartOutcome = outcome
         self.cause: FailureCause = cause
         self.owner_detail = owner_detail
+        self.code_error = code_error
         self.is_reported = is_reported
         self.reached_limit: WriteLimit | None = reached_limit
         self.counts_towards_pause = counts_towards_pause
@@ -180,6 +187,7 @@ class QueuedNotifier(BaseNotifier, Generic[PreparedPartT]):
         self,
         *,
         keep_unsent_days: int = DEFAULT_KEEP_UNSENT_DAYS,
+        saves_last_code_error: bool = False,
         instance_label: str = "",
         display_name: str = "",
         owner_id: OwnerId | None = None,
@@ -189,6 +197,8 @@ class QueuedNotifier(BaseNotifier, Generic[PreparedPartT]):
             keep_unsent_days: How long a trade that could not be written yet
                 is kept and tried again, 0 to 30. With 0 the queue is not
                 used.
+            saves_last_code_error: Whether the last error of its owner's code is
+                kept for them. False for a type that runs no such code.
 
         Raises:
             ValueError: When *keep_unsent_days* is out of range.
@@ -202,6 +212,7 @@ class QueuedNotifier(BaseNotifier, Generic[PreparedPartT]):
                 f"days, not {keep_unsent_days}"
             )
         self.keep_unsent_days = keep_unsent_days
+        self.saves_last_code_error = saves_last_code_error
 
     @property
     def counts_rows(self) -> bool:

@@ -44,6 +44,7 @@ from relay_core.versioned_db import overwrite_deleted_content
 from shared import RelayName, Trade
 
 from ..store import DeliveryKey
+from .code_error import CodeErrorDetail, SavedCodeError, code_error_detail_from_json
 from .limits import (
     MAX_PART_BYTES,
     MAX_PART_TRADES,
@@ -99,6 +100,14 @@ def error_detail_place(owner_id: OwnerId, key: DeliveryKey) -> StoredValuePlace:
     return StoredValuePlace(
         table="deliveries", column="error_detail", owner_id=owner_id,
         row_key=_key_values(key),
+    )
+
+
+def code_error_place(owner_id: OwnerId, notifier_id: str) -> StoredValuePlace:
+    """Where the last error of a notifier's code is stored."""
+    return StoredValuePlace(
+        table="trade_queue_notifiers", column="code_error", owner_id=owner_id,
+        row_key=(notifier_id,),
     )
 
 
@@ -833,6 +842,8 @@ class OwnedTradeQueue:
             if is_written and not self._has_debug_override(key):
                 self._forget_failing(key.notifier_id)
             self._finish_if_no_part_is_left(key, now)
+            if is_written:
+                self._forget_code_error_once_solved(key.notifier_id)
         return True
 
     def _has_debug_override(self, key: DeliveryKey) -> bool:
@@ -898,6 +909,80 @@ class OwnedTradeQueue:
                     self._owner_id, *_key_values(key),
                 ),
             )
+
+    def record_code_error(
+        self, notifier_id: str, detail: CodeErrorDetail, *, try_round: int, now: int,
+    ) -> None:
+        """Keep *detail* as the last error of the notifier's code, in place of the one before.
+
+        Only for a notifier whose owner wants it saved. Not applied when the
+        owner saved the notifier since the attempt began (see
+        ``record_notifier_failure``): they may just have turned that off.
+
+        Raises:
+            StoredValueError: When it cannot be encrypted.
+        """
+        stored = encrypt_value(
+            detail.to_json(), code_error_place(self._owner_id, notifier_id), self._key,
+        )
+        with write_transaction(self._conn):
+            self._create_notifier_state_if_missing(notifier_id)
+            self._conn.execute(
+                "UPDATE trade_queue_notifiers SET code_error = ?, code_error_at = ?"
+                " WHERE owner_id = ? AND notifier_id = ? AND try_round = ?",
+                (stored, now, self._owner_id, notifier_id, try_round),
+            )
+
+    def find_code_error(self, notifier_id: str) -> SavedCodeError | None:
+        """Return the last error of the notifier's code, decrypted. None when none is kept.
+
+        Raises:
+            StoredValueError: When what is stored cannot be read.
+        """
+        row = self._conn.execute(
+            "SELECT code_error, code_error_at FROM trade_queue_notifiers"
+            " WHERE owner_id = ? AND notifier_id = ? AND code_error IS NOT NULL",
+            (self._owner_id, notifier_id),
+        ).fetchone()
+        if row is None:
+            return None
+        stored, failed_at = row
+        detail_json = decrypt_value(
+            stored, code_error_place(self._owner_id, notifier_id), EncryptionKeys(self._key),
+        )
+        try:
+            return SavedCodeError(code_error_detail_from_json(detail_json), at=failed_at)
+        except ValidationError:
+            # Without the cause: it can quote the code or a trade.
+            raise DamagedValueError("A stored code error is not valid") from None
+
+    def forget_code_error(self, notifier_id: str) -> None:
+        """Delete the last error of the notifier's code."""
+        with write_transaction(self._conn):
+            self._forget_code_error(notifier_id)
+
+    def _forget_code_error(self, notifier_id: str) -> None:
+        self._conn.execute(
+            "UPDATE trade_queue_notifiers SET code_error = NULL, code_error_at = NULL"
+            " WHERE owner_id = ? AND notifier_id = ? AND code_error IS NOT NULL",
+            (self._owner_id, notifier_id),
+        )
+
+    def _forget_code_error_once_solved(self, notifier_id: str) -> None:
+        """Delete the last error of the code after a write, unless a trade that failed waits.
+
+        Code can fail for one trade and work for the next: the owner then
+        still needs the error of the one that waits.
+        """
+        self._conn.execute(
+            "UPDATE trade_queue_notifiers SET code_error = NULL, code_error_at = NULL"
+            " WHERE owner_id = ? AND notifier_id = ? AND code_error IS NOT NULL"
+            "  AND NOT EXISTS (SELECT 1 FROM deliveries"
+            "   WHERE deliveries.owner_id = trade_queue_notifiers.owner_id"
+            "    AND deliveries.notifier_id = trade_queue_notifiers.notifier_id"
+            "    AND deliveries.state = 'waiting' AND deliveries.failure_count > 0)",
+            (self._owner_id, notifier_id),
+        )
 
     def get_error_detail(self, key: DeliveryKey) -> str | None:
         """Return the owner's detail of the delivery's last failure, decrypted.
@@ -1256,6 +1341,7 @@ class OwnedTradeQueue:
                 (now, self._owner_id, notifier_id),
             )
             self._forget_failing(notifier_id)
+            self._forget_code_error_once_solved(notifier_id)
 
     def _forget_failing(self, notifier_id: str) -> None:
         self._conn.execute(
@@ -1290,7 +1376,7 @@ class OwnedTradeQueue:
         that began before this does not delay the try (``try_round``). The
         notifier stays failing, but is not paused before a later try fails.
         With *is_turned_on*, its owner has just turned it on: it starts anew,
-        as if it had never failed.
+        as if it had never failed, and the last error of its code is deleted.
 
         With *unless_send_unanswered*, nothing changes and None is returned
         while a part of the notifier was sent without an answer: each further
@@ -1320,6 +1406,7 @@ class OwnedTradeQueue:
                 )
             if is_turned_on:
                 self._forget_failing(notifier_id)
+                self._forget_code_error(notifier_id)
                 self._conn.execute(
                     "UPDATE trade_queue_notifiers SET first_failure_at = NULL"
                     " WHERE owner_id = ? AND notifier_id = ?",
@@ -1410,6 +1497,8 @@ class OwnedTradeQueue:
     def forget_failures_before(self, notifier_id: str, turned_on_at: int) -> None:
         """Have the notifier fail since no earlier than it was turned on.
 
+        An error of its code from before is deleted as well.
+
         For when ``try_at_once`` could not record that it was.
         """
         with write_transaction(self._conn):
@@ -1418,9 +1507,14 @@ class OwnedTradeQueue:
                 "  failing_since = CASE WHEN last_counted_failure_at >= ?"
                 "   THEN last_counted_failure_at END,"
                 "  last_counted_failure_at = CASE WHEN last_counted_failure_at >= ?"
-                "   THEN last_counted_failure_at END"
+                "   THEN last_counted_failure_at END,"
+                "  code_error = CASE WHEN code_error_at >= ? THEN code_error END,"
+                "  code_error_at = CASE WHEN code_error_at >= ? THEN code_error_at END"
                 " WHERE owner_id = ? AND notifier_id = ? AND failing_since < ?",
-                (turned_on_at, turned_on_at, self._owner_id, notifier_id, turned_on_at),
+                (
+                    turned_on_at, turned_on_at, turned_on_at, turned_on_at,
+                    self._owner_id, notifier_id, turned_on_at,
+                ),
             )
 
     def refuse_begun_attempts_without_commit(self, notifier_id: str) -> None:

@@ -57,6 +57,7 @@ def build_google_sheet_notifier(record: GoogleSheetRecord) -> GoogleSheetNotifie
             ),
             sandbox_code=record.settings.sandboxCode,
             keep_unsent_days=record.settings.keepUnsentDays,
+            saves_last_code_error=record.settings.saveLastCodeError,
         ),
         instance_label=record.id,
         display_name=record.name,

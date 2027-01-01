@@ -15,6 +15,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from relay_core.deliveries.store import DeliveryKey, connect
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.notifier_lookup import StoredNotifier
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
 from relay_core.deliveries.trade_queue.upkeep import TradeQueueUpkeep
@@ -78,12 +79,12 @@ def make_payload(
 
 def send_failure(
     outcome: PartOutcome = "refused", cause: FailureCause = "trade", *, reason: str = "HTTP 503",
-    counts_towards_pause: bool = False,
+    counts_towards_pause: bool = False, code_error: CodeErrorDetail | None = None,
 ) -> QueuedSendError:
     """A failure as a notifier raises it, with texts that must stay out of the logs."""
     return QueuedSendError(
         ERROR_MESSAGE, reason=reason, outcome=outcome, cause=cause, owner_detail=OWNER_DETAIL,
-        counts_towards_pause=counts_towards_pause,
+        counts_towards_pause=counts_towards_pause, code_error=code_error,
     )
 
 
@@ -121,13 +122,15 @@ class RecordingQueuedNotifier(QueuedNotifier[list[QueuedTrade]]):
         *,
         owner_id: OwnerId = OWNER,
         keep_unsent_days: int = DEFAULT_KEEP_UNSENT_DAYS,
+        saves_last_code_error: bool = True,
         prepare_errors: Sequence[Exception] = (),
         write_errors: Sequence[Exception] = (),
         direct_errors: Sequence[Exception] = (),
         before_write: Callable[[list[QueuedTrade]], None] | None = None,
     ) -> None:
         super().__init__(
-            keep_unsent_days=keep_unsent_days, instance_label=notifier_id,
+            keep_unsent_days=keep_unsent_days, saves_last_code_error=saves_last_code_error,
+            instance_label=notifier_id,
             display_name=f"Notifier {notifier_id}", owner_id=owner_id,
         )
         self.prepare_errors = list(prepare_errors)

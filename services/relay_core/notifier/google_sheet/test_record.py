@@ -47,7 +47,7 @@ class TestChoice(unittest.TestCase):
     def _parse(self, **changes: Any) -> GoogleSheetChoice:
         return GoogleSheetChoice.model_validate({
             "connectionId": "c", "fileId": "f", "sheetId": 0, "sandboxCode": CODE,
-            "keepUnsentDays": 7, **changes,
+            "keepUnsentDays": 7, "saveLastCodeError": True, **changes,
         })
 
     def test_refused_values(self) -> None:
@@ -57,6 +57,7 @@ class TestChoice(unittest.TestCase):
             {"sheetId": "0"}, {"sandboxCode": " \n"}, {"sandboxCode": "x" * (MAX_CODE_BYTES + 1)},
             {"sandboxCode": "é" * (MAX_CODE_BYTES // 2 + 1)},
             {"keepUnsentDays": -1}, {"keepUnsentDays": 31}, {"keepUnsentDays": 1.5},
+            {"saveLastCodeError": None}, {"saveLastCodeError": 1}, {"saveLastCodeError": "yes"},
             # Only Google names a file.
             {"fileName": FILE_NAME},
         ):

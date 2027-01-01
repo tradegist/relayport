@@ -3,6 +3,7 @@
 import json
 from unittest.mock import patch
 
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.code_turns import DELIVERY_CODE_TURNS
 from relay_core.deliveries.trade_queue.test_support import (
     IBKR,
@@ -26,7 +27,15 @@ from relay_core.user_code_sandbox.client import (
     SandboxUnreachableError,
     UserCodeRequestError,
 )
-from relay_core.user_code_sandbox.reply import Cell, SheetRow, SheetRowError, UserCodeError
+from relay_core.user_code_sandbox.reply import (
+    Cell,
+    CodeStackFrame,
+    SheetRow,
+    SheetRowError,
+    UserCodeError,
+)
+
+_STACK = (CodeStackFrame("ZZfunction", 2), CodeStackFrame(None, 7))
 
 
 class TestBuildRows(QueueTestCase):
@@ -39,11 +48,14 @@ class TestBuildRows(QueueTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def _build(self, count: int = 1, *, limit_s: float | None = None) -> list[list[Cell]]:
+    def _build(
+        self, count: int = 1, *, limit_s: float | None = None, saves_last_code_error: bool = True,
+    ) -> list[list[Cell]]:
         return build_rows(
             CODE,
             [QueuedTrade(trade=trade, broker="ibkr", relay_id=IBKR) for trade in make_trades(count)],
             owner_id=OWNER, notifier_id="s1", limit_s=limit_s,
+            saves_last_code_error=saves_last_code_error,
         )
 
     def test_one_row_per_trade_in_order(self) -> None:
@@ -62,13 +74,13 @@ class TestBuildRows(QueueTestCase):
         })
 
     def test_what_each_failure_means(self) -> None:
-        cases: list[tuple[Exception, FailureCause, str, str]] = [
+        cases: list[tuple[Exception, FailureCause, str, str | CodeErrorDetail]] = [
             (UserCodeError("ZZ x", 3, "syntax_error"), "code", "The code does not parse",
-             "The code does not parse, line 3: ZZ x"),
+             CodeErrorDetail("The code does not parse", "ZZ x", 3, ())),
             (UserCodeError("ZZ x", None, "timed_out"), "code", "The code ran out of time",
-             "The code ran out of time: ZZ x"),
+             CodeErrorDetail("The code ran out of time", "ZZ x", None, ())),
             (UserCodeError("ZZ x", None, "crashed"), "code", "The code crashed",
-             "The code crashed: ZZ x"),
+             CodeErrorDetail("The code crashed", "ZZ x", None, ())),
             (UserCodeRequestError("ZZ x"), "trade", "The trade is too large",
              "This trade is too large for the code to read"),
             (SandboxUnreachableError("down"), "server",
@@ -80,21 +92,24 @@ class TestBuildRows(QueueTestCase):
             (SandboxError("odd"), "server", "The user code sandbox gave no usable answer",
              "The sandbox that runs the code did not answer"),
         ]
-        for error, cause, reason, owner_detail in cases:
+        for error, cause, reason, for_owner in cases:
             self.code_runs.errors = [error]
             with self.subTest(reason), self.assertRaises(QueuedSendError) as raised:
                 self._build()
             failure = raised.exception
             self.assertEqual(
-                (failure.outcome, failure.cause, failure.reason, failure.owner_detail),
-                ("not_sent", cause, reason, owner_detail),
+                (
+                    failure.outcome, failure.cause, failure.reason,
+                    failure.code_error or failure.owner_detail,
+                ),
+                ("not_sent", cause, reason, for_owner),
             )
             self.assertEqual(failure.counts_towards_pause, cause == "code")
             self.assertNotIn("ZZ", f"{failure} {failure.reason}")
 
     def test_code_that_fails_for_one_trade(self) -> None:
         self.code_runs.cells_by_code[CODE] = lambda run: (
-            SheetRowError("ZZ x", 2) if run.trade.orderId == "ORD2" else ["fine"]
+            SheetRowError("ZZ x", 2, _STACK) if run.trade.orderId == "ORD2" else ["fine"]
         )
         with self.assertRaises(QueuedSendError) as raised:
             self._build(3)
@@ -102,9 +117,23 @@ class TestBuildRows(QueueTestCase):
         self.assertEqual((failure.outcome, failure.cause), ("not_sent", "trade"))
         self.assertTrue(failure.counts_towards_pause)
         self.assertEqual(failure.reason, "The code failed for a trade")
-        self.assertIn("ZZSYMBOL", failure.owner_detail)
-        self.assertIn("line 2: ZZ x", failure.owner_detail)
-        self.assertNotIn("ZZ", f"{failure} {failure.reason}")
+        detail = failure.code_error
+        assert detail is not None
+        self.assertRegex(detail.what_failed, "^The code failed for the trade of ZZSYMBOL at 2025")
+        self.assertEqual((detail.message, detail.line, detail.stack), ("ZZ x", 2, _STACK))
+        # A repr can end up in a log.
+        self.assertNotIn("ZZ", f"{failure} {failure.reason} {failure.owner_detail} {detail!r}")
+
+    def test_error_that_is_not_to_be_saved_goes_no_further(self) -> None:
+        self.code_runs.cells_by_code[CODE] = lambda run: SheetRowError("ZZ x", 2, _STACK)
+        for errors in ([], [UserCodeError("ZZ x", 3, "crashed")]):
+            self.code_runs.errors = list(errors)
+            with self.assertRaises(QueuedSendError) as raised:
+                self._build(saves_last_code_error=False)
+            failure = raised.exception
+            self.assertIsNone(failure.code_error)
+            self.assertEqual(failure.owner_detail, "")
+            self.assertTrue(failure.counts_towards_pause)
 
     def test_no_turn_is_not_a_failure(self) -> None:
         self.code_runs.errors = [SandboxBusyError("busy")]

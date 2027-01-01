@@ -20,7 +20,7 @@ import { useNow } from "../components/status/Freshness";
 import { DeliveryStatusCell } from "./DeliveryStatusCell";
 import { findDeliveryStatus } from "./deliveryStatus";
 import { destinationLabel, scopeLabel, typeLabel } from "./format";
-import { findComingPause } from "./relayPortPause";
+import { findComingPause } from "./tradeQueue/relayPortPause";
 
 /** Below this width the list is stacked cards instead of a table. */
 const COMPACT_BELOW_PX = 760;

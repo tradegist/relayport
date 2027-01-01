@@ -19,11 +19,11 @@ import { relaysOf } from "../form";
 import classes from "./ColumnsFields.module.css";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
 import { findCodeProblem } from "./googleSheetValues";
-import { KeptTradesSwitches } from "./KeptTradesSwitches";
+import { KeptTradesSwitches } from "../sandboxCode/KeptTradesSwitches";
 import { PreviewResults } from "./PreviewResults";
-import type { SeenTrade } from "./seenTrades";
-import { findRelaysInScope, listSeenTrades } from "./seenTrades";
-import { TradeFields } from "./TradeFields";
+import type { SeenTrade } from "../sandboxCode/seenTrades";
+import { findRelaysInScope, listSeenTrades } from "../sandboxCode/seenTrades";
+import { TradeFields } from "../sandboxCode/TradeFields";
 
 /** Empty while they are not loaded. The same list until something in it changes. */
 function useSeenTrades(

@@ -14,10 +14,14 @@ import {
   sharedValuesFromNotifier,
   validateSharedValues,
 } from "../form";
-
-/** As `MAX_KEEP_UNSENT_DAYS` and its default in services/relay_core/notifier/queued_notifier.py. */
-export const MAX_KEEP_UNSENT_DAYS = 30;
-const DEFAULT_KEEP_UNSENT_DAYS = 7;
+import type { SaveLastCodeErrorValues } from "../sandboxCode/SaveLastCodeErrorField";
+import type { KeepUnsentDaysValues } from "../tradeQueue/keepUnsentDays";
+import {
+  emptyKeepUnsentDaysValues,
+  findKeepUnsentDays,
+  findKeepUnsentDaysProblem,
+  toKeepUnsentDaysValues,
+} from "../tradeQueue/keepUnsentDays";
 
 export const STARTING_CODE = `// Runs once for each trade. Return the cells of its row.
 const { trade, relay } = $context;
@@ -32,7 +36,8 @@ return [
 ];
 `;
 
-export interface GoogleSheetFormValues extends SharedFormValues {
+export interface GoogleSheetFormValues
+  extends SharedFormValues, KeepUnsentDaysValues, SaveLastCodeErrorValues {
   /** The Google account and the file. Empty until one is chosen. */
   connectionId: string;
   fileId: string;
@@ -41,10 +46,6 @@ export interface GoogleSheetFormValues extends SharedFormValues {
   sheetId: number | null;
   sheetName: string;
   sandboxCode: string;
-  /** Whether a trade that could not be written is kept and tried again. Off is 0 days for the API. */
-  keepsUnsentTrades: boolean;
-  /** For how many days, while they are kept. Text while the number is being typed. */
-  keepUnsentDays: number | string;
 }
 
 export function emptyGoogleSheetValues(): GoogleSheetFormValues {
@@ -56,8 +57,8 @@ export function emptyGoogleSheetValues(): GoogleSheetFormValues {
     sheetId: null,
     sheetName: "",
     sandboxCode: STARTING_CODE,
-    keepsUnsentTrades: true,
-    keepUnsentDays: DEFAULT_KEEP_UNSENT_DAYS,
+    ...emptyKeepUnsentDaysValues(),
+    saveLastCodeError: true,
   };
 }
 
@@ -65,13 +66,10 @@ export function googleSheetValuesFromNotifier(
   notifier: GoogleSheetNotifier,
 ): GoogleSheetFormValues {
   const { keepUnsentDays, ...settings } = notifier.settings;
-  const keepsUnsentTrades = keepUnsentDays > 0;
   return {
     ...sharedValuesFromNotifier(notifier),
     ...settings,
-    keepsUnsentTrades,
-    // What turning it on proposes, for a notifier that keeps none.
-    keepUnsentDays: keepsUnsentTrades ? keepUnsentDays : DEFAULT_KEEP_UNSENT_DAYS,
+    ...toKeepUnsentDaysValues(keepUnsentDays),
   };
 }
 
@@ -91,27 +89,6 @@ export function toTestedSheetValues(
   return { ...others, connectionId, fileId, sheetId };
 }
 
-/** Whether unsent trades can be kept for this many days: a whole number from 1 to 30. */
-export function canBeKeepUnsentDays(days: number): boolean {
-  return Number.isInteger(days) && days >= 1 && days <= MAX_KEEP_UNSENT_DAYS;
-}
-
-/** The days as a number. Null while they are not one from 1 to 30. */
-export function readKeepUnsentDays(value: number | string): number | null {
-  const days = typeof value === "string" && value.trim() === "" ? NaN : Number(value);
-  return canBeKeepUnsentDays(days) ? days : null;
-}
-
-/**
- * The days as the API holds them: 0 while unsent trades are not kept. Null
- * while they are kept and the days are not a number from 1 to 30.
- */
-export function findKeepUnsentDays(
-  values: Pick<GoogleSheetFormValues, "keepsUnsentTrades" | "keepUnsentDays">,
-): number | null {
-  return values.keepsUnsentTrades ? readKeepUnsentDays(values.keepUnsentDays) : 0;
-}
-
 /** What is wrong with the code before the server has seen it. Null for nothing. */
 export function findCodeProblem(code: string): string | null {
   if (code.trim() === "") return "Write the code that returns the cells of a trade";
@@ -129,9 +106,8 @@ export function validateGoogleSheetValues(
   else if (values.sheetId === null) errors.sheetId = "Choose a sheet";
   const codeProblem = findCodeProblem(values.sandboxCode);
   if (codeProblem !== null) errors.sandboxCode = codeProblem;
-  if (findKeepUnsentDays(values) === null) {
-    errors.keepUnsentDays = `Enter a number of days from 1 to ${MAX_KEEP_UNSENT_DAYS}`;
-  }
+  const daysProblem = findKeepUnsentDaysProblem(values);
+  if (daysProblem !== null) errors.keepUnsentDays = daysProblem;
   return errors;
 }
 
@@ -147,6 +123,7 @@ function toChoice(values: GoogleSheetFormValues): GoogleSheetChoice {
     sheetId: values.sheetId,
     sandboxCode: values.sandboxCode,
     keepUnsentDays,
+    saveLastCodeError: values.saveLastCodeError,
   };
 }
 
@@ -184,4 +161,5 @@ export const GOOGLE_SHEET_SERVER_FIELDS: ServerFields<GoogleSheetFormValues> = {
   "settings.sheetId": "sheetId",
   "settings.sandboxCode": "sandboxCode",
   "settings.keepUnsentDays": "keepUnsentDays",
+  "settings.saveLastCodeError": "saveLastCodeError",
 };

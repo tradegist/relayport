@@ -1,11 +1,11 @@
 import { Button, Text } from "@mantine/core";
 
-import type { GoogleSheetNotifier } from "../../api/types";
+import type { QueuedNotifier } from "./queuedNotifier";
+import { describeTryOutcome } from "./tryOutcome";
 import type { WaitingTradesTry } from "./useWaitingTradesTry";
-import { describeTryOutcome } from "./waitingTrades";
 
 interface TryWaitingTradesProps {
-  notifier: GoogleSheetNotifier;
+  notifier: QueuedNotifier;
   waitingTradesTry: WaitingTradesTry;
 }
 

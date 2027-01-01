@@ -40,6 +40,7 @@ from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries.store import OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.code_error import SavedCodeError
 from relay_core.deliveries.trade_queue.failing_notifiers.rules import (
     find_failing_notifier,
     to_epoch,
@@ -88,6 +89,8 @@ from ..api import (
 )
 from ..auth.middleware import get_signed_in_owner_id
 from ..models import (
+    NotifierCodeError,
+    NotifierCodeStackFrame,
     NotifierDeliverySummary,
     NotifierLimitWait,
     NotifierListResponse,
@@ -169,7 +172,22 @@ def _to_notifier_problem(problem: LastProblem) -> NotifierProblem:
     )
 
 
-def _is_before_turning_on(problem: LastProblem, turned_on_at: str | None) -> bool:
+def _to_notifier_code_error(error: SavedCodeError) -> NotifierCodeError:
+    return NotifierCodeError(
+        whatFailed=error.detail.what_failed,
+        message=error.detail.message,
+        line=error.detail.line,
+        stack=[
+            NotifierCodeStackFrame(functionName=frame.function_name, line=frame.line)
+            for frame in error.detail.stack
+        ],
+        at=to_iso(error.at),
+    )
+
+
+def _is_before_turning_on(
+    problem: LastProblem | SavedCodeError, turned_on_at: str | None,
+) -> bool:
     """Whether *problem* is older than the notifier's last start, and so says nothing of it now."""
     return turned_on_at is not None and problem.at < to_epoch(turned_on_at)
 
@@ -201,8 +219,8 @@ def _read_queue_statuses_sync(
     """What the trade queue knows about each Google Sheet notifier, by its id.
 
     Without *includes_server_problem*, the last problem is that of a
-    delivery even while a server problem holds the notifier back. One from
-    before the notifier was turned on is left out.
+    delivery even while a server problem holds the notifier back. A problem and
+    an error of the code from before the notifier was turned on are left out.
     Empty when the deliveries db cannot be read: the notifiers must still load.
     """
     sheet_records = [record for record in records if isinstance(record, GoogleSheetRecord)]
@@ -221,9 +239,20 @@ def _read_queue_statuses_sync(
                 )
                 if problem is not None and _is_before_turning_on(problem, record.turned_on_at):
                     problem = None
+                code_error = (
+                    queue.find_code_error(notifier_id)
+                    if record.settings.saveLastCodeError else None
+                )
+                if code_error is not None and _is_before_turning_on(
+                    code_error, record.turned_on_at,
+                ):
+                    code_error = None
                 waiting_trade_count = queue.count_waiting_trades(notifier_id)
                 statuses[notifier_id] = TradeQueueStatus(
                     last_problem=None if problem is None else _to_notifier_problem(problem),
+                    last_code_error=(
+                        None if code_error is None else _to_notifier_code_error(code_error)
+                    ),
                     waiting_trade_count=waiting_trade_count,
                     # A hold can outlast the trades that waited.
                     limit_wait=None if waiting_trade_count == 0 else _to_limit_wait(
@@ -452,6 +481,7 @@ def _update_sync(
         try_waiting_trades_at_once(
             owner_id, notifier_id, keep_unsent_days=built.keep_unsent_days,
             is_turned_on=updated.enabled and not stored.enabled,
+            forgets_code_error=not built.saves_last_code_error,
         )
     return updated, records
 

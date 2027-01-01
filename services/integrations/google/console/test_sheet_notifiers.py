@@ -41,6 +41,7 @@ from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers, RelayPortPause
 from relay_core.deliveries.store import DeliveryKey
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.failing_notifiers.rules import to_epoch
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
 from relay_core.deliveries.trade_queue.test_support import make_trades
@@ -57,7 +58,7 @@ from relay_core.user_code_sandbox.client import (
     SandboxTooSlowError,
     SandboxUnreachableError,
 )
-from relay_core.user_code_sandbox.reply import UserCodeError
+from relay_core.user_code_sandbox.reply import CodeStackFrame, UserCodeError
 
 _OTHER_CODE = "return ['other'];"
 _OTHER_FILE = "file-id-9876543210"
@@ -85,7 +86,7 @@ class _SheetRoutesTestCase(GoogleRoutesTestCase):
     def settings(self, **changes: Any) -> dict[str, Any]:
         return {
             "connectionId": self.connection_id, "fileId": FILE_ID, "sheetId": 0,
-            "sandboxCode": CODE, "keepUnsentDays": 7, **changes,
+            "sandboxCode": CODE, "keepUnsentDays": 7, "saveLastCodeError": True, **changes,
         }
 
     def body(self, **changes: Any) -> dict[str, Any]:
@@ -216,6 +217,7 @@ class TestSave(_SheetRoutesTestCase):
             ({"sandboxCode": " "}, "settings.sandboxCode"),
             ({"sandboxCode": "x" * 10_241}, "settings.sandboxCode"),
             ({"keepUnsentDays": 31}, "settings.keepUnsentDays"),
+            ({"saveLastCodeError": "no"}, "settings.saveLastCodeError"),
             ({"sheetId": -1}, "settings.sheetId"),
             ({"fileName": "mine"}, "settings.fileName"),
         ):
@@ -1012,11 +1014,11 @@ class TestLastProblem(_SheetRoutesTestCase):
         self.forget_when_they_were_turned_on()
         with connect_deliveries_db() as conn:
             OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
-                key, error="HTTP 500", owner_detail="The code crashed, line 3: x",
+                key, error="HTTP 500", owner_detail="You can only view this file",
                 next_attempt_at=0, try_round=0, now=1_800_000_000,
             )
         self.assertEqual(await self._problem(created["id"]), {
-            "message": "The code crashed, line 3: x", "at": "2027-01-15T08:00:00Z",
+            "message": "You can only view this file", "at": "2027-01-15T08:00:00Z",
         })
 
     async def test_server_problem_names_no_detail(self) -> None:
@@ -1031,7 +1033,7 @@ class TestLastProblem(_SheetRoutesTestCase):
     def _fail(self, key: DeliveryKey, *, now: int) -> None:
         with connect_deliveries_db() as conn:
             OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
-                key, error="HTTP 500", owner_detail="The code crashed, line 3: x",
+                key, error="HTTP 500", owner_detail="You can only view this file",
                 next_attempt_at=0, try_round=0, now=now,
             )
 
@@ -1068,6 +1070,65 @@ class TestLastProblem(_SheetRoutesTestCase):
             side_effect=sqlite3.OperationalError("locked"),
         ):
             self.assertIsNone(await self._problem(created["id"]))
+
+
+
+class TestLastCodeError(_SheetRoutesTestCase):
+    _DETAIL = CodeErrorDetail(
+        "The code failed for the trade of ACME", "TypeError: ZZ-TEXT", 3,
+        (CodeStackFrame("toPrice", 3), CodeStackFrame(None, 9)),
+    )
+
+    def _store(self, notifier_id: str, *, owner_id: OwnerId | None = None, now: int | None = None) -> None:
+        with connect_deliveries_db() as conn:
+            queue = OwnedTradeQueue(conn, owner_id or self.admin_owner_id)
+            queue.record_code_error(
+                notifier_id, self._DETAIL, now=int(time.time()) if now is None else now,
+                try_round=queue.get_notifier_state(notifier_id).try_round,
+            )
+
+    async def _shown(self, notifier_id: str) -> Any:
+        resp = await self.client.get(f"{NOTIFIERS_PATH}/{notifier_id}", headers=self.auth)
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        return (await resp.json())["lastCodeError"]
+
+    async def test_owner_reads_all_of_it(self) -> None:
+        created = await self.create_sheet()
+        self.assertIsNone(created["lastCodeError"])
+        self.forget_when_they_were_turned_on()
+        self._store(created["id"], now=1_800_000_000)
+        self.assertEqual(await self._shown(created["id"]), {
+            "whatFailed": "The code failed for the trade of ACME", "message": "TypeError: ZZ-TEXT",
+            "line": 3, "at": "2027-01-15T08:00:00Z",
+            "stack": [{"functionName": "toPrice", "line": 3}, {"functionName": None, "line": 9}],
+        })
+
+    async def test_error_of_another_user_is_not_shown(self) -> None:
+        created = await self.create_sheet()
+        self._store(created["id"], owner_id=OwnerId("f" * 32))
+        self.assertIsNone(await self._shown(created["id"]))
+
+    async def test_turning_the_saving_off_deletes_it_and_asks_nobody(self) -> None:
+        created = await self.create_sheet()
+        self._store(created["id"])
+        resp = await self.patch(created["id"], name="Renamed")
+        self.assertIsNotNone((await resp.json())["lastCodeError"])
+        resp = await self.patch(created["id"], settings=self.settings(saveLastCodeError=False))
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertIsNone((await resp.json())["lastCodeError"])
+        self.assertEqual((self.code_runs.runs, self.google.calls.total()), ([], 0))
+        with connect_deliveries_db() as conn:
+            self.assertIsNone(
+                OwnedTradeQueue(conn, self.admin_owner_id).find_code_error(created["id"]),
+            )
+        # One that could not be deleted is not shown either.
+        self._store(created["id"])
+        self.assertIsNone(await self._shown(created["id"]))
+
+    async def test_error_from_before_it_was_turned_on_is_not_shown(self) -> None:
+        created = await self.create_sheet()
+        self._store(created["id"], now=int(time.time()) - 60)
+        self.assertIsNone(await self._shown(created["id"]))
 
 
 class TestWaitingTradeCount(_SheetRoutesTestCase):

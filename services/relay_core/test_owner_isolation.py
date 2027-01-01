@@ -39,6 +39,7 @@ from relay_core.dedup import get_processed_ids, init_db
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.code_runs import CodeRun, OwnedCodeRuns
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, SendEnd, TradesToQueue
 from relay_core.listener_engine import _send_and_mark
@@ -257,6 +258,11 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                     try_round=0, now=_NOW,
                 ),
                 "get_error_detail": lambda: queue.get_error_detail(waiting),
+                "record_code_error": lambda: queue.record_code_error(
+                    "q1", CodeErrorDetail("The code crashed", "x", 1, ()), try_round=0, now=_NOW,
+                ),
+                "find_code_error": lambda: queue.find_code_error("q1"),
+                "forget_code_error": lambda: queue.forget_code_error("q1"),
                 "count_waiting_trades": lambda: queue.count_waiting_trades("q1"),
                 "find_last_problem": lambda: queue.find_last_problem("q1"),
                 "find_last_delivery_problem": lambda: queue.find_last_delivery_problem("q1"),

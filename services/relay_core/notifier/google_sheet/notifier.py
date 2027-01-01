@@ -34,6 +34,7 @@ class GoogleSheetConfig:
     stored_names: CheckedSheet = field(repr=False)
     sandbox_code: str = field(repr=False)
     keep_unsent_days: int
+    saves_last_code_error: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,8 +65,9 @@ class GoogleSheetNotifier(QueuedNotifier[PreparedRows]):
         owner_id: OwnerId,
     ) -> None:
         super().__init__(
-            keep_unsent_days=config.keep_unsent_days, instance_label=instance_label,
-            display_name=display_name, owner_id=owner_id,
+            keep_unsent_days=config.keep_unsent_days,
+            saves_last_code_error=config.saves_last_code_error,
+            instance_label=instance_label, display_name=display_name, owner_id=owner_id,
         )
         self._config = config
         self._owner_id = owner_id
@@ -94,6 +96,7 @@ class GoogleSheetNotifier(QueuedNotifier[PreparedRows]):
         rows = build_rows(
             self._config.sandbox_code, trades,
             owner_id=self._owner_id, notifier_id=self.instance_label, limit_s=limit_s,
+            saves_last_code_error=self.saves_last_code_error,
         )
         return self._prepare_rows(rows, place=place, ends_at=ends_at)
 

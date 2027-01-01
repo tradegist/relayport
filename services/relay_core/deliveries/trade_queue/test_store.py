@@ -1121,7 +1121,7 @@ class TestRowsPerHour(_StoreTestCase):
         self._count(MAX_ROWS_PER_HOUR - 1, now=NOW)
         for now, room_at in ((NOW + 61 * 60 - 1, NOW + 61 * 60), (NOW + 61 * 60, None)):
             prune_trade_queue_of_all_owners(
-                self.conn, now=now, seen_trade_days=30, code_run_days=30,
+                self.conn, now=now, seen_trade_days=30, code_run_days=30, code_error_days=30,
             )
             self.assertEqual(self._count(2, now=now), room_at)
         self.assertEqual(self.count_rows("trade_queue_row_counts"), 1)

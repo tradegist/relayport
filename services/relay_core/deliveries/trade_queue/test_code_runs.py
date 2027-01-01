@@ -108,7 +108,7 @@ class TestRunCodeForDelivery(QueueTestCase):
         def error(code: str) -> Handler:
             return reply_with({"error": {"code": code, "message": _ERROR_TEXT, "line": 2}})
 
-        failed_trade = {"results": [{"error": {"message": _ERROR_TEXT, "line": 1}}]}
+        failed_trade = {"results": [{"error": {"message": _ERROR_TEXT, "line": 1, "stack": []}}]}
         cases: list[tuple[Handler, type[Exception] | None, str]] = [
             (reply_with(failed_trade), None, "failed"),
             (error("syntax_error"), UserCodeError, "failed"),

@@ -18,6 +18,7 @@ from relay_core.dedup.hashed_book_trade_keys import hash_book_trade_key
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
 from relay_core.encryption import loaded_key
 from relay_core.encryption.key_file import KEY_FILE_NAME, PREVIOUS_KEY_FILE_NAME
@@ -41,6 +42,7 @@ _WAITING_DELIVERY = DeliveryKey(relay_id=_IBKR, delivery_id="d3", notifier_id="n
 _SECRET = "0123456789abcdef-signing-key"
 _ACCOUNT = "UXXXXXXX"
 _ERROR_DETAIL = f"ReferenceError: {_ACCOUNT} is not defined"
+_CODE_ERROR = CodeErrorDetail("The code crashed", _ERROR_DETAIL, 1, ())
 _GOOGLE_EMAIL = "person@google.example.com"
 _GOOGLE_TOKEN = "1//refresh-token-value"
 _LATEST_TRADE = Trade(
@@ -170,7 +172,7 @@ class TestPrepareConsoleDbs(_StartTestCase):
 class _FilledTestCase(_StartTestCase):
     """A deployment that already ran, with one notifier, one Google account,
     one queued retry, one latest trade, and one delivery that waits in the
-    trade queue after a failure."""
+    trade queue after a failure of the code."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -203,6 +205,7 @@ class _FilledTestCase(_StartTestCase):
                 _WAITING_DELIVERY, error="Code failed", owner_detail=_ERROR_DETAIL,
                 next_attempt_at=160, try_round=0, now=100,
             )
+            trade_queue.record_code_error("n2", _CODE_ERROR, try_round=0, now=100)
         loaded_key._reset()
 
     def _record_latest_trade(
@@ -227,6 +230,9 @@ class _FilledTestCase(_StartTestCase):
         self.assertEqual(self._notifier_ids_of(self.admin), ["n1"])
         self.assertEqual(self._retry_payload(self.admin), f'{{"account":"{_ACCOUNT}"}}')
         self.assertEqual(self._latest_trades(), {"ibkr": _LATEST_TRADE})
+        with connect_deliveries_db() as conn:
+            code_error = OwnedTradeQueue(conn, self.admin).find_code_error("n2")
+        self.assertEqual(None if code_error is None else code_error.detail, _CODE_ERROR)
         with connect_console_db() as conn:
             connections = OwnedGoogleConnections(conn, self.admin)
             self.assertEqual(

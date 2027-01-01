@@ -26,6 +26,9 @@
           "maximum": 30,
           "minimum": 0,
           "type": "integer"
+        },
+        "saveLastCodeError": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -33,7 +36,8 @@
         "fileId",
         "sheetId",
         "sandboxCode",
-        "keepUnsentDays"
+        "keepUnsentDays",
+        "saveLastCodeError"
       ],
       "title": "GoogleSheetChoice",
       "type": "object"
@@ -371,6 +375,16 @@
             }
           ]
         },
+        "lastCodeError": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifierCodeError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "waitingTradeCount": {
           "anyOf": [
             {
@@ -427,6 +441,7 @@
         "settings",
         "turnedOnAt",
         "lastProblem",
+        "lastCodeError",
         "waitingTradeCount",
         "limitWait",
         "pausedByRelayPort",
@@ -464,6 +479,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "saveLastCodeError": {
+          "type": "boolean"
+        },
         "fileName": {
           "type": "string"
         },
@@ -477,10 +495,76 @@
         "sheetId",
         "sandboxCode",
         "keepUnsentDays",
+        "saveLastCodeError",
         "fileName",
         "sheetName"
       ],
       "title": "GoogleSheetSettings",
+      "type": "object"
+    },
+    "NotifierCodeError": {
+      "additionalProperties": false,
+      "description": "The last error of a notifier's code. All of it can quote the code or a trade.",
+      "properties": {
+        "whatFailed": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "line": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stack": {
+          "items": {
+            "$ref": "#/$defs/NotifierCodeStackFrame"
+          },
+          "type": "array"
+        },
+        "at": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "whatFailed",
+        "message",
+        "line",
+        "stack",
+        "at"
+      ],
+      "title": "NotifierCodeError",
+      "type": "object"
+    },
+    "NotifierCodeStackFrame": {
+      "additionalProperties": false,
+      "description": "One call in the user's code.",
+      "properties": {
+        "functionName": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "line": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "functionName",
+        "line"
+      ],
+      "title": "NotifierCodeStackFrame",
       "type": "object"
     },
     "NotifierLimitWait": {

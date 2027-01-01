@@ -8,10 +8,11 @@ Each pass, in this order:
 
     1. Expiry. Plain SQL over the stored times: nothing is decrypted and no
        notifier is read, so it works when everything else fails.
-    2. Each notifier that has trades waiting is read as it is stored now.
-       One that was deleted has its trades ended. The others get the number
-       of days they keep trades applied to what already waits, which heals a
-       save that could not reach the deliveries db.
+    2. Each notifier that has trades waiting, or the last error of its code
+       kept, is read as it is stored now. One that was deleted has its trades
+       ended. The others get the number of days they keep trades applied to
+       what already waits, and lose the error when their owner does not want it
+       saved, which heals a save that could not reach the deliveries db.
     3. Expiry again, for what step 2 made shorter.
     4. The emails to owners: trades that were not delivered, a queue that is
        nearly full.
@@ -38,8 +39,8 @@ from .alerts import (
 )
 from .all_owners import (
     expire_deliveries_of_all_owners,
+    list_notifiers_to_check_of_all_owners,
     list_notifiers_with_unreported_losses_of_all_owners,
-    list_waiting_notifiers_of_all_owners,
     read_queue_numbers_of_all_owners,
     truncate_write_ahead_file,
 )
@@ -129,25 +130,27 @@ class TradeQueueUpkeep:
     def _apply_stored_notifiers(self) -> None:
         now = int(self._clock())
         with connect() as conn:
-            for waiting in list_waiting_notifiers_of_all_owners(conn):
-                queue = OwnedTradeQueue(conn, waiting.owner_id)
+            for to_check in list_notifiers_to_check_of_all_owners(conn):
+                queue = OwnedTradeQueue(conn, to_check.owner_id)
                 try:
-                    stored = self._load_notifier(waiting.owner_id, waiting.notifier_id)
+                    stored = self._load_notifier(to_check.owner_id, to_check.notifier_id)
                     if stored is None:
                         queue.end_deliveries_of_notifier(
-                            waiting.notifier_id, error=DELETED_NOTIFIER_ERROR,
+                            to_check.notifier_id, error=DELETED_NOTIFIER_ERROR,
                             reports_loss=False, now=now,
                         )
-                        queue.forget_notifier(waiting.notifier_id)
+                        queue.forget_notifier(to_check.notifier_id)
                     elif isinstance(stored.notifier, QueuedNotifier):
                         queue.apply_keep_unsent_days(
-                            waiting.notifier_id, stored.notifier.keep_unsent_days,
+                            to_check.notifier_id, stored.notifier.keep_unsent_days,
                         )
+                        if not stored.notifier.saves_last_code_error:
+                            queue.forget_code_error(to_check.notifier_id)
                 except Exception as exc:
                     # One notifier that cannot be read holds back no other.
                     log.error(
                         "Trade queue upkeep: notifier %s could not be checked (%s)",
-                        waiting.notifier_id, type(exc).__name__,
+                        to_check.notifier_id, type(exc).__name__,
                     )
 
     def _tell_owners_of_lost_trades(self) -> None:

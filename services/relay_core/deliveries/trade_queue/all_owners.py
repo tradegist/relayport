@@ -21,7 +21,7 @@ from relay_core.versioned_db import column_names, overwrite_deleted_content
 
 from ..store import DeliveryKey
 from .limits import MAX_CODE_RUNS_PER_OWNER, WriteLimit
-from .store import error_detail_place, part_place, write_transaction
+from .store import code_error_place, error_detail_place, part_place, write_transaction
 
 # Shown to the owner. Also true when the owner has just set fewer days, or 0.
 EXPIRED_ERROR = (
@@ -81,19 +81,21 @@ def find_next_wait_end_of_all_owners(conn: sqlite3.Connection, now: int) -> int 
 
 
 @dataclass(frozen=True, slots=True)
-class WaitingNotifier:
-    """A notifier that has waiting deliveries, due or not."""
+class NotifierToCheck:
+    """A notifier of which the queue keeps something that its settings decide on."""
 
     owner_id: OwnerId
     notifier_id: str
 
 
-def list_waiting_notifiers_of_all_owners(conn: sqlite3.Connection) -> list[WaitingNotifier]:
-    """Return every notifier that has at least one waiting delivery."""
+def list_notifiers_to_check_of_all_owners(conn: sqlite3.Connection) -> list[NotifierToCheck]:
+    """Return every notifier with a waiting delivery, or the last error of its code kept."""
     return [
-        WaitingNotifier(OwnerId(owner_id), notifier_id)
+        NotifierToCheck(OwnerId(owner_id), notifier_id)
         for owner_id, notifier_id in conn.execute(
-            "SELECT DISTINCT owner_id, notifier_id FROM deliveries WHERE state = 'waiting'",
+            "SELECT owner_id, notifier_id FROM deliveries WHERE state = 'waiting'"
+            " UNION SELECT owner_id, notifier_id FROM trade_queue_notifiers"
+            " WHERE code_error IS NOT NULL",
         ).fetchall()
     ]
 
@@ -229,7 +231,8 @@ def read_queue_numbers_of_all_owners(
 
 
 def prune_trade_queue_of_all_owners(
-    conn: sqlite3.Connection, *, seen_trade_days: int, code_run_days: int, now: int,
+    conn: sqlite3.Connection, *, seen_trade_days: int, code_run_days: int,
+    code_error_days: int, now: int,
 ) -> None:
     """Delete what the queue no longer needs, for every owner. Commits.
 
@@ -237,8 +240,11 @@ def prune_trade_queue_of_all_owners(
     after *seen_trade_days*: an engine sends a trade again within hours, not
     weeks. The numbers of the runs of
     users' code, after *code_run_days* and beyond ``MAX_CODE_RUNS_PER_OWNER``
-    per owner.
+    per owner. The last error of a notifier's code, after *code_error_days*: one
+    that is off or gets no trade would otherwise keep it for good.
     """
+    # An error can quote a trade: not left in the file.
+    overwrite_deleted_content(conn)
     with write_transaction(conn):
         conn.execute(
             "DELETE FROM trade_queue_seen_trades WHERE seen_at < ?",
@@ -251,6 +257,11 @@ def prune_trade_queue_of_all_owners(
         conn.execute(
             "DELETE FROM trade_queue_row_counts WHERE counted_minute < ?",
             (now // 60 - 60,),
+        )
+        conn.execute(
+            "UPDATE trade_queue_notifiers SET code_error = NULL, code_error_at = NULL"
+            " WHERE code_error_at < ?",
+            (now - code_error_days * 86400,),
         )
         conn.execute(
             "DELETE FROM user_code_runs WHERE ran_at < ?", (now - code_run_days * 86400,),
@@ -282,7 +293,7 @@ def truncate_write_ahead_file(conn: sqlite3.Connection) -> bool:
 
 
 def find_trade_queue_key_ids_of_all_owners(conn: sqlite3.Connection) -> set[str]:
-    """Return the id of every key that a waiting part or an error detail names.
+    """Return the id of every key that a waiting part, an error detail or a code error names.
 
     Reads a file of any version, also one without these columns.
     """
@@ -295,6 +306,12 @@ def find_trade_queue_key_ids_of_all_owners(conn: sqlite3.Connection) -> set[str]
         stored_values += [
             stored for (stored,) in conn.execute(
                 "SELECT error_detail FROM deliveries WHERE error_detail IS NOT NULL",
+            )
+        ]
+    if "code_error" in column_names(conn, "trade_queue_notifiers"):
+        stored_values += [
+            stored for (stored,) in conn.execute(
+                "SELECT code_error FROM trade_queue_notifiers WHERE code_error IS NOT NULL",
             )
         ]
     key_ids = {find_key_id(stored) for stored in stored_values}
@@ -321,12 +338,14 @@ def _delivery_key(row: tuple[str, str, str, str]) -> DeliveryKey:
 def encrypt_trade_queue_of_all_owners(
     conn: sqlite3.Connection, keys: EncryptionKeys, *, now: int,
 ) -> TradeQueueEncryptionResult:
-    """Bring every waiting part and error detail to the current key. Does not commit.
+    """Bring every waiting part, error detail and code error to the current key.
+
+    Does not commit.
 
     One already encrypted with it is decrypted as a check and left as it is.
     A part that cannot be read is deleted and its trades are counted as
     lost, which its owner is told about like any other loss. An error detail
-    that cannot be read is dropped.
+    or a code error that cannot be read is dropped.
 
     Raises:
         UnknownKeyError: When a value names a key that is not in *keys*.
@@ -387,6 +406,25 @@ def encrypt_trade_queue_of_all_owners(
             conn.execute(
                 "UPDATE deliveries SET error_detail = ? WHERE rowid = ?",
                 (encrypted_detail, row_id),
+            )
+            written_count += 1
+    for row_id, owner_id, notifier_id, stored in conn.execute(
+        "SELECT rowid, owner_id, notifier_id, code_error FROM trade_queue_notifiers"
+        " WHERE code_error IS NOT NULL",
+    ).fetchall():
+        encrypted_error: str | None
+        try:
+            encrypted_error = to_current_key(
+                stored, code_error_place(OwnerId(owner_id), notifier_id), keys,
+            )
+        except DamagedValueError:
+            encrypted_error = None
+        if encrypted_error != stored:
+            conn.execute(
+                "UPDATE trade_queue_notifiers SET code_error = ?,"
+                "  code_error_at = CASE WHEN ? IS NULL THEN NULL ELSE code_error_at END"
+                " WHERE rowid = ?",
+                (encrypted_error, encrypted_error, row_id),
             )
             written_count += 1
     return TradeQueueEncryptionResult(written_count, unreadable_part_count)

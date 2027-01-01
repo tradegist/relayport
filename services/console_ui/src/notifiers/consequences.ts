@@ -3,7 +3,8 @@ import {
   describeSheetDeletion,
   describeSheetPause,
   describeSheetPauseInstead,
-} from "./googleSheet/waitingTrades";
+} from "./googleSheet/sheetNotifierTexts";
+import { isQueuedNotifier } from "./tradeQueue/queuedNotifier";
 
 // What the confirmations say of a pause and a deletion depends on the type:
 // only some keep trades that wait. A new type fails the typecheck here until
@@ -11,13 +12,8 @@ import {
 
 /** Whether a pause changes what happens to trades the notifier already has. */
 export function pauseAffectsWaitingTrades(notifier: Notifier): boolean {
-  switch (notifier.type) {
-    case "webhook":
-      return false;
-    case "google_sheet":
-      // Also when the number is not known.
-      return notifier.waitingTradeCount !== 0;
-  }
+  // Also when the number is not known.
+  return isQueuedNotifier(notifier) && notifier.waitingTradeCount !== 0;
 }
 
 /** Null when the warning about relays left without a notifier says it all. */

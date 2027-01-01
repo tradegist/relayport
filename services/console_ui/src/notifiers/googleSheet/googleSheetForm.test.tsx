@@ -117,6 +117,8 @@ describe("adding a Google Sheet notifier", () => {
       sheetId: 7,
       sandboxCode: code,
       keepUnsentDays: 7,
+      // On without a choice of the user's.
+      saveLastCodeError: true,
     };
     const payload = {
       type: "google_sheet",
@@ -1211,13 +1213,20 @@ describe("the test row", () => {
     await user.click(button("Add test row to sheet"));
     await screen.findByText("Test row added");
 
-    const { connectionId, fileId, sandboxCode, keepUnsentDays } = saved.settings;
+    const { connectionId, fileId, sandboxCode, keepUnsentDays, saveLastCodeError } = saved.settings;
     // Without a change it tests what is stored.
     expect(api.callsTo("POST /notifiers/s1/test").map((call) => call.body ?? null)).toEqual([
       null,
       {
         type: "google_sheet",
-        settings: { connectionId, fileId, sheetId: 7, sandboxCode, keepUnsentDays },
+        settings: {
+          connectionId,
+          fileId,
+          sheetId: 7,
+          sandboxCode,
+          keepUnsentDays,
+          saveLastCodeError,
+        },
       },
     ]);
   });
@@ -1275,10 +1284,17 @@ describe("editing a Google Sheet notifier", () => {
     await waitFor(() => {
       expect(screen.getByTestId("location")).toHaveTextContent(/^\/$/);
     });
-    const { connectionId, fileId, sheetId, keepUnsentDays } = saved.settings;
+    const { connectionId, fileId, sheetId, keepUnsentDays, saveLastCodeError } = saved.settings;
     expect(api.callsTo("PATCH /notifiers/s1")[0]?.body).toEqual({
       type: "google_sheet",
-      settings: { connectionId, fileId, sheetId, keepUnsentDays, sandboxCode: "return ['new'];" },
+      settings: {
+        connectionId,
+        fileId,
+        sheetId,
+        keepUnsentDays,
+        saveLastCodeError,
+        sandboxCode: "return ['new'];",
+      },
     });
   });
 
@@ -1292,6 +1308,102 @@ describe("editing a Google Sheet notifier", () => {
       `The sheet ${HTML} is gone`,
     );
     expect(document.querySelector("img")).toBeNull();
+  });
+
+  describe("the last error of the code", () => {
+    const AT = "2026-06-01T11:00:00Z";
+    const lastCodeError = {
+      whatFailed: `The code failed for the trade of ${HTML}`,
+      message: `TypeError: ${HTML} is not a function`,
+      line: 3,
+      stack: [
+        { functionName: "toPrice", line: 3 },
+        { functionName: null, line: 9 },
+      ],
+      at: AT,
+    };
+    const failed = (overrides: Partial<GoogleSheetNotifier> = {}) =>
+      makeGoogleSheetNotifier({
+        lastProblem: { at: AT, message: "The code failed for a trade" },
+        lastCodeError,
+        ...overrides,
+      });
+    const link = () => screen.findByRole("button", { name: "See the last error of the code" });
+
+    it.each([
+      ["with a problem", {}],
+      ["with a pause to come", { pausesAt: "2026-06-09T11:00:00Z" }],
+      ["with a pause", { enabled: false, pausedByRelayPort: { at: AT, afterDays: 7 } }],
+    ])("opens from the note %s, as text", async (_, overrides) => {
+      const { user, api } = await openSavedForm(failed(overrides));
+      const note = await screen.findByRole("note");
+      expect(note).toHaveTextContent(
+        /The code failed for a trade\. See the last error of the code/,
+      );
+      // Nothing that it quotes is shown before the user asks for it.
+      expect(note).not.toHaveTextContent("toPrice");
+
+      await user.click(await link());
+      const dialog = await screen.findByRole("dialog", { name: "Last error of the code" });
+      expect(dialog).toHaveTextContent(`The code failed for the trade of ${HTML}.`);
+      expect(dialog).toHaveTextContent(`TypeError: ${HTML} is not a function`);
+      expect(
+        within(dialog)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toEqual(["Line 3, in toPrice()", "Line 9"]);
+      expect(document.querySelector("img")).toBeNull();
+
+      await user.keyboard("{Escape}");
+      await waitFor(() => {
+        expect(
+          screen.queryByRole("dialog", { name: "Last error of the code" }),
+        ).not.toBeInTheDocument();
+      });
+      // The form stays. The link is inside the form, and is no button that saves it.
+      expect(api.callsTo("PATCH /notifiers/s1")).toEqual([]);
+      expect(await link()).toHaveFocus();
+    });
+
+    it.each([
+      ["the line alone when the calls are not known", 3, ["Line 3"]],
+      ["no line when none is known", null, []],
+    ])("shows %s", async (_, line, lines) => {
+      const { user } = await openSavedForm(
+        failed({ lastCodeError: { ...lastCodeError, stack: [], line } }),
+      );
+      await user.click(await link());
+      const dialog = await screen.findByRole("dialog", { name: "Last error of the code" });
+      expect(
+        within(dialog)
+          .queryAllByRole("listitem")
+          .map((item) => item.textContent),
+      ).toEqual(lines);
+      expect(within(dialog).queryByText(/^Where it happened/) !== null).toBe(lines.length > 0);
+    });
+
+    it("has no link when there is none", async () => {
+      await openSavedForm(failed({ lastCodeError: null }));
+      expect(await screen.findByRole("note", { name: /^Last problem/ })).toHaveTextContent(
+        "The code failed for a trade.",
+      );
+      expect(screen.queryByRole("button", { name: /last error/ })).not.toBeInTheDocument();
+    });
+
+    it("is no longer saved once the user turns that off, and the form says what it can hold", async () => {
+      const { api, user } = await openSavedForm(failed());
+      const saves = await screen.findByLabelText("Save the last error of the code");
+      expect(saves).toBeChecked();
+      expect(screen.getByText(/can quote values from a trade/)).toBeInTheDocument();
+      await user.click(saves);
+      expect(screen.getByText(/you only see that it failed/)).toBeInTheDocument();
+      await user.click(button("Save changes"));
+      await waitFor(() => {
+        expect(api.callsTo("PATCH /notifiers/s1")[0]?.body).toMatchObject({
+          settings: { saveLastCodeError: false },
+        });
+      });
+    });
   });
 
   describe("the trades that wait after a problem", () => {
@@ -1358,7 +1470,7 @@ describe("editing a Google Sheet notifier", () => {
       expect(await problem.findByRole("status")).toHaveTextContent(
         "Tried again, and it failed again.",
       );
-      expect(problem.getByText("Still no")).toBeInTheDocument();
+      expect(problem.getByText("Still no.")).toBeInTheDocument();
       expect(problem.getByRole("button", { name: "Try again now" })).toBeInTheDocument();
     });
 
@@ -1660,6 +1772,9 @@ describe("editing a Google Sheet notifier", () => {
     const { api, user } = await openSavedForm(saved);
     const keeps = screen.getByRole("switch", { name: "Save the trade and try again" });
     expect(keeps).toBeChecked();
+    expect(
+      screen.getByText(/After that, the trade is deleted from the database/),
+    ).toBeInTheDocument();
 
     await user.click(keeps);
     expect(screen.queryByLabelText(/^Keep unsent trades for/)).not.toBeInTheDocument();

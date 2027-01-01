@@ -6,6 +6,10 @@ import { GOOGLE_ACCOUNTS_KEY } from "../../api/queries/googleAccounts";
 import type { GoogleSheetNotifier } from "../../api/types";
 import type { NotifierFormProps } from "../NotifierForm";
 import { NotifierForm } from "../NotifierForm";
+import { SaveLastCodeErrorField } from "../sandboxCode/SaveLastCodeErrorField";
+import { KeepUnsentDaysField } from "../tradeQueue/KeepUnsentDaysField";
+import { LastProblem } from "../tradeQueue/LastProblem";
+import { LimitWaitNote } from "../tradeQueue/LimitWaitNote";
 import { ColumnsFields } from "./ColumnsFields";
 import {
   emptyGoogleSheetValues,
@@ -16,11 +20,9 @@ import {
   toTestedSheetValues,
   validateGoogleSheetValues,
 } from "./googleSheetValues";
-import { KeepUnsentDaysField } from "./KeepUnsentDaysField";
-import { LastProblem } from "./LastProblem";
-import { LimitWaitNote } from "./LimitWaitNote";
-import { RelayPortPauseNote } from "./RelayPortPauseNote";
 import { SheetFields } from "./SheetFields";
+import { SHEET_QUEUE_TEXTS } from "./sheetNotifierTexts";
+import { SheetPauseNote } from "./SheetPauseNote";
 
 interface GoogleSheetFormProps extends NotifierFormProps {
   notifier: GoogleSheetNotifier | null;
@@ -50,7 +52,7 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
       toTestedValues={(values) => toTestedSheetValues(original, values)}
       enabledDescription="While off, new trades are not added to the sheet, now or later."
       renderPauseNote={(form) =>
-        notifier !== null && <RelayPortPauseNote notifier={notifier} values={form.values} />
+        notifier !== null && <SheetPauseNote notifier={notifier} values={form.values} />
       }
       describeError={errorMessageWithWait}
       onServerError={(error) => {
@@ -84,7 +86,8 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
             }
           />
           <ColumnsFields form={form} relays={relays} />
-          <KeepUnsentDaysField form={form} notifier={notifier} />
+          <KeepUnsentDaysField form={form} notifier={notifier} texts={SHEET_QUEUE_TEXTS} />
+          <SaveLastCodeErrorField form={form} />
         </>
       )}
     />

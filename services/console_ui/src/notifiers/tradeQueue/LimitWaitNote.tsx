@@ -1,11 +1,11 @@
 import { Alert } from "@mantine/core";
 import { IconClock } from "@tabler/icons-react";
 
-import type { GoogleSheetNotifier } from "../../api/types";
-import { describeLimitWait, describeNextWrite } from "../limitWait";
+import { describeLimitWait, describeNextWrite } from "./limitWait";
+import type { QueuedNotifier } from "./queuedNotifier";
 
 interface LimitWaitNoteProps {
-  notifier: GoogleSheetNotifier;
+  notifier: QueuedNotifier;
 }
 
 /** Says that trades wait for a limit on writes. Nothing while none does, or while it is off. */

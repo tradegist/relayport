@@ -1,9 +1,10 @@
 /** What the console says of a notifier that RelayPort pauses because it writes no trade. */
 
-import type { GoogleSheetNotifier, Notifier } from "../api/types";
-import { formatTime } from "./format";
+import type { Notifier } from "../../api/types";
+import { formatTime } from "../format";
+import { isQueuedNotifier, type QueuedNotifier, type QueuedNotifierTexts } from "./queuedNotifier";
 
-export type RelayPortPause = NonNullable<GoogleSheetNotifier["pausedByRelayPort"]>;
+export type RelayPortPause = NonNullable<QueuedNotifier["pausedByRelayPort"]>;
 
 /** The day in the user's own time zone: "7 January", or "7 Jan" when *month* is short. */
 function formatDay(at: string, month: "long" | "short"): string {
@@ -32,14 +33,13 @@ export function describeTradesOfRelayPortPause(
   {
     waitingTradeCount,
     isProblemShown,
-  }: { waitingTradeCount: number | null; isProblemShown: boolean },
+    texts,
+  }: { waitingTradeCount: number | null; isProblemShown: boolean; texts: QueuedNotifierTexts },
 ): string {
   const sentences = [
     `No trade could be written for ${formatDays(afterDays)}.`,
-    "New trades are not added to the sheet, now or later.",
-    isProblemShown
-      ? "Fix the problem, then turn the notifier on."
-      : "Check the Google account, the sheet and your code, then turn the notifier on.",
+    texts.newTradesWhilePaused,
+    isProblemShown ? "Fix the problem, then turn the notifier on." : texts.whatToCheck,
   ];
   if (waitingTradeCount === 1) {
     sentences.push("The trade that still waits is written if you do so before its time is up.");
@@ -63,18 +63,12 @@ function describeComingPause(pausesAt: string): string {
 
 /** The line of the list about a pause to come. Null when none is. */
 export function findComingPause(notifier: Notifier): string | null {
-  // Every type is listed, so a new one fails the typecheck here.
-  switch (notifier.type) {
-    case "webhook":
-      return null;
-    case "google_sheet":
-      return notifier.enabled && notifier.pausesAt !== null
-        ? describeComingPause(notifier.pausesAt)
-        : null;
-  }
+  return isQueuedNotifier(notifier) && notifier.enabled && notifier.pausesAt !== null
+    ? describeComingPause(notifier.pausesAt)
+    : null;
 }
 
 /** Whether the form explains a pause by RelayPort, made or to come, with the last problem in it. */
-export function hasRelayPortPauseNote(notifier: GoogleSheetNotifier): boolean {
+export function hasRelayPortPauseNote(notifier: QueuedNotifier): boolean {
   return notifier.pausedByRelayPort !== null || findComingPause(notifier) !== null;
 }

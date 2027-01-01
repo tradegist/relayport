@@ -236,6 +236,33 @@ class NotifierProblem(BaseModel):
     at: str
 
 
+class NotifierCodeStackFrame(BaseModel):
+    """One call in the user's code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # Null for a function without a name, and for the code itself.
+    functionName: str | None = Field(repr=False)
+    line: int
+
+
+class NotifierCodeError(BaseModel):
+    """The last error of a notifier's code. All of it can quote the code or a trade."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # What could not be done, such as for which trade the code failed.
+    whatFailed: str = Field(repr=False)
+    # What the code threw, or what stopped it.
+    message: str = Field(repr=False)
+    # Null when it is not known.
+    line: int | None
+    # The calls that led to it, the innermost one first. Empty when not known.
+    stack: list[NotifierCodeStackFrame] = Field(repr=False)
+    # ISO-8601 UTC.
+    at: str
+
+
 class NotifierLimitWait(BaseModel):
     """The limit that a notifier's trades wait for. Nothing is wrong."""
 
@@ -290,6 +317,10 @@ class GoogleSheetNotifierView(_NotifierViewBase):
     # What last went wrong. Null when nothing did since the last success or since
     # it was turned on, and when the deliveries db cannot be read.
     lastProblem: NotifierProblem | None
+    # Kept until a trade is written and none that failed still waits. Null when
+    # there is none, when its owner does not want it saved, and when the
+    # deliveries db cannot be read.
+    lastCodeError: NotifierCodeError | None
     # Trades that wait to be written. Null when the deliveries db cannot be read.
     waitingTradeCount: int | None
     # Null when they wait for no limit, and when the deliveries db cannot be read.

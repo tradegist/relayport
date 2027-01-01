@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 
-import { makeGoogleSheetNotifier, makeNotifier } from "../test/fakeApi";
-import { formatTime } from "./format";
+import { makeGoogleSheetNotifier, makeNotifier } from "../../test/fakeApi";
+import { formatTime } from "../format";
+import type { QueuedNotifierTexts } from "./queuedNotifier";
 import {
   describeRelayPortPause,
   describeTradesOfRelayPortPause,
@@ -10,6 +11,12 @@ import {
   relayPortPauseTitle,
 } from "./relayPortPause";
 
+const texts: QueuedNotifierTexts = {
+  newTradesWhilePaused: "New trades are not sent.",
+  whatToCheck: "Check your settings.",
+  tradesNotKept: "",
+  tradesKept: "",
+};
 const pause = { at: "2027-01-07T12:00:00Z", afterDays: 7 };
 
 it("gives the day and the number of days", () => {
@@ -25,9 +32,10 @@ it.each([
   [1200, " The 1,200 trades that still wait are written if you do so before their time is up."],
   [null, " Trades that still wait are written if you do so before their time is up."],
 ])("says what becomes of the trades that wait (%j)", (waitingTradeCount, waiting) => {
-  expect(describeTradesOfRelayPortPause(pause, { waitingTradeCount, isProblemShown: false })).toBe(
-    "No trade could be written for 7 days. New trades are not added to the sheet, now or later. " +
-      `Check the Google account, the sheet and your code, then turn the notifier on.${waiting}`,
+  expect(
+    describeTradesOfRelayPortPause(pause, { waitingTradeCount, isProblemShown: false, texts }),
+  ).toBe(
+    `No trade could be written for 7 days. New trades are not sent. Check your settings.${waiting}`,
   );
 });
 

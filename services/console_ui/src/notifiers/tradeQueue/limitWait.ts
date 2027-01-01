@@ -1,9 +1,9 @@
 /** What the console says while a notifier's trades wait for a limit on writes. */
 
-import type { GoogleSheetNotifier } from "../api/types";
-import { formatTime } from "./format";
+import { formatTime } from "../format";
+import type { QueuedNotifier } from "./queuedNotifier";
 
-export type LimitWait = NonNullable<GoogleSheetNotifier["limitWait"]>;
+export type LimitWait = NonNullable<QueuedNotifier["limitWait"]>;
 
 /** As `MAX_ROWS_PER_HOUR` in services/relay_core/deliveries/trade_queue/limits.py. */
 const MAX_ROWS_PER_HOUR = 1_000;

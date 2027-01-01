@@ -1,24 +1,33 @@
 import { NumberInput, Stack, Switch, Text } from "@mantine/core";
 import type { UseFormReturnType } from "@mantine/form";
 
-import type { GoogleSheetNotifier } from "../../api/types";
 import { FormSectionTitle } from "../../components/form/FormSectionTitle";
-import type { GoogleSheetFormValues } from "./googleSheetValues";
-import { canBeKeepUnsentDays, findKeepUnsentDays, MAX_KEEP_UNSENT_DAYS } from "./googleSheetValues";
-import classes from "./KeepUnsentDaysField.module.css";
-import { describeFewerDays, describeKeepUnsentDays } from "./waitingTrades";
+import { SwitchWithText } from "../../components/form/SwitchWithText";
+import type { KeepUnsentDaysValues } from "./keepUnsentDays";
+import {
+  canBeKeepUnsentDays,
+  describeFewerDays,
+  findKeepUnsentDays,
+  MAX_KEEP_UNSENT_DAYS,
+} from "./keepUnsentDays";
+import type { QueuedNotifier, QueuedNotifierTexts } from "./queuedNotifier";
 
-interface KeepUnsentDaysFieldProps {
-  form: UseFormReturnType<GoogleSheetFormValues>;
+interface KeepUnsentDaysFieldProps<Values extends KeepUnsentDaysValues> {
+  form: UseFormReturnType<Values>;
   /** The notifier being edited; null to add one. */
-  notifier: GoogleSheetNotifier | null;
+  notifier: QueuedNotifier | null;
+  texts: QueuedNotifierTexts;
 }
 
 /**
  * Whether a trade that could not be written is kept, for how long, and what
  * that does not cover. Off is what the API holds as 0 days.
  */
-export function KeepUnsentDaysField({ form, notifier }: KeepUnsentDaysFieldProps) {
+export function KeepUnsentDaysField<Values extends KeepUnsentDaysValues>({
+  form,
+  notifier,
+  texts,
+}: KeepUnsentDaysFieldProps<Values>) {
   const { keepsUnsentTrades, keepUnsentDays } = form.values;
   const days = findKeepUnsentDays(form.values);
   const typedDays = Number(keepUnsentDays);
@@ -29,13 +38,16 @@ export function KeepUnsentDaysField({ form, notifier }: KeepUnsentDaysFieldProps
   return (
     <>
       <FormSectionTitle>{"If a trade can't be written"}</FormSectionTitle>
-      <div className={classes.switchAndDays}>
-        <Switch
-          label="Save the trade and try again"
-          // An error of the days has no field to show on while they are hidden.
-          error={keepsUnsentTrades ? undefined : form.errors.keepUnsentDays}
-          {...form.getInputProps("keepsUnsentTrades", { type: "checkbox" })}
-        />
+      <SwitchWithText
+        control={
+          <Switch
+            label="Save the trade and try again"
+            // An error of the days has no field to show on while they are hidden.
+            error={keepsUnsentTrades ? undefined : form.errors.keepUnsentDays}
+            {...form.getInputProps("keepsUnsentTrades", { type: "checkbox" })}
+          />
+        }
+      >
         <Stack gap="xs" miw={0}>
           {keepsUnsentTrades && (
             <NumberInput
@@ -62,16 +74,19 @@ export function KeepUnsentDaysField({ form, notifier }: KeepUnsentDaysFieldProps
               {fewerDays}
             </Text>
           )}
-          {days !== null && <Text size="sm">{describeKeepUnsentDays(days)}</Text>}
+          {days !== null && (
+            <Text size="sm">{days === 0 ? texts.tradesNotKept : texts.tradesKept}</Text>
+          )}
           <Text size="sm" c="dimmed">
-            This does not cover two other things: the latest trade of each relay and source, kept
-            for the preview (you can turn that off above), and a log of all fills, kept for 30 days.
-            The administrator of this RelayPort can read that log. It holds what RelayPort knows of
-            each fill and trade, such as the symbol, side, volume, price, cost, fee, time, and order
-            and execution numbers, but not the raw data of your broker.
+            This does not cover three other things: the last error of your code (you can turn that
+            off below), the latest trade of each relay and source, kept for the preview (you can
+            turn that off above), and a log of all fills, kept for 30 days. The administrator of
+            this RelayPort can read that log. It holds what RelayPort knows of each fill and trade,
+            such as the symbol, side, volume, price, cost, fee, time, and order and execution
+            numbers, but not the raw data of your broker.
           </Text>
         </Stack>
-      </div>
+      </SwitchWithText>
     </>
   );
 }

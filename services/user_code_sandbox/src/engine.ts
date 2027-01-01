@@ -16,10 +16,12 @@ import {
   MAX_CELL_CHARACTERS,
   MAX_CELLS,
   MAX_ERROR_CHARACTERS,
+  MAX_FUNCTION_NAME_CHARACTERS,
   MAX_ROW_CHARACTERS,
+  MAX_STACK_FRAMES,
   TRADE_TIME_LIMIT_MS,
 } from "./limits.ts";
-import type { Cell, CodeError, TradeResult } from "./protocol.ts";
+import type { Cell, CodeError, RunError, StackFrame, TradeResult } from "./protocol.ts";
 
 const WASM_PAGE_BYTES = 64 * 1024;
 const USER_CODE_FILE_NAME = "userCode.js";
@@ -42,13 +44,18 @@ const limitsJson = JSON.stringify({
 const TOO_SLOW: CodeError = {
   message: `The code took longer than ${TRADE_TIME_LIMIT_MS} ms for one trade`,
   line: null,
+  stack: [],
 };
 const OUT_OF_MEMORY: CodeError = {
   message: "The code used too much memory, or called itself too many times",
   line: null,
+  stack: [],
 };
 
-export type EngineResult = TradeResult | { syntaxError: CodeError };
+/** What the parser says of code that it cannot read. */
+type SyntaxProblem = Pick<RunError, "message" | "line">;
+
+export type EngineResult = TradeResult | { syntaxError: SyntaxProblem };
 
 /**
  * Run `code` with `contextJson` as its `$context`, for one trade. With `null`,
@@ -134,7 +141,7 @@ function runInContext(
 }
 
 /** What the parser said about code it could not read, cut like every other error text. */
-export function describeSyntaxError(message: string, stack: string, code: string): CodeError {
+export function describeSyntaxError(message: string, stack: string, code: string): SyntaxProblem {
   const reason = message || "it is not valid JavaScript";
   return {
     message: `The code cannot be read: ${reason}`.slice(0, MAX_ERROR_CHARACTERS),
@@ -156,6 +163,7 @@ export function parseResult(text: string, code: string): TradeResult {
       error: {
         message: parsed.error.slice(0, MAX_ERROR_CHARACTERS),
         line: findUserLine(stack, code),
+        stack: findUserFrames(stack, code),
       },
     };
   }
@@ -179,8 +187,32 @@ function isRow(value: unknown): value is Cell[] {
 /** The first line of the user's own code that a stack names, counted as the user sees it. */
 function findUserLine(stack: string, code: string): number | null {
   const match = /userCode\.js:(\d{1,6})/.exec(stack);
-  if (!match) return null;
-  const line = Number(match[1]) - LINES_BEFORE_USER_CODE;
+  return match ? toUserLine(Number(match[1]), code) : null;
+}
+
+/**
+ * The calls in the user's own code that a stack names, the innermost one first. Those of the
+ * engine and of insideEngine.js are left out. The code can write any text as the stack of an
+ * error, so the result only holds names of limited length and lines that exist.
+ */
+function findUserFrames(stack: string, code: string): StackFrame[] {
+  const frames: StackFrame[] = [];
+  for (const text of stack.split("\n")) {
+    const match = /^ {4}at (.*) \(userCode\.js:(\d{1,6})(?::\d{1,6})?\)$/.exec(text);
+    if (!match) continue;
+    const name = match[1]?.slice(0, MAX_FUNCTION_NAME_CHARACTERS).toWellFormed() ?? "";
+    frames.push({
+      // The engine writes <anonymous> and <eval> where there is no name.
+      functionName: name === "" || name.startsWith("<") ? null : name,
+      line: toUserLine(Number(match[2]), code),
+    });
+    if (frames.length === MAX_STACK_FRAMES) break;
+  }
+  return frames;
+}
+
+/** A line of the function that the user's code is put in, counted as the user sees it. */
+function toUserLine(line: number, code: string): number {
   const lineCount = code.split("\n").length;
-  return Math.min(Math.max(line, 1), lineCount);
+  return Math.min(Math.max(line - LINES_BEFORE_USER_CODE, 1), lineCount);
 }

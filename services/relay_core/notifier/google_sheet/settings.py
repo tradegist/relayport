@@ -10,7 +10,14 @@ it and the engines read it back. All of it is stored encrypted.
 
 from typing import Annotated
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StringConstraints,
+)
 
 from relay_core.user_code_sandbox.client import UserCodeRequestError, check_code_can_be_sent
 
@@ -50,6 +57,9 @@ class GoogleSheetChoice(BaseModel):
     # How long a trade that could not be written is kept and tried again. 0:
     # it is sent once and never stored.
     keepUnsentDays: KeepUnsentDays
+    # Whether the last error of the code is kept for the owner, also with 0
+    # days. It can quote values of a trade.
+    saveLastCodeError: StrictBool
 
 
 class GoogleSheetSettings(GoogleSheetChoice):

@@ -133,6 +133,12 @@ class _DirectSend:
                 # The next part would fail in the same way.
                 break
         if first_error is not None:
+            if first_error.code_error is not None:
+                # After the last part: one that was written deletes the error.
+                self._trade_queue.record_code_error(
+                    self._notifier.instance_label, first_error.code_error,
+                    try_round=self._try_round,
+                )
             return first_error
         return "already_handled" if self._given_up_count else "delivered"
 

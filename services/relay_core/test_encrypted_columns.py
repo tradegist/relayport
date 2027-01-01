@@ -28,6 +28,7 @@ _ENCRYPTED = {
     "deliveries": {"payload", "error_detail"},
     "latest_trades": {"trade"},
     "trade_queue_parts": {"trades"},
+    "trade_queue_notifiers": {"code_error"},
 }
 
 _READABLE = {
@@ -68,7 +69,7 @@ _READABLE = {
         "owner_id", "notifier_id", "try_round", "held_until", "hold_cause",
         "hold_failure_count", "first_failure_at", "last_failure_at", "last_success_at",
         "failing_since", "last_counted_failure_at", "pause_warning_due_since",
-        "sending_directly_since",
+        "sending_directly_since", "code_error_at",
     },
     "trade_queue_emails": {"owner_id", "notifier_id", "kind", "sent_at"},
     "trade_queue_row_counts": {"owner_id", "counted_minute", "row_count"},

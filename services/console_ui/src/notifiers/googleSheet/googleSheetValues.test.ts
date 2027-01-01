@@ -3,12 +3,11 @@ import { describe, expect, it } from "vitest";
 import { countBytes, MAX_CODE_BYTES } from "../../components/codeEditor/codeSize";
 import { findUnknownFields, parseCode } from "../../components/codeEditor/contextReferences";
 import { makeGoogleSheetNotifier } from "../../test/fakeApi";
+import { findKeepUnsentDays } from "../tradeQueue/keepUnsentDays";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
 import {
   emptyGoogleSheetValues,
   googleSheetValuesFromNotifier,
-  findKeepUnsentDays,
-  readKeepUnsentDays,
   STARTING_CODE,
   toGoogleSheetCreatePayload,
   toGoogleSheetPatchPayload,
@@ -72,21 +71,6 @@ describe("the values of the sheet form", () => {
     const keepsSome = googleSheetValuesFromNotifier(makeGoogleSheetNotifier());
     expect([keepsSome.keepsUnsentTrades, keepsSome.keepUnsentDays]).toEqual([true, 30]);
   });
-
-  it.each([
-    [0, null],
-    [1, 1],
-    ["7", 7],
-    [30, 30],
-    ["", null],
-    [" ", null],
-    ["x", null],
-    [1.5, null],
-    [-1, null],
-    [31, null],
-  ])("read the days %j as %j", (typed, days) => {
-    expect(readKeepUnsentDays(typed)).toBe(days);
-  });
 });
 
 describe("what the sheet form sends", () => {
@@ -97,6 +81,7 @@ describe("what the sheet form sends", () => {
       sheetId: 0,
       sandboxCode: emptyGoogleSheetValues().sandboxCode,
       keepUnsentDays: 3,
+      saveLastCodeError: true,
     });
   });
 
@@ -113,8 +98,18 @@ describe("what the sheet form sends", () => {
     // Not kept any more is 0 days for the API, whatever days the form still holds.
     expect(toGoogleSheetPatchPayload(notifier, { ...values, keepsUnsentTrades: false })).toEqual({
       type: "google_sheet",
-      settings: { connectionId, fileId, sheetId, sandboxCode, keepUnsentDays: 0 },
+      settings: {
+        connectionId,
+        fileId,
+        sheetId,
+        sandboxCode,
+        keepUnsentDays: 0,
+        saveLastCodeError: true,
+      },
     });
+    expect(
+      toGoogleSheetPatchPayload(notifier, { ...values, saveLastCodeError: false }).settings,
+    ).toMatchObject({ saveLastCodeError: false });
   });
 });
 

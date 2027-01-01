@@ -21,6 +21,7 @@ from ..models import (
     GoogleSheetNotifierCreate,
     GoogleSheetNotifierPatch,
     GoogleSheetNotifierView,
+    NotifierCodeError,
     NotifierLimitWait,
     NotifierPauseByRelayPort,
     NotifierProblem,
@@ -37,6 +38,8 @@ class TradeQueueStatus:
     waiting_trade_count: int | None
     # The limit that they wait for. None when there is none, and when it cannot be read.
     limit_wait: NotifierLimitWait | None = None
+    # None when none is kept, and when it cannot be read.
+    last_code_error: NotifierCodeError | None = None
     # When RelayPort pauses the notifier unless a trade is written, once its
     # owner had to be warned. None too when it cannot be read.
     pauses_at: str | None = None
@@ -78,6 +81,7 @@ def to_settings(choice: GoogleSheetChoice, sheet: CheckedSheet) -> GoogleSheetSe
         sheetId=choice.sheetId,
         sandboxCode=choice.sandboxCode,
         keepUnsentDays=choice.keepUnsentDays,
+        saveLastCodeError=choice.saveLastCodeError,
         fileName=sheet.file_name,
         sheetName=sheet.sheet_name,
     )
@@ -141,6 +145,7 @@ def to_google_sheet_view(
         settings=record.settings,
         turnedOnAt=record.turned_on_at,
         lastProblem=queue_status.last_problem,
+        lastCodeError=queue_status.last_code_error,
         waitingTradeCount=queue_status.waiting_trade_count,
         limitWait=queue_status.limit_wait,
         pausedByRelayPort=None if pause is None else NotifierPauseByRelayPort(
