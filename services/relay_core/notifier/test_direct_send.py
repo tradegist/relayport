@@ -470,6 +470,11 @@ class TestWhatCountsTowardsAPause(_DirectSendTestCase):
         with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"}):
             self.assertFalse(self.send(make_trades(2)))
             self.assertEqual(self._times(), (False, False))
+            self.notifier.prepare_errors = [
+                send_failure("not_sent", "code", counts_towards_pause=True),
+            ]
+            self.assertFalse(self.send(make_trades(2)))
+            self.assertEqual(self._times(), (False, False))
         self.notifier.direct_errors = [RuntimeError("a bug")]
         self.assertFalse(self.send(make_trades(2)))
         self.assertEqual(self._times(), (True, True))

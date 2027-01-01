@@ -572,7 +572,7 @@ class TradeQueueWorker:
             self._end_failed_send(queue, owner_id, delivery, part, QueuedSendError(
                 "write_part raised unexpectedly", reason=type(exc).__name__,
                 outcome="no_answer", cause="destination",
-                counts_towards_pause=not delivery.has_debug_override,
+                counts_towards_pause=True,
             ), try_round)
             return _MAY_BE_WRITTEN
 
@@ -645,7 +645,7 @@ class TradeQueueWorker:
                 # Its trades are recorded as lost, which their owner is told. The
                 # delivery's other parts are not delayed by it.
                 self._give_up_part(owner_id, key, part.part_number)
-                if error.counts_towards_pause:
+                if _counts_towards_pause(error, delivery):
                     queue.record_counted_failure(
                         key.notifier_id, try_round=try_round, now=int(self._clock()),
                     )
@@ -694,7 +694,7 @@ class TradeQueueWorker:
         recorded = queue.record_notifier_failure(
             key.notifier_id, hold_cause=hold_cause, try_round=try_round, now=now,
             is_reported=error.is_reported, min_hold_s=min_delay_s,
-            counts_towards_pause=error.counts_towards_pause,
+            counts_towards_pause=_counts_towards_pause(error, delivery),
         )
         # The reason only: the error's own text can quote the destination,
         # the user's code or a trade.
@@ -736,3 +736,12 @@ class TradeQueueWorker:
                     type(exc).__name__, self._commit_retry_delay_s,
                 )
                 time.sleep(self._commit_retry_delay_s)
+
+
+def _counts_towards_pause(error: QueuedSendError, delivery: WaitingDelivery) -> bool:
+    """Whether a failure of *delivery* counts towards the pause of its notifier.
+
+    Never for a delivery that goes to the debug inbox: its failure says nothing
+    about the notifier's own destination, and no write there would end it.
+    """
+    return error.counts_towards_pause and not delivery.has_debug_override

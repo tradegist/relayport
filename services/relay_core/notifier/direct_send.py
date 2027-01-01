@@ -163,7 +163,9 @@ class _DirectSend:
         return error
 
     def _count_failure(self, error: QueuedSendError) -> None:
-        if error.counts_towards_pause:
+        # A failure while the rows go to the debug inbox says nothing about
+        # the notifier's own destination, and no write there would end it.
+        if error.counts_towards_pause and not debug_webhook_url():
             self._trade_queue.record_counted_failure(
                 self._notifier.instance_label, try_round=self._try_round,
             )
@@ -238,7 +240,7 @@ class _DirectSend:
             error = QueuedSendError(
                 "write_part raised unexpectedly", reason=type(exc).__name__,
                 outcome="no_answer", cause="destination",
-                counts_towards_pause=not debug_webhook_url(),
+                counts_towards_pause=True,
             )
         else:
             self._trade_queue.record_trades_sent_directly(notifier_id, trades)

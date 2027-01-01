@@ -1209,6 +1209,35 @@ class TestWhatCountsTowardsAPause(_WorkerTestCase):
             )
         self.assertIsNone(self._failing_since("n2"))
 
+    def test_what_the_notifier_says_does_not_count_for_the_debug_inbox(self) -> None:
+        for step in ("place", "prepare", "write"):
+            notifier = RecordingQueuedNotifier(f"n-{step}")
+            {"place": notifier.place_errors, "prepare": notifier.prepare_errors,
+             "write": notifier.write_errors}[step].append(
+                send_failure("refused", "code", counts_towards_pause=True),
+            )
+            with self.subTest(step=step), patch.dict(
+                os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"},
+            ):
+                self._work_once_with(notifier, has_debug_override=True)
+                self.assertEqual(notifier.place_request_count, 1)
+                self.assertIsNone(self._failing_since(notifier.instance_label))
+
+    def test_last_send_of_a_part_that_is_given_up_does_not_for_the_debug_inbox(self) -> None:
+        self.notifier.write_errors = [
+            send_failure("no_answer", "destination", counts_towards_pause=True)
+            for _ in range(MAX_UNANSWERED_SENDS)
+        ]
+        key = self.queue(self.notifier, make_trades(2), has_debug_override=True)
+        with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"}):
+            for _ in range(MAX_UNANSWERED_SENDS):
+                self.worker.work_once()
+                self.clock.advance(DAY_S / 4)
+        self.assertEqual(self.delivery(key)["state"], "failed")
+        with connect() as conn:
+            state = OwnedTradeQueue(conn, OWNER).get_notifier_state("q1")
+        self.assertEqual((state.failing_since, state.last_counted_failure_at), (None, None))
+
     def test_last_send_of_a_part_that_is_given_up_does(self) -> None:
         self.notifier.write_errors = [
             send_failure("no_answer", "destination", counts_towards_pause=True)
