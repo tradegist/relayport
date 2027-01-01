@@ -484,8 +484,10 @@ class OwnedDeliveries:
     def _count_retrying_by_notifier(self) -> Counter[str]:
         """Count the ``retrying`` rows, and the ``waiting`` ones that failed, per notifier id.
 
-        Each statement names its index: for the ``GROUP BY``, SQLite would
-        rather go through every row of the owner.
+        Each statement names its index. Left to choose, SQLite would go through
+        every row of the owner for the first one, to have them in the order of
+        the ``GROUP BY``. It takes the index of the second one by itself: naming
+        it keeps that so.
         """
         retrying_counts: Counter[str] = Counter()
         for statement in (
