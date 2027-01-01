@@ -17,6 +17,8 @@ is the only thing that still owes the trades to the notifier.
     worker.py     — the threads that write the parts
     upkeep.py     — the thread that expires, checks and alerts, every minute
     alerts.py     — the emails to an owner and to the host
+    failing_notifiers/ — when a notifier that keeps failing is warned about and
+                    paused, and the job that does it
     notifier_changes.py — what a save or a deletion of a notifier does to
                     its waiting trades
 

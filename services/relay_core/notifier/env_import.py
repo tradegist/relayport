@@ -116,6 +116,8 @@ def _record_from_env_config(
         secrets=without_orphan_header_value(settings, secrets),
         created_at=now,
         updated_at=now,
+        turned_on_at=now,
+        relayport_pause=None,
     )
 
 

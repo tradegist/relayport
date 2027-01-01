@@ -1,5 +1,6 @@
 """Unit tests for a direct send: its parts, its time, and what a lost answer leads to."""
 
+import os
 import sqlite3
 from collections.abc import Sequence
 from unittest.mock import patch
@@ -426,3 +427,65 @@ class TestLimits(_DirectSendTestCase):
             sum("stay counted for an hour (OperationalError)" in line for line in self.log_lines),
             1,
         )
+
+
+class TestWhatCountsTowardsAPause(_DirectSendTestCase):
+    def _times(self) -> tuple[bool, bool]:
+        """Whether a first and a last failure that count are stored."""
+        with connect() as conn:
+            state = OwnedTradeQueue(conn, OWNER).get_notifier_state("q0")
+        return state.failing_since is not None, state.last_counted_failure_at is not None
+
+    def test_what_the_notifier_says_counts(self) -> None:
+        self.notifier.direct_errors = [send_failure("refused", "destination")]
+        self.send(make_trades(2))
+        self.assertEqual(self._times(), (False, False))
+        self.notifier.direct_errors = [
+            send_failure("refused", "destination", counts_towards_pause=True),
+        ]
+        self.send(make_trades(2))
+        self.assertEqual(self._times(), (True, True))
+        self.assertTrue(self.send(make_trades(2)))
+        self.assertEqual(self._times(), (False, False))
+
+    def test_limit_does_not(self) -> None:
+        self.notifier.place_errors = [PartMustWaitError(5, reached_limit="writes_per_minute")]
+        self.assertFalse(self.send(make_trades(2)))
+        self.assertEqual(self._times(), (False, False))
+
+    def test_last_send_of_trades_that_are_given_up_does(self) -> None:
+        trades = make_trades(2)
+        for _ in range(MAX_UNANSWERED_SENDS - 1):
+            self.notifier.direct_errors = [send_failure("no_answer", "destination")]
+            self.assertFalse(self.send(trades))
+        self.assertEqual(self._times(), (False, False))
+        self.notifier.direct_errors = [
+            send_failure("no_answer", "destination", counts_towards_pause=True),
+        ]
+        self.assertTrue(self.send(trades))
+        self.assertEqual(self._times(), (True, True))
+
+    def test_debug_inbox_neither_counts_nor_ends_it(self) -> None:
+        self.notifier.direct_errors = [RuntimeError("a bug")]
+        with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"}):
+            self.assertFalse(self.send(make_trades(2)))
+            self.assertEqual(self._times(), (False, False))
+        self.notifier.direct_errors = [RuntimeError("a bug")]
+        self.assertFalse(self.send(make_trades(2)))
+        self.assertEqual(self._times(), (True, True))
+        with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"}):
+            self.assertTrue(self.send(make_trades(2)))
+        self.assertEqual(self._times(), (True, True))
+
+    def test_it_is_under_way_until_it_ends_whatever_happens(self) -> None:
+        def is_under_way() -> bool:
+            with connect() as conn:
+                return OwnedTradeQueue(conn, OWNER).is_send_under_way("q0", begun_after=0)
+
+        seen: list[bool] = []
+        self.notifier.before_write = lambda _part: seen.append(is_under_way())
+        for errors in ([], [send_failure("refused")], [RuntimeError("bug")]):
+            self.notifier.direct_errors = list(errors)
+            self.send(make_trades(1, first=len(seen) + 1))
+            self.assertFalse(is_under_way())
+        self.assertEqual(seen, [True, True, True])

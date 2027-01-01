@@ -583,7 +583,7 @@ Chosen on 2026-12-29 with the project owner, when pull request 6 was planned. 6a
 
 **The hard stop**
 
-Agreed with the project owner on 2026-12-31, for pull request 8b. Not built.
+Agreed with the project owner on 2026-12-31, for pull request 8b. Built the same day, see "Pull request 8b" under phase 2.
 
 | Topic                        | Decision                                                                                                                                                                                                                                                                                            |
 | ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1124,7 +1124,7 @@ What was checked: `make lint`, `make typecheck` and `make test` pass (1896 Pytho
 - **Upgrade steps for the database files.** Today a file of another version stops the start and must be deleted. From the first release whose data must be kept, every schema change needs a step that brings the previous version to the new one.
 - **No webhook or bridge URL in the logs.** Done for webhooks of the console by the encryption pull request. Bridge URLs come with users' relays (phase 5).
 - **The Google Sheet notifier's JavaScript runs in its own container**, not only its own process: a process in the relay's container shares its files and network and can read the relay's environment. No network, a read-only file system, a system user of its own for each run without any capability, and limits on memory, CPU and processes. The interpreter has no access to the host (QuickJS compiled to WebAssembly is the candidate), each run starts fresh and is never shared between users, the result is checked (an array of a limited number of plain values), and a run is stopped after a fixed time. Nobody but the admin uses that notifier before this exists. Designed: pull request 2 of part 2 of phase 2.
-- **The limits and the hard stop of the Google Sheet notifier**: pull requests 8a (the limits, built) and 8b (the hard stop) of the same part.
+- **The limits and the hard stop of the Google Sheet notifier**: pull requests 8a (the limits, #108) and 8b (the hard stop, built) of the same part.
 - **The notice before Google's window, on the dashboard too.** "Reconnect Google" and "Choose any Google Sheet" in the Google accounts section open Google's window without the text that the form shows, and the second can give a new file. Google's user data policy asks for a notice in the product that is prominently displayed; whether a repair needs it again is a matter of reading it. Found by the review of 2026-12-31.
 - **Google's brand verification**, after the console has its own host name. It needs a public home page and the privacy policy. With it: help on managing and deleting the data, and the Limited Use statement.
 - **Backups**: one backup of all database files taken together, a tested restore, and a rule for how long a deleted user's data stays in backups. Today there is none: losing the droplet loses every user's credentials, and losing only the dedup volume makes every relay send its trades again.
@@ -1193,7 +1193,7 @@ Trying it by hand (added with part 1, development only; usage is in the README's
 - `FAKE_FILL_RELAYS` loads a relay without its broker adapter, so the local stack has a relay to send through while `RELAYS` stays empty. The `.env.local` template sets it.
 - The debug inbox rejects a request that carries an `X-Debug-Respond-Status` header, which a webhook notifier can send as its custom header. That is how one notifier is made to fail while the others succeed.
 
-**Part 2, the Google Sheet notifier: pull requests 1 (#85), 2 (#86), 3 (#92), 4 (#94), 5 (#95), 6a (#99), 6b (#100), 6c (#101), 7a (#102) and 7b (#103) merged, 8a built and not merged, 8b not started. The first of the two reviews is done (2026-12-31, see "The review before a real account is connected").** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It was planned as eight pull requests, in this order; the sixth was split into three on 2026-12-29, the seventh into two on 2026-12-30 and the eighth into two on 2026-12-31 (see below the table). Each can be merged on its own: until 7b, nobody can add a sheet notifier in the console, and until registration opens only the admin can use it.
+**Part 2, the Google Sheet notifier: pull requests 1 (#85), 2 (#86), 3 (#92), 4 (#94), 5 (#95), 6a (#99), 6b (#100), 6c (#101), 7a (#102), 7b (#103) and 8a (#108) merged, 8b built and not merged. The first of the two reviews is done (2026-12-31, see "The review before a real account is connected").** What it does is under "Google Sheet notifier" and how it is built under "Chosen for the Google Sheet notifier", both in "Decisions". It was planned as eight pull requests, in this order; the sixth was split into three on 2026-12-29, the seventh into two on 2026-12-30 and the eighth into two on 2026-12-31 (see below the table). Each can be merged on its own: until 7b, nobody can add a sheet notifier in the console, and until registration opens only the admin can use it.
 
 | Pull request                               | What it contains                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | Left for later                                                |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
@@ -1660,7 +1660,7 @@ What was not checked:
 - **A direct send (0 days) keeps its own count of three**, at the pace at which the engines send again: the longer waits are the queue's.
 - Safari, Firefox and a real phone, as before.
 
-**Pull request 8a, the limits: built on 2026-12-31**, on the branch `google-sheet-limits`, not merged, not deployed.
+**Pull request 8a, the limits: built on 2026-12-31**, merged in #108, not deployed.
 
 What was built:
 
@@ -1693,6 +1693,39 @@ What was not checked:
 
 - **The limits per minute against the real Google.** The 300 made-up fills of the review were about 12 writes, far below any limit. That Google accepts 250 writes and 290 reads a minute is taken from its pages.
 - **The emails through the real email service.**
+- **Safari, Firefox and a real phone.**
+- Deploying it.
+
+**Pull request 8b, the hard stop: built on 2026-12-31**, on the branch `google-sheet-hard-stop`, not merged, not deployed.
+
+What was built:
+
+- **`deliveries/trade_queue/failing_notifiers/`**: when a notifier is warned about and paused (`rules.py`), the text of the two emails (`emails.py`), and the job that does it every minute on the event loop (`pause_job.py`).
+- **Each failure says itself whether it counts** (`counts_towards_pause`), where it is raised: in the Google integration, for the user's code, and for a write without an answer. The default is no.
+- **Direct sends are recorded too**: that one is going on, that it wrote a part, and that it failed. A notifier that keeps no trades is therefore paused like any other.
+- **`begin_send` also refuses a part whose notifier was saved or paused since the part was read.** Before, a part that was ready was still written with the notifier as it had been.
+- **The console**: "Paused" in red with the reason, a line about a pause to come under any status, and a note under "Enabled" in the form. From `pausedByRelayPort` and `pausesAt` of the API.
+- **`make fake-failing-days`**, and its route on the local stack only.
+- **Deliveries db version 7 and console db version 4**, without an upgrade step: files of the versions before must be deleted, or the console db changed by hand. No change to Compose, the Caddyfiles, env or `cli/core`.
+
+What to know:
+
+- **The note about the pause is under "Enabled", not directly above the last problem.** The last problem is hidden while the account or the file is refused, because the form then says it there; the reason of the pause must stay.
+- **A direct send that is already going on when the pause is made still finishes.** The job waits for one it can see, for 2 minutes at most.
+- **A crash between an email and the record of it sends that email twice.**
+- **A pause whose record in the deliveries db fails is still made**: a part that was ready at that moment can then be written once more, which is one more trade in the sheet and none lost.
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass: 3,161 Python tests, 469 UI tests, and the sandbox tests. The E2E suite passes (82 passed, 2 listener tests skipped as usual).
+- With an injected clock and real database files: 7 days, and 30 when trades are kept for 30; each failure that counts and each that does not; a success just before the pause; a save, a reconnection, a deletion, a pause by hand and a write at the same moment; a crash between the two files and between the pause and its email; each email sent once; a notifier turned on again; and one user's counts, pauses and emails next to another's.
+- **49 protections were removed one at a time**, and a test fails for each. Three were missed at first and got a test of their own: which relays the email names, and that no pause is announced for a notifier that is off or that now keeps its trades for longer.
+- Type safety was checked by breaking it five times: an unknown kind of email, a pause without its number of days, a send without its `try_round`, a text where the pause goes, and a status without its label in the console.
+- **In a real browser** (Chromium), at 1,280 and 375 pixels, in light and dark, against the relay's own code and its real job with the fake Google of the tests: the red and the grey "Paused", the pause to come, both notes in the form, and a paused notifier turned on from the list.
+
+What was not checked:
+
+- **By hand with the real Google**, and the emails through the real email service.
 - **Safari, Firefox and a real phone.**
 - Deploying it.
 

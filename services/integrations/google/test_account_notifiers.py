@@ -40,6 +40,7 @@ class TestListNotifiers(GoogleConnectionsTestCase):
                 relays=None, settings_json='{"url": "https://example.com/hook"}',
                 secrets_json='{"secret": "test-signing-secret-value"}',
                 created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+                turned_on_at=None, relayport_pause=None,
             ))
         self.assertEqual(list_notifiers_by_connection(ADMIN_OWNER_ID), {})
 

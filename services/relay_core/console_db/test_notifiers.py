@@ -10,6 +10,7 @@ from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import (
     NotifierRow,
     OwnedNotifiers,
+    RelayPortPause,
     StoreCorruptError,
     is_seeded,
     seed_notifiers,
@@ -27,7 +28,10 @@ _BASE_ROW = NotifierRow(
     secrets_json='{"secret":"s3cret"}',
     created_at="2026-01-01T00:00:00Z",
     updated_at="2026-01-01T00:00:00Z",
+    turned_on_at=None, relayport_pause=None,
 )
+
+_PAUSE = RelayPortPause(paused_at="2027-01-07T14:20:00Z", after_days=7)
 
 
 def _row(notifier_id: str = "n1", **overrides: Any) -> NotifierRow:
@@ -44,11 +48,38 @@ def _users(conn: sqlite3.Connection) -> OwnedNotifiers:
 
 class TestNotifiers(StoreTestCase):
     def test_roundtrip_preserves_every_field(self) -> None:
-        row = _row(relays=["ibkr", "kraken"], enabled=False)
+        row = _row(
+            relays=["ibkr", "kraken"], enabled=False, turned_on_at="2026-01-02T00:00:00Z",
+            relayport_pause=_PAUSE,
+        )
         with connect(self.db_path) as conn:
             _admins(conn).insert_notifier(row)
         with connect(self.db_path) as conn:
             self.assertEqual(_admins(conn).get_notifier("n1"), row)
+
+    def test_pause_by_relayport_changes_nothing_else(self) -> None:
+        with connect(self.db_path) as conn:
+            _admins(conn).insert_notifier(_row(turned_on_at="2026-01-02T00:00:00Z"))
+            self.assertTrue(_admins(conn).pause_without_commit("n1", _PAUSE))
+            conn.commit()
+            self.assertEqual(_admins(conn).get_notifier("n1"), _row(
+                turned_on_at="2026-01-02T00:00:00Z", enabled=False, relayport_pause=_PAUSE,
+            ))
+
+    def test_only_a_notifier_that_is_on_is_paused_by_relayport(self) -> None:
+        with connect(self.db_path) as conn:
+            _admins(conn).insert_notifier(_row(enabled=False))
+            self.assertFalse(_admins(conn).pause_without_commit("n1", _PAUSE))
+            self.assertFalse(_admins(conn).pause_without_commit("ghost", _PAUSE))
+            conn.commit()
+            self.assertEqual(_admins(conn).get_notifier("n1"), _row(enabled=False))
+
+    def test_pause_by_relayport_is_the_callers_to_commit(self) -> None:
+        with connect(self.db_path) as conn:
+            _admins(conn).insert_notifier(_row())
+            _admins(conn).pause_without_commit("n1", _PAUSE)
+            conn.rollback()
+            self.assertEqual(_admins(conn).get_notifier("n1"), _row())
 
     def test_null_scope_means_all_relays(self) -> None:
         with connect(self.db_path) as conn:
@@ -75,6 +106,7 @@ class TestNotifiers(StoreTestCase):
             changed = _row(
                 name="Renamed", enabled=False, relays=["ibkr"],
                 created_at="2030-01-01T00:00:00Z", updated_at="2026-02-02T00:00:00Z",
+                turned_on_at="2026-02-02T00:00:00Z", relayport_pause=_PAUSE,
             )
             self.assertTrue(_admins(conn).update_notifier(changed))
             stored = _admins(conn).get_notifier("n1")
@@ -84,6 +116,9 @@ class TestNotifiers(StoreTestCase):
             self.assertFalse(stored.enabled)
             self.assertEqual(stored.relays, ["ibkr"])
             self.assertEqual(stored.updated_at, "2026-02-02T00:00:00Z")
+            self.assertEqual(
+                (stored.turned_on_at, stored.relayport_pause), ("2026-02-02T00:00:00Z", _PAUSE),
+            )
             # created_at is not part of an update.
             self.assertEqual(stored.created_at, "2026-01-01T00:00:00Z")
 
@@ -154,6 +189,12 @@ class TestNotifiersOfAnotherOwner(StoreTestCase):
             self.assertFalse(_users(conn).update_notifier(stolen))
             kept = _admins(conn).get_notifier("admins")
         self.assertEqual(kept, _row("admins"))
+
+    def test_pause_by_relayport_changes_nothing(self) -> None:
+        with connect(self.db_path) as conn:
+            self.assertFalse(_users(conn).pause_without_commit("admins", _PAUSE))
+            conn.commit()
+            self.assertEqual(_admins(conn).get_notifier("admins"), _row("admins"))
 
     def test_delete_removes_nothing(self) -> None:
         with connect(self.db_path) as conn:

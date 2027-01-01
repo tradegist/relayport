@@ -40,12 +40,18 @@ from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries.store import OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.failing_notifiers.rules import find_failing_notifier
 from relay_core.deliveries.trade_queue.notifier_changes import (
     end_waiting_trades_of_deleted_notifier,
     try_waiting_trades_at_once,
     try_waiting_trades_on_request,
 )
-from relay_core.deliveries.trade_queue.store import LastProblem, LimitWait, OwnedTradeQueue
+from relay_core.deliveries.trade_queue.store import (
+    LastProblem,
+    LimitWait,
+    NotifierQueueState,
+    OwnedTradeQueue,
+)
 from relay_core.encryption.stored_value import StoredValueError
 from relay_core.notifier.base_record import NotifierType
 from relay_core.notifier.debug_inbox import debug_webhook_url
@@ -164,6 +170,20 @@ def _to_limit_wait(wait: LimitWait | None) -> NotifierLimitWait | None:
     return None if wait is None else NotifierLimitWait(limit=wait.limit, until=to_iso(wait.until))
 
 
+def _find_pause_time(
+    record: GoogleSheetRecord, state: NotifierQueueState, *, now: int,
+) -> str | None:
+    """Return after when RelayPort pauses the notifier. None when its owner need not know yet."""
+    if not record.enabled:
+        return None
+    failing = find_failing_notifier(
+        state, turned_on_at=record.turned_on_at, keep_unsent_days=record.settings.keepUnsentDays,
+    )
+    if failing is None or failing.pauses_at is None or failing.is_warning_outdated(now):
+        return None
+    return to_iso(failing.pauses_at)
+
+
 def _read_queue_statuses_sync(
     owner_id: OwnerId,
     records: Collection[NotifierRecord],
@@ -176,14 +196,16 @@ def _read_queue_statuses_sync(
     delivery even while a server problem holds the notifier back.
     Empty when the deliveries db cannot be read: the notifiers must still load.
     """
-    notifier_ids = [record.id for record in records if isinstance(record, GoogleSheetRecord)]
-    if not notifier_ids:
+    sheet_records = [record for record in records if isinstance(record, GoogleSheetRecord)]
+    if not sheet_records:
         return {}
+    now = int(time.time())
     statuses: dict[str, TradeQueueStatus] = {}
     try:
         with connect_deliveries_db() as conn:
             queue = OwnedTradeQueue(conn, owner_id)
-            for notifier_id in notifier_ids:
+            for record in sheet_records:
+                notifier_id = record.id
                 problem = (
                     queue.find_last_problem(notifier_id) if includes_server_problem
                     else queue.find_last_delivery_problem(notifier_id)
@@ -194,7 +216,10 @@ def _read_queue_statuses_sync(
                     waiting_trade_count=waiting_trade_count,
                     # A hold can outlast the trades that waited.
                     limit_wait=None if waiting_trade_count == 0 else _to_limit_wait(
-                        queue.find_limit_wait(notifier_id, now=int(time.time())),
+                        queue.find_limit_wait(notifier_id, now=now),
+                    ),
+                    pauses_at=_find_pause_time(
+                        record, queue.get_notifier_state(notifier_id), now=now,
                     ),
                 )
     except (sqlite3.Error, OSError, SchemaVersionError, StoredValueError):
@@ -415,6 +440,7 @@ def _update_sync(
         # says. No other notifier has trades waiting.
         try_waiting_trades_at_once(
             owner_id, notifier_id, keep_unsent_days=built.keep_unsent_days,
+            is_turned_on=updated.enabled and not stored.enabled,
         )
     return updated, records
 

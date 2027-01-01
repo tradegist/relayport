@@ -119,7 +119,10 @@ def _describe_unsent(error: GoogleError) -> QueuedSendError:
             outcome="not_sent", cause="destination", owner_detail=ACCESS_ENDED,
             # ``GoogleConnections`` emailed the owner when the access ended.
             is_reported=True,
+            counts_towards_pause=True,
         )
+    # Google being down is not for the owner to fix.
+    is_owners_to_fix = True
     if isinstance(error, ConnectionNotFoundError):
         reason, owner_detail = "Google account disconnected", ACCOUNT_DISCONNECTED
     elif isinstance(error, SheetRefusedError):
@@ -128,9 +131,11 @@ def _describe_unsent(error: GoogleError) -> QueuedSendError:
         reason, owner_detail = "The Google Sheet cannot be used", error.user_message
     else:
         reason, owner_detail = _to_reason(error), GOOGLE_UNAVAILABLE
+        is_owners_to_fix = False
     return QueuedSendError(
         "The rows were not sent", reason=reason,
         outcome="not_sent", cause="destination", owner_detail=owner_detail,
+        counts_towards_pause=is_owners_to_fix,
     )
 
 
@@ -195,6 +200,7 @@ class _GoogleSheetAppend:
             return QueuedSendError(
                 "No answer to the write", reason=_to_reason(error),
                 outcome="no_answer", cause="destination", owner_detail=WRITE_NOT_ANSWERED,
+                counts_towards_pause=True,
             )
         if isinstance(error, AccessTokenRefusedError):
             self._connections.drop_access_token(
@@ -210,15 +216,18 @@ class _GoogleSheetAppend:
                 "Google refuses the client", reason=_to_reason(error),
                 outcome="refused", cause="server", owner_detail=CLIENT_REFUSED,
             )
+        is_owners_to_fix = True
         if isinstance(error, RowsRefusedError):
             reason, owner_detail = self._find_why_rows_are_refused(error, limit)
         elif isinstance(error, FileRefusedError):
             reason, owner_detail = "The Google Sheet cannot be used", error.user_message
         else:
             reason, owner_detail = _to_reason(error), GOOGLE_UNAVAILABLE
+            is_owners_to_fix = False
         return QueuedSendError(
             "Google refused the rows", reason=reason,
             outcome="refused", cause="destination", owner_detail=owner_detail,
+            counts_towards_pause=is_owners_to_fix,
         )
 
     def _find_why_rows_are_refused(

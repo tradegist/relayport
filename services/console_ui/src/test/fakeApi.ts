@@ -91,6 +91,8 @@ export function makeGoogleSheetNotifier(
     lastProblem: null,
     waitingTradeCount: 0,
     limitWait: null,
+    pausedByRelayPort: null,
+    pausesAt: null,
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
     ...overrides,
@@ -541,7 +543,15 @@ export class FakeApi {
         patch.type === "google_sheet" && patch.settings !== undefined
           ? this.toSheetSettings(patch.settings as GoogleSheetNotifier["settings"])
           : existing.settings;
-      return { ...existing, ...shared, settings };
+      // Only turning it on ends a pause by RelayPort, and the time of one to come.
+      const isTurnedOn = shared.enabled && !existing.enabled;
+      return {
+        ...existing,
+        ...shared,
+        settings,
+        pausedByRelayPort: isTurnedOn ? null : existing.pausedByRelayPort,
+        pausesAt: shared.enabled && !isTurnedOn ? existing.pausesAt : null,
+      };
     }
     if (patch.type !== "webhook") throw new Error("The type of a notifier never changes");
     const secrets = { ...existing.secrets };

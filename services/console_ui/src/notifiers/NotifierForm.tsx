@@ -82,6 +82,8 @@ interface TypeOfNotifierProps<Values extends SharedFormValues> {
   toTestedValues?: (values: Values) => Values;
   /** What happens to trades while the notifier is off. */
   enabledDescription: string;
+  /** Under the "Enabled" switch: that something else than the user turned it off, or will. */
+  pauseNote?: ReactNode;
   /** The stored values when editing, empty ones to add a notifier. */
   initialValues: Values;
   validate: (values: Values) => FormErrors<Values>;
@@ -121,6 +123,7 @@ export function NotifierForm<Values extends SharedFormValues>({
   testTexts,
   toTestedValues = (values) => values,
   enabledDescription,
+  pauseNote,
   describeError = errorMessage,
   onServerError,
   goesToFirstError = false,
@@ -345,6 +348,8 @@ export function NotifierForm<Values extends SharedFormValues>({
           key={form.key("enabled")}
           {...form.getInputProps("enabled", { type: "checkbox" })}
         />
+
+        {pauseNote}
 
         <Radio.Group label="Applies to" key={form.key("scope")} {...form.getInputProps("scope")}>
           <Stack gap="xs" mt="xs">

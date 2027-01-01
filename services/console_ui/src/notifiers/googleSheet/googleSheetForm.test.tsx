@@ -1464,6 +1464,58 @@ describe("editing a Google Sheet notifier", () => {
     });
   });
 
+  describe("a pause by RelayPort", () => {
+    const paused = (overrides: Partial<GoogleSheetNotifier> = {}) =>
+      makeGoogleSheetNotifier({
+        enabled: false,
+        pausedByRelayPort: { at: "2026-06-01T12:00:00Z", afterDays: 7 },
+        lastProblem: { at: "2026-06-01T11:00:00Z", message: "You cannot edit this file" },
+        waitingTradeCount: 12,
+        ...overrides,
+      });
+    const PAUSED = { name: "RelayPort paused this notifier on 1 June" };
+
+    it("is explained, above the problem to fix", async () => {
+      await openSavedForm(paused());
+      const note = await screen.findByRole("note", PAUSED);
+      expect(note).toHaveTextContent(
+        "No trade could be written for 7 days. New trades are not added to the sheet, now or later. Fix the problem below, then turn the notifier on. The 12 trades that still wait are written if you do so before their time is up.",
+      );
+      const problem = await screen.findByRole("note", { name: /^Last problem/ });
+      expect(note.compareDocumentPosition(problem)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    });
+
+    it("is explained while the account has no access too", async () => {
+      await openSavedForm(paused(), { endedAt: "2026-05-01T00:00:00Z" });
+      expect(await screen.findByRole("note", PAUSED)).toBeInTheDocument();
+    });
+
+    it("ends when the notifier is turned on and saved", async () => {
+      const { api, user } = await openSavedForm(paused());
+      await user.click(await screen.findByRole("switch", { name: /^Enabled/ }));
+      await user.click(button("Save changes"));
+      await waitFor(() => {
+        expect(api.callsTo("PATCH /notifiers/s1")[0]?.body).toEqual({
+          type: "google_sheet",
+          enabled: true,
+        });
+      });
+    });
+
+    it("to come is said with what prevents it", async () => {
+      await openSavedForm(makeGoogleSheetNotifier({ pausesAt: "2026-06-02T12:00:00Z" }));
+      expect(
+        await screen.findByRole("note", { name: /^Will be paused after 2 Jun, / }),
+      ).toHaveTextContent("One written trade is enough to keep it running.");
+    });
+
+    it("by hand needs no explanation", async () => {
+      await openSavedForm(paused({ pausedByRelayPort: null }));
+      expect(await screen.findByRole("note", { name: /^Last problem/ })).toBeInTheDocument();
+      expect(screen.queryByRole("note", PAUSED)).not.toBeInTheDocument();
+    });
+  });
+
   describe("the trades that wait for a limit", () => {
     const limitWait = { limit: "writes_per_minute", until: "2026-06-01T12:00:00Z" } as const;
 

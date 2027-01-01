@@ -22,8 +22,10 @@ from ..models import (
     GoogleSheetNotifierPatch,
     GoogleSheetNotifierView,
     NotifierLimitWait,
+    NotifierPauseByRelayPort,
     NotifierProblem,
 )
+from .enabled_change import change_enabled
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +37,9 @@ class TradeQueueStatus:
     waiting_trade_count: int | None
     # The limit that they wait for. None when there is none, and when it cannot be read.
     limit_wait: NotifierLimitWait | None = None
+    # When RelayPort pauses the notifier unless a trade is written, once its
+    # owner had to be warned. None too when it cannot be read.
+    pauses_at: str | None = None
 
 
 UNKNOWN_QUEUE_STATUS = TradeQueueStatus(last_problem=None, waiting_trade_count=None)
@@ -92,6 +97,8 @@ def google_sheet_record_from_create(
         secrets=NoSecrets(),
         created_at=now,
         updated_at=now,
+        turned_on_at=now if payload.enabled else None,
+        relayport_pause=None,
     )
 
 
@@ -105,22 +112,26 @@ def apply_google_sheet_patch(
         if checked.settings.replaced != settings:
             raise ApiError(409, "This notifier was changed meanwhile. Reload it and try again")
         settings = checked.settings.new
+    state = change_enabled(record, patch.enabled, now=now)
     return GoogleSheetRecord(
         id=record.id,
         owner_id=record.owner_id,
         name=patch.name if patch.name is not None else record.name,
-        enabled=patch.enabled if patch.enabled is not None else record.enabled,
+        enabled=state.enabled,
         relays=patch.relays if "relays" in patch.model_fields_set else record.relays,
         settings=settings,
         secrets=record.secrets,
         created_at=record.created_at,
         updated_at=now,
+        turned_on_at=state.turned_on_at,
+        relayport_pause=state.relayport_pause,
     )
 
 
 def to_google_sheet_view(
     record: GoogleSheetRecord, queue_status: TradeQueueStatus,
 ) -> GoogleSheetNotifierView:
+    pause = record.relayport_pause
     return GoogleSheetNotifierView(
         id=record.id,
         type=record.type,
@@ -131,6 +142,10 @@ def to_google_sheet_view(
         lastProblem=queue_status.last_problem,
         waitingTradeCount=queue_status.waiting_trade_count,
         limitWait=queue_status.limit_wait,
+        pausedByRelayPort=None if pause is None else NotifierPauseByRelayPort(
+            at=pause.paused_at, afterDays=pause.after_days,
+        ),
+        pausesAt=queue_status.pauses_at,
         createdAt=record.created_at,
         updatedAt=record.updated_at,
     )

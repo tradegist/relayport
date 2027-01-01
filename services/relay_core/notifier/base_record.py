@@ -5,6 +5,7 @@ from typing import ClassVar, Literal, get_args
 
 from pydantic import BaseModel
 
+from relay_core.console_db.notifiers import RelayPortPause
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
@@ -44,6 +45,10 @@ class BaseNotifierRecord:
     secrets: BaseModel
     created_at: str
     updated_at: str
+    # When it was last turned on, by its creation or a change. None when it never was.
+    turned_on_at: str | None
+    # None while it is on, and when its owner turned it off.
+    relayport_pause: RelayPortPause | None
 
 
 def relay_ids_from_stored(relays: list[str] | None) -> list[RelayId] | None:

@@ -80,6 +80,8 @@ def row_from_record(record: NotifierRecord) -> NotifierRow:
         secrets_json=record.secrets.model_dump_json(),
         created_at=record.created_at,
         updated_at=record.updated_at,
+        turned_on_at=record.turned_on_at,
+        relayport_pause=record.relayport_pause,
     )
 
 

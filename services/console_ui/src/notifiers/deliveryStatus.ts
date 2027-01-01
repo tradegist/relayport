@@ -1,12 +1,15 @@
 import type { GoogleAccount, Notifier, NotifierListResponse } from "../api/types";
 import { describeLimitWait, type LimitWait } from "./limitWait";
+import { describeRelayPortPause, type RelayPortPause } from "./relayPortPause";
 
 /**
  * What the notifiers list says about a notifier's deliveries.
  *
  * - `unknown`: the delivery records could not be read. Never shown as "no
  *   deliveries": that would claim something the console does not know.
- * - `paused`: the notifier is off; trades received meanwhile are skipped.
+ * - `paused`: its user turned it off; trades received meanwhile are skipped.
+ * - `pausedByRelayPort`: RelayPort turned it off, because it wrote no trade for
+ *   days. Trades received meanwhile are skipped too.
  * - `accountNotConnected`: the Google account it writes with is not among the
  *   user's accounts, so nothing can be written until a sheet is chosen again.
  * - `accountAccessEnded`: Google ended the access of that account, so nothing
@@ -20,6 +23,7 @@ import { describeLimitWait, type LimitWait } from "./limitWait";
 export type DeliveryStatus =
   | { kind: "unknown" }
   | { kind: "paused" }
+  | { kind: "pausedByRelayPort"; pause: RelayPortPause }
   | { kind: "accountNotConnected"; notDeliveredLast24hCount: number }
   | { kind: "accountAccessEnded"; notDeliveredLast24hCount: number }
   | { kind: "noDeliveries" }
@@ -74,7 +78,10 @@ export function findDeliveryStatus(
   googleAccounts: readonly GoogleAccount[] | null,
 ): DeliveryStatus {
   // Paused comes first: it is true whatever the records say.
-  if (!notifier.enabled) return { kind: "paused" };
+  if (!notifier.enabled) {
+    const pause = notifier.type === "google_sheet" ? notifier.pausedByRelayPort : null;
+    return pause === null ? { kind: "paused" } : { kind: "pausedByRelayPort", pause };
+  }
   // Then the account: its last delivery says nothing about the next one.
   const accountStatus = findAccountStatus(notifier, deliverySummaries, googleAccounts);
   if (accountStatus !== null) return accountStatus;
@@ -109,6 +116,7 @@ export function findDeliveryStatus(
 const STATUS_LABELS: Record<DeliveryStatusKind, string> = {
   unknown: "Unknown",
   paused: "Paused",
+  pausedByRelayPort: "Paused",
   accountNotConnected: "Not connected",
   accountAccessEnded: "Access ended",
   noDeliveries: "No deliveries yet",
@@ -136,6 +144,8 @@ export function describeDeliveryStatus(status: DeliveryStatus, lastAgo: string):
       return "Delivery records could not be read";
     case "paused":
       return "Trades received while paused are not sent later";
+    case "pausedByRelayPort":
+      return describeRelayPortPause(status.pause);
     case "accountNotConnected":
       return "Its Google account was disconnected. Choose the Google Sheet again";
     case "accountAccessEnded":

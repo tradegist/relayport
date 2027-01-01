@@ -4,13 +4,19 @@ from relay_core.console_db.all_owners import (
     encrypt_google_connections_of_all_owners,
     encrypt_notifiers_of_all_owners,
     find_key_ids_of_all_owners,
+    list_notifiers_paused_by_relayport_of_all_owners,
     list_owners_of_google_account,
     list_owners_with_enabled_notifier,
     list_quiet_google_connections_of_all_owners,
 )
 from relay_core.console_db.connection import connect
 from relay_core.console_db.google_connections import ENCRYPTED_COLUMNS, OwnedGoogleConnections
-from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers, StoreCorruptError
+from relay_core.console_db.notifiers import (
+    NotifierRow,
+    OwnedNotifiers,
+    RelayPortPause,
+    StoreCorruptError,
+)
 from relay_core.console_db.test_google_connections import (
     GoogleConnectionStoreTestCase,
     make_account,
@@ -29,6 +35,7 @@ class TestEncryptNotifiersOfAllOwners(StoreTestCase):
             id=notifier_id, owner_id=owner_id, type="webhook", name="Hook", enabled=True,
             relays=None, settings_json='{"url":"u"}', secrets_json='{"secret":"s"}',
             created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+            turned_on_at=None, relayport_pause=None,
         )
 
     def test_values_of_every_owner_go_to_the_current_key(self) -> None:
@@ -46,6 +53,28 @@ class TestEncryptNotifiersOfAllOwners(StoreTestCase):
             conn.execute("UPDATE notifiers SET settings = '{}'")
             with self.assertRaisesRegex(StoreCorruptError, "Notifier n1: stored settings"):
                 encrypt_notifiers_of_all_owners(conn, EncryptionKeys(TEST_KEY))
+
+
+class TestListNotifiersPausedByRelayPort(StoreTestCase):
+    def test_those_of_every_owner_and_none_that_is_on_or_paused_by_hand(self) -> None:
+        with connect(self.db_path) as conn:
+            for notifier_id, owner_id, is_enabled, paused_at in (
+                ("on", ADMIN_OWNER_ID, True, None),
+                ("by-hand", ADMIN_OWNER_ID, False, None),
+                ("second", ADMIN_OWNER_ID, False, "2027-01-08T00:00:00Z"),
+                ("first", USER_OWNER_ID, False, "2027-01-07T00:00:00Z"),
+            ):
+                pause = None if paused_at is None else RelayPortPause(paused_at, after_days=7)
+                OwnedNotifiers(conn, owner_id).insert_notifier(NotifierRow(
+                    id=notifier_id, owner_id=owner_id, type="google_sheet", name="Sheet",
+                    enabled=is_enabled, relays=None, settings_json="{}", secrets_json="{}",
+                    created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+                    turned_on_at=None, relayport_pause=pause,
+                ))
+            self.assertEqual(
+                list_notifiers_paused_by_relayport_of_all_owners(conn),
+                [(USER_OWNER_ID, "first"), (ADMIN_OWNER_ID, "second")],
+            )
 
 
 class TestEncryptGoogleConnectionsOfAllOwners(GoogleConnectionStoreTestCase):
@@ -121,6 +150,7 @@ class TestOwnersForTheLimits(GoogleConnectionStoreTestCase):
             id=notifier_id, owner_id=owner_id, type=notifier_type, name=notifier_id,
             enabled=is_enabled, relays=None, settings_json="{}", secrets_json="{}",
             created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+            turned_on_at=None, relayport_pause=None,
         ))
 
     def test_owners_with_an_enabled_notifier_of_the_type(self) -> None:

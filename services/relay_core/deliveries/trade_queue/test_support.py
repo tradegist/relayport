@@ -78,10 +78,12 @@ def make_payload(
 
 def send_failure(
     outcome: PartOutcome = "refused", cause: FailureCause = "trade", *, reason: str = "HTTP 503",
+    counts_towards_pause: bool = False,
 ) -> QueuedSendError:
     """A failure as a notifier raises it, with texts that must stay out of the logs."""
     return QueuedSendError(
         ERROR_MESSAGE, reason=reason, outcome=outcome, cause=cause, owner_detail=OWNER_DETAIL,
+        counts_towards_pause=counts_towards_pause,
     )
 
 

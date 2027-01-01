@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from relay_core import BrokerRelay, FetchConfigError, FetchError, PollerConfig
+from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.deliveries.recorder import RetryNotQueuedError
 from relay_core.health import OutageAlert
 from relay_core.integration import Integration
@@ -185,6 +186,9 @@ class TestPollLoopOutageReporting(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(mock_tracker_cls.call_args, call("ibkr", "poller 2", 900))
 
 
+_CONSOLE_STATE = MagicMock()
+
+
 @dataclass(frozen=True, slots=True)
 class _StartupMocks:
     hide_request_urls_in_logs: MagicMock
@@ -199,6 +203,7 @@ class _StartupMocks:
     delete_latest_trades: MagicMock
     start_latest_trade_recorder: MagicMock
     start_trade_queue: MagicMock
+    pause_job: MagicMock
 
 
 async def _start_amain(
@@ -223,7 +228,10 @@ async def _start_amain(
              "relay_core.main.build_google_integration", return_value=integration,
          ) as build_integration, \
          patch("relay_core.main.validate_delivery_settings") as validate, \
+         patch("relay_core.main.FailingNotifierPauseJob") as pause_job, \
          patch("relay_core.main.run_delivery_retries", new_callable=AsyncMock) as worker:
+        pause_job.return_value.run_forever = AsyncMock()
+        start_api.return_value = {CONSOLE_STATE_KEY: _CONSOLE_STATE}
         task = asyncio.get_running_loop().create_task(
             amain(is_local_stack=is_local_stack),
         )
@@ -238,7 +246,7 @@ async def _start_amain(
     return _StartupMocks(
         hide_urls, prepare, load_relays, validate, worker, start_api, build_integration,
         integration, integration_job, delete_latest_trades, start_recorder,
-        start_trade_queue,
+        start_trade_queue, pause_job,
     )
 
 
@@ -259,6 +267,19 @@ class TestDeliveryRetryWorkerStartup(unittest.IsolatedAsyncioTestCase):
         mocks = await _start_amain(self, "false")
         mocks.validate_delivery_settings.assert_not_called()
         mocks.delivery_retry_worker.assert_not_called()
+
+
+class TestFailingNotifierPauseJobAtStartup(unittest.IsolatedAsyncioTestCase):
+    async def test_runs_with_the_relays_and_the_lock_of_the_console(self) -> None:
+        mocks = await _start_amain(self, "true")
+        mocks.pause_job.assert_called_once_with(
+            _CONSOLE_STATE.relays, _CONSOLE_STATE.mutation_lock,
+        )
+        mocks.pause_job.return_value.run_forever.assert_awaited_once_with()
+
+    async def test_does_not_run_with_the_web_console_off(self) -> None:
+        mocks = await _start_amain(self, "false")
+        mocks.pause_job.assert_not_called()
 
 
 class TestLatestTradesAtStartup(unittest.IsolatedAsyncioTestCase):

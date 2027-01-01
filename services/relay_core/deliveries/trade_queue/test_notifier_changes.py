@@ -21,6 +21,7 @@ from relay_core.deliveries.trade_queue.test_support import (
     make_trades,
 )
 from relay_core.deliveries.trade_queue.wake import set_wake_worker, wake_trade_queue
+from relay_core.owner_id import OwnerId
 
 
 class _ChangesTestCase(QueueTestCase):
@@ -57,6 +58,22 @@ class TestSave(_ChangesTestCase):
             self.assertIsNone(OwnedTradeQueue(conn, OWNER).get_notifier_state("q1").held_until)
         self.assertEqual(self.woken, [True])
         self.assertEqual(self.delivery(self.others_key, OTHER_OWNER)["next_attempt_at"], NOW + 6 * 3600)
+
+    def test_only_turning_it_on_starts_the_count_towards_a_pause_again(self) -> None:
+        with connect() as conn:
+            for owner_id in (OWNER, OTHER_OWNER):
+                OwnedTradeQueue(conn, owner_id).record_counted_failure("q1", try_round=0, now=NOW)
+
+        def failing_since(owner_id: OwnerId) -> int | None:
+            with connect() as conn:
+                return OwnedTradeQueue(conn, owner_id).get_notifier_state("q1").failing_since
+
+        try_waiting_trades_at_once(OWNER, "q1", keep_unsent_days=None)
+        try_waiting_trades_on_request(OWNER, "q1")
+        self.assertEqual(failing_since(OWNER), NOW)
+        try_waiting_trades_at_once(OWNER, "q1", keep_unsent_days=None, is_turned_on=True)
+        self.assertIsNone(failing_since(OWNER))
+        self.assertEqual(failing_since(OTHER_OWNER), NOW)
 
     def test_days_are_applied_to_what_waits(self) -> None:
         try_waiting_trades_at_once(OWNER, "q1", keep_unsent_days=2)
@@ -98,7 +115,9 @@ class TestTryOnRequest(_ChangesTestCase):
         self._hold_for_hours()
         with connect() as conn:
             queue = OwnedTradeQueue(conn, OWNER)
-            self.assertTrue(queue.begin_send(self.key, 0, seen_unanswered_send_count=0, now=NOW))
+            self.assertTrue(queue.begin_send(
+                self.key, 0, seen_unanswered_send_count=0, try_round=0, now=NOW,
+            ))
             queue.end_send(self.key, 0, "no_answer")
         self.assertEqual(try_waiting_trades_on_request(OWNER, "q1"), "send_unanswered")
         self.assertEqual(self.delivery(self.key)["next_attempt_at"], NOW + 6 * 3600)
@@ -142,11 +161,13 @@ class TestDeletion(_ChangesTestCase):
         with connect() as conn:
             queue = OwnedTradeQueue(conn, OWNER)
             self.assertTrue(queue.begin_send(
-                self.key, 0, seen_unanswered_send_count=0, now=NOW,
+                self.key, 0, seen_unanswered_send_count=0, try_round=0, now=NOW,
             ))
             end_waiting_trades_of_deleted_notifier(OWNER, "q1")
             self.assertFalse(queue.record_part_written(self.key, 0, now=NOW))
-            self.assertFalse(queue.begin_send(self.key, 1, seen_unanswered_send_count=0, now=NOW))
+            self.assertFalse(queue.begin_send(
+                self.key, 1, seen_unanswered_send_count=0, try_round=0, now=NOW,
+            ))
         self.assertEqual(self.delivery(self.key)["written_trade_count"], 0)
 
     def test_deliveries_db_that_cannot_be_written_does_not_fail_the_deletion(self) -> None:

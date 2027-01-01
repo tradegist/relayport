@@ -38,9 +38,10 @@ from relay_core.console.test_support import (
     USER_PASSWORD,
 )
 from relay_core.console_db.connection import connect
-from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
+from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers, RelayPortPause
 from relay_core.deliveries.store import DeliveryKey
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.failing_notifiers.rules import to_epoch
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
 from relay_core.deliveries.trade_queue.test_support import make_trades
 from relay_core.integration import Integration
@@ -497,6 +498,31 @@ class TestReconnectedAccount(_SheetRoutesTestCase):
             ((next_attempt_at,),) = conn.execute("SELECT next_attempt_at FROM deliveries")
         self.assertLess(next_attempt_at, now + 60)
 
+    async def test_its_notifiers_fail_anew_before_a_pause_and_a_paused_one_stays_paused(
+        self,
+    ) -> None:
+        now = int(time.time())
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_counted_failure(
+                self.first["id"], try_round=0, now=now,
+            )
+        with connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE notifiers SET paused_by_relayport_at = '2027-01-07T14:20:00Z',"
+                " paused_after_days = 7 WHERE id = ?", (self.second["id"],),
+            )
+            conn.commit()
+        await self._complete(await self._start(), FILE_ID, _OTHER_FILE)
+        with connect_deliveries_db() as conn:
+            state = OwnedTradeQueue(conn, self.admin_owner_id).get_notifier_state(self.first["id"])
+        self.assertEqual((state.failing_since, state.last_counted_failure_at), (now, None))
+        with connect(self.db_path) as conn:
+            second = OwnedNotifiers(conn, self.admin_owner_id).get_notifier(self.second["id"])
+        if second is None:
+            raise AssertionError("no such notifier")
+        self.assertFalse(second.enabled)
+        self.assertIsNotNone(second.relayport_pause)
+
     async def test_notifier_that_cannot_be_read_leaves_the_account_reconnected(self) -> None:
         address = await self._start()
         self._store_notifier_that_cannot_be_read()
@@ -543,6 +569,7 @@ class TestReconnectedAccount(_SheetRoutesTestCase):
                 name="Unreadable", enabled=True, relays=None, settings_json="{}",
                 secrets_json="{}", created_at="2026-01-01T00:00:00Z",
                 updated_at="2026-01-01T00:00:00Z",
+                turned_on_at=None, relayport_pause=None,
             ))
 
     async def test_nothing_private_is_logged_or_emailed(self) -> None:
@@ -1066,6 +1093,127 @@ class TestLimitWait(_SheetRoutesTestCase):
             owner_id=self.add_user(USER_NAME, USER_PASSWORD),
         )
         self.assertIsNone(await self._limit_wait(created["id"]))
+
+
+class TestPauseByRelayPort(_SheetRoutesTestCase):
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.notifier_id: str = (await self.create_sheet())["id"]
+
+    async def view(self) -> Any:
+        resp = await self.client.get(f"{NOTIFIERS_PATH}/{self.notifier_id}", headers=self.auth)
+        one = await resp.json()
+        listed = await (await self.client.get(NOTIFIERS_PATH, headers=self.auth)).json()
+        self.assertEqual(listed["notifiers"], [one])
+        return one
+
+    def turned_on_at(self) -> str | None:
+        with connect(self.db_path) as conn:
+            row = OwnedNotifiers(conn, self.admin_owner_id).get_notifier(self.notifier_id)
+        return None if row is None else row.turned_on_at
+
+    def forget_when_it_was_turned_on(self) -> None:
+        """So that failures of the days before the test count."""
+        with connect(self.db_path) as conn:
+            conn.execute("UPDATE notifiers SET turned_on_at = NULL")
+            conn.commit()
+
+    def pause_by_relayport(self) -> None:
+        with connect(self.db_path) as conn:
+            OwnedNotifiers(conn, self.admin_owner_id).pause_without_commit(
+                self.notifier_id, RelayPortPause(paused_at="2027-01-07T14:20:00Z", after_days=7),
+            )
+            conn.commit()
+
+    def fail_since(
+        self, failing_since: int, *, warned_at: int | None, owner_id: OwnerId | None = None,
+    ) -> None:
+        with connect_deliveries_db() as conn:
+            queue = OwnedTradeQueue(conn, owner_id or self.admin_owner_id)
+            queue.record_counted_failure(self.notifier_id, try_round=0, now=failing_since)
+            queue.set_pause_warning_due_since(self.notifier_id, warned_at)
+
+    async def test_who_paused_it_is_told_apart(self) -> None:
+        self.assertIsNone((await self.view())["pausedByRelayPort"])
+        await self.patch(self.notifier_id, enabled=False)
+        view = await self.view()
+        self.assertEqual((view["enabled"], view["pausedByRelayPort"]), (False, None))
+        await self.patch(self.notifier_id, enabled=True)
+        self.pause_by_relayport()
+        view = await self.view()
+        self.assertEqual((view["enabled"], view["pausedByRelayPort"]), (
+            False, {"at": "2027-01-07T14:20:00Z", "afterDays": 7},
+        ))
+
+    async def test_save_keeps_it_paused_with_its_reason(self) -> None:
+        self.pause_by_relayport()
+        for changes in ({"name": "Renamed"}, {"enabled": False}):
+            resp = await self.patch(self.notifier_id, **changes)
+            self.assertEqual(resp.status, 200, await resp.text())
+            view = await self.view()
+            self.assertFalse(view["enabled"])
+            self.assertIsNotNone(view["pausedByRelayPort"])
+
+    async def test_turning_it_on_ends_the_pause_and_starts_the_count_again(self) -> None:
+        self.fail_since(1_700_000_000, warned_at=1_700_000_100)
+        self.pause_by_relayport()
+        before = int(time.time())
+        resp = await self.patch(self.notifier_id, enabled=True)
+        view = await resp.json()
+        self.assertEqual(
+            (view["enabled"], view["pausedByRelayPort"], view["pausesAt"]), (True, None, None),
+        )
+        self.assertGreaterEqual(to_epoch(self.turned_on_at() or ""), before)
+        with connect_deliveries_db() as conn:
+            state = OwnedTradeQueue(conn, self.admin_owner_id).get_notifier_state(self.notifier_id)
+        self.assertIsNone(state.failing_since)
+        self.assertEqual(len(self.relays["ibkr"].notifiers), 1)
+
+    async def test_save_of_one_that_is_on_does_not_start_the_count_again(self) -> None:
+        now = int(time.time())
+        self.fail_since(now + 10, warned_at=None)
+        turned_on_at = self.turned_on_at()
+        await self.patch(self.notifier_id, name="Renamed", enabled=True)
+        self.assertEqual(self.turned_on_at(), turned_on_at)
+        with connect_deliveries_db() as conn:
+            state = OwnedTradeQueue(conn, self.admin_owner_id).get_notifier_state(self.notifier_id)
+        self.assertEqual((state.failing_since, state.last_counted_failure_at), (now + 10, None))
+
+    async def test_when_it_will_be_paused_is_said_once_it_is_warned_about(self) -> None:
+        now = int(time.time())
+        since = now - 6 * 86400
+        self.forget_when_it_was_turned_on()
+        self.fail_since(since, warned_at=None)
+        self.assertIsNone((await self.view())["pausesAt"])
+        self.fail_since(now, warned_at=now)
+        self.assertEqual(to_epoch((await self.view())["pausesAt"]), since + 7 * 86400)
+
+        await self.patch(self.notifier_id, enabled=False)
+        self.assertIsNone((await self.view())["pausesAt"])
+
+    async def test_no_pause_is_announced_once_it_keeps_trades_for_longer(self) -> None:
+        """The job forgets the warning within a minute, but the save is answered at once."""
+        now = int(time.time())
+        self.forget_when_it_was_turned_on()
+        self.fail_since(now - 6 * 86400, warned_at=now)
+        self.assertIsNotNone((await self.view())["pausesAt"])
+        settings = {**(await self.view())["settings"], "keepUnsentDays": 30}
+        del settings["fileName"], settings["sheetName"]
+        resp = await self.patch(self.notifier_id, settings=settings)
+        self.assertEqual(resp.status, 200, await resp.text())
+        self.assertIsNone((await self.view())["pausesAt"])
+
+    async def test_failures_from_before_it_was_turned_on_and_a_paused_one_say_nothing(
+        self,
+    ) -> None:
+        self.fail_since(1_700_000_000, warned_at=1_700_000_000 + 6 * 86400)
+        self.assertIsNone((await self.view())["pausesAt"])
+
+    async def test_failures_of_another_user_are_not_shown(self) -> None:
+        since = int(time.time()) - 10 * 86400
+        self.fail_since(since, warned_at=since, owner_id=self.add_user(USER_NAME, USER_PASSWORD))
+        self.forget_when_it_was_turned_on()
+        self.assertIsNone((await self.view())["pausesAt"])
 
 
 class TestAvailableTypes(_SheetRoutesTestCase):

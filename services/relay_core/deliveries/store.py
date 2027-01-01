@@ -79,7 +79,7 @@ SentDeliveryState = Literal["delivered", "retrying", "failed"]
 _STATES: tuple[DeliveryState, ...] = get_args(DeliveryState)
 _SENT_STATES: tuple[SentDeliveryState, ...] = get_args(SentDeliveryState)
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 FILE_DESCRIPTION = "The deliveries db"
 

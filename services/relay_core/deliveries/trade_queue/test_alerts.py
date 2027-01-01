@@ -127,8 +127,13 @@ class TestWording(unittest.TestCase):
         self.assertIn("Trades lost:    31", body)
         self.assertIn("In deliveries:  4", body)
         for holds_all, text in ((True, "None of its trades"), (False, "other trades are still")):
-            subject, body = alerts.first_failure_email("Sheet", "q1", holds_all=holds_all)
+            subject, body = alerts.first_failure_email(
+                "Sheet", "q1", holds_all=holds_all, pause_after_days=30,
+            )
             self.assertIn(text, body)
             self.assertIn("Notifier id: q1", body)
+            self.assertIn(
+                "If no trade can be written for 30 days, RelayPort pauses the notifier.\n", body,
+            )
         subject, body = alerts.nearly_full_email(4321)
         self.assertIn("4321", subject)

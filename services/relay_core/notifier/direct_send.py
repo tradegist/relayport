@@ -31,6 +31,7 @@ from relay_core.relay_id import RelayId
 from shared import Trade
 
 from .base import describe_notifier
+from .debug_inbox import debug_webhook_url
 from .models import WebhookPayloadTrades
 from .queued_notifier import (
     DIRECT_SEND_LIMIT_S,
@@ -87,7 +88,10 @@ def send_directly(
                     describe_notifier(notifier),
                 )
                 return "delivered"
-            return _DirectSend(notifier, payload, trade_queue, ends_at=ends_at).send(trades)
+            with trade_queue.direct_send_under_way(notifier.instance_label) as try_round:
+                return _DirectSend(
+                    notifier, payload, trade_queue, ends_at=ends_at, try_round=try_round,
+                ).send(trades)
     except DirectSendTurnNotTakenError as exc:
         return QueuedSendError(
             str(exc), reason="Other trades were still being written, so these were not.",
@@ -105,11 +109,13 @@ class _DirectSend:
         trade_queue: TradeQueueDispatch,
         *,
         ends_at: float,
+        try_round: int,
     ) -> None:
         self._notifier = notifier
         self._payload = payload
         self._trade_queue = trade_queue
         self._ends_at = ends_at
+        self._try_round = try_round
         self._given_up_count = 0
 
     def send(self, trades: Sequence[Trade]) -> DirectSendOutcome | QueuedSendError:
@@ -152,7 +158,15 @@ class _DirectSend:
         error = self._try_part(trades)
         if error is not None and error.can_retry_now and error.outcome != "no_answer":
             error = self._try_part(trades)
+        if error is not None:
+            self._count_failure(error)
         return error
+
+    def _count_failure(self, error: QueuedSendError) -> None:
+        if error.counts_towards_pause:
+            self._trade_queue.record_counted_failure(
+                self._notifier.instance_label, try_round=self._try_round,
+            )
 
     def _try_part(self, trades: Sequence[Trade]) -> QueuedSendError | None:
         try:
@@ -224,16 +238,23 @@ class _DirectSend:
             error = QueuedSendError(
                 "write_part raised unexpectedly", reason=type(exc).__name__,
                 outcome="no_answer", cause="destination",
+                counts_towards_pause=not debug_webhook_url(),
             )
         else:
             self._trade_queue.record_trades_sent_directly(notifier_id, trades)
+            if not debug_webhook_url():
+                # The debug inbox says nothing about the notifier's own destination.
+                self._trade_queue.record_direct_success(notifier_id)
             return None
         given_up_count = self._trade_queue.end_direct_send(
             notifier_id, self._notifier_name, trades, error.outcome,
         )
         self._count_given_up(given_up_count)
+        if given_up_count == len(trades):
+            self._count_failure(error)
+            return None
         # Trades that were sent fewer times than the others are sent again.
-        return None if given_up_count == len(trades) else error
+        return error
 
 
 def _limit_reached(

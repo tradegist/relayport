@@ -161,6 +161,7 @@ def _row(notifier_id: str = "n1", url: str = _URL, name: str = "Prod hook") -> N
         settings_json=json.dumps({"url": url, "headerName": "X-Custom"}),
         secrets_json=json.dumps({"secret": _SECRET, "headerValue": "header-value"}),
         created_at="2026-01-01T00:00:00Z", updated_at="2026-01-02T00:00:00Z",
+        turned_on_at=None, relayport_pause=None,
     )
 
 

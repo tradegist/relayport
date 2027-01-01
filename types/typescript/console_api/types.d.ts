@@ -162,6 +162,8 @@ export interface GoogleSheetNotifierView {
   lastProblem: NotifierProblem | null;
   waitingTradeCount: number | null;
   limitWait: NotifierLimitWait | null;
+  pausedByRelayPort: NotifierPauseByRelayPort | null;
+  pausesAt: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -190,6 +192,13 @@ export interface NotifierProblem {
 export interface NotifierLimitWait {
   limit: WriteLimit;
   until: string;
+}
+/**
+ * RelayPort turned a notifier off because it wrote no trade for days.
+ */
+export interface NotifierPauseByRelayPort {
+  at: string;
+  afterDays: number;
 }
 export interface NotifierListResponse {
   notifiers: (WebhookNotifierView | GoogleSheetNotifierView)[];

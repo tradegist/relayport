@@ -98,6 +98,21 @@ def list_waiting_notifiers_of_all_owners(conn: sqlite3.Connection) -> list[Waiti
     ]
 
 
+def list_failing_notifiers_of_all_owners(conn: sqlite3.Connection) -> list[tuple[OwnerId, str]]:
+    """Return ``(owner, notifier id)`` of every notifier with a failure that counts.
+
+    A failure counts towards a pause (``failing_notifiers``) until a trade is
+    written. The one that fails longest comes first.
+    """
+    return [
+        (OwnerId(owner_id), notifier_id)
+        for owner_id, notifier_id in conn.execute(
+            "SELECT owner_id, notifier_id FROM trade_queue_notifiers"
+            " WHERE failing_since IS NOT NULL ORDER BY failing_since",
+        ).fetchall()
+    ]
+
+
 def expire_deliveries_of_all_owners(
     conn: sqlite3.Connection, *, now: int, sending_grace_s: int,
 ) -> int:

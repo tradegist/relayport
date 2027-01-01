@@ -81,6 +81,11 @@ def create_trade_queue_schema(conn: sqlite3.Connection) -> None:
     #       a failure, or because it waits for a turn or a limit.
     #   hold_failure_count — failures in a row that held it back.
     #   last_failure_at — when a write for it last failed, for any cause.
+    #   failing_since — its first failure that counts towards a pause since its last
+    #       success, or since it was turned on (``failing_notifiers``).
+    #   last_counted_failure_at — the last one that counts, since the last save.
+    #   pause_warning_due_since — when its owner first had to be warned of the pause.
+    #   sending_directly_since — a direct send may be going on since then.
     conn.execute(
         "CREATE TABLE IF NOT EXISTS trade_queue_notifiers ("
         "  owner_id TEXT NOT NULL,"
@@ -92,6 +97,10 @@ def create_trade_queue_schema(conn: sqlite3.Connection) -> None:
         "  first_failure_at INTEGER,"
         "  last_failure_at INTEGER,"
         "  last_success_at INTEGER,"
+        "  failing_since INTEGER,"
+        "  last_counted_failure_at INTEGER,"
+        "  pause_warning_due_since INTEGER,"
+        "  sending_directly_since INTEGER,"
         "  PRIMARY KEY (owner_id, notifier_id)"
         ")"
     )

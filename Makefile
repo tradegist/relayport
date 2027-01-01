@@ -1,4 +1,4 @@
-.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill encryption-key test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint markdown-format e2e e2e-up e2e-run e2e-down check-local-env local-up local-down dev logs stats ssh help user-code-sandbox-deps user-code-sandbox-lint user-code-sandbox-typecheck user-code-sandbox-test user-code-sandbox-attack console-deps console-lint console-typecheck console-test console-build console-dev
+.PHONY: deps setup deploy destroy pause resume sync sanity-check-deployment poll fake-fill fake-failing-days encryption-key test-webhook watermark-reset ibkr-flex-dump ibkr-flex-refresh types test typecheck lint markdown-format e2e e2e-up e2e-run e2e-down check-local-env local-up local-down dev logs stats ssh help user-code-sandbox-deps user-code-sandbox-lint user-code-sandbox-typecheck user-code-sandbox-test user-code-sandbox-attack console-deps console-lint console-typecheck console-test console-build console-dev
 
 PROJECT = relayport
 PYTHON ?= .venv/bin/python3
@@ -117,6 +117,9 @@ poll: ## Trigger an immediate poll (RELAY=ibkr, IDX=1, V=1 verbose, REPLAY=N res
 
 fake-fill: ## Send a made-up fill to a relay's notifiers, at their real destinations unless DEBUG_WEBHOOK_PATH is set; local stack unless ENV=prod, which needs that variable (RELAY=ibkr SIDE=buy SYMBOL= VOLUME= PRICE= EXEC_ID= ORDER_ID= COUNT= trades in one payload)
 	@$(PYTHON) -m cli fake-fill $(if $(ENV),--env $(ENV)) $(if $(RELAY),--relay $(RELAY)) $(if $(SIDE),--side $(SIDE)) $(if $(SYMBOL),--symbol $(SYMBOL)) $(if $(VOLUME),--volume $(VOLUME)) $(if $(PRICE),--price $(PRICE)) $(if $(EXEC_ID),--exec-id $(EXEC_ID)) $(if $(ORDER_ID),--order-id $(ORDER_ID)) $(if $(COUNT),--count $(COUNT))
+
+fake-failing-days: ## Have the failing notifiers of a relay look as if they had failed for DAYS more days, to see the warning and the pause; local stack only (DAYS=6 RELAY=ibkr)
+	@$(PYTHON) -m cli fake-failing-days --days $(or $(DAYS),6) $(if $(ENV),--env $(ENV)) $(if $(RELAY),--relay $(RELAY))
 
 encryption-key: ## Create the key that encrypts the secrets stored by the web console [CHANGE=1 | FINISH=1] [ENV=local]
 	@$(_RESOLVE_ENV) \

@@ -32,6 +32,7 @@ interface Appearance {
 const APPEARANCE: Record<DeliveryStatusKind, Appearance> = {
   unknown: { icon: IconQuestionMark, color: "gray" },
   paused: { icon: IconPlayerPause, color: "gray" },
+  pausedByRelayPort: { icon: IconPlayerPause, color: "red" },
   accountNotConnected: { icon: IconPlugConnectedX, color: "red" },
   accountAccessEnded: { icon: IconPlugConnectedX, color: "red" },
   noDeliveries: { icon: IconCircleDashed, color: "gray" },
@@ -43,11 +44,13 @@ const APPEARANCE: Record<DeliveryStatusKind, Appearance> = {
 
 interface DeliveryStatusCellProps {
   status: DeliveryStatus;
+  /** Says when RelayPort will pause the notifier. Null while it is not about to. */
+  comingPause: string | null;
   /** Current time in ms, from one clock shared by the whole list. */
   now: number;
 }
 
-export function DeliveryStatusCell({ status, now }: DeliveryStatusCellProps) {
+export function DeliveryStatusCell({ status, comingPause, now }: DeliveryStatusCellProps) {
   const { icon: Icon, color } = APPEARANCE[status.kind];
   const lastAgo = "lastAt" in status ? relativeAge(Date.parse(status.lastAt), now) : "";
   const notDelivered = describeNotDelivered(status);
@@ -66,6 +69,17 @@ export function DeliveryStatusCell({ status, now }: DeliveryStatusCellProps) {
         <Text size="xs" c="dimmed">
           {describeNextWrite(status.limitWait, status.waitingTradeCount)}
         </Text>
+      )}
+      {comingPause !== null && (
+        <Group gap={6} wrap="nowrap" align="flex-start">
+          <IconAlertTriangle
+            size={14}
+            color="var(--mantine-color-yellow-6)"
+            style={{ flexShrink: 0, marginTop: 2 }}
+            aria-hidden
+          />
+          <Text size="xs">{comingPause}</Text>
+        </Group>
       )}
       {notDelivered !== null && (
         <Text size="xs" c="red">

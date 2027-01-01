@@ -19,6 +19,7 @@ import {
 import { KeepUnsentDaysField } from "./KeepUnsentDaysField";
 import { LastProblem } from "./LastProblem";
 import { LimitWaitNote } from "./LimitWaitNote";
+import { RelayPortPauseNote } from "./RelayPortPauseNote";
 import { SheetFields } from "./SheetFields";
 
 interface GoogleSheetFormProps extends NotifierFormProps {
@@ -48,6 +49,7 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
       }}
       toTestedValues={(values) => toTestedSheetValues(original, values)}
       enabledDescription="While off, new trades are not added to the sheet, now or later."
+      pauseNote={notifier !== null && <RelayPortPauseNote notifier={notifier} />}
       describeError={errorMessageWithWait}
       onServerError={(error) => {
         // The access can have ended just now: the list of accounts then says so.

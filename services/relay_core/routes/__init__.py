@@ -7,6 +7,9 @@ Routes:
                                                   on the local stack, or while
                                                   DEBUG_WEBHOOK_PATH is set
                                                   (see ``fake_fill.py``)
+    POST /relays/{relay_id}/fake-failing-days   — development only, registered
+                                                  on the local stack alone (see
+                                                  ``fake_failing_days.py``)
 
 When ``WEB_CONSOLE_ENABLED`` is on, the web console API is also served
 under ``/console/api`` with its own session auth — see ``relay_core.console``.
@@ -29,6 +32,7 @@ from ..poller_engine import FetchError, poll_once
 from ..relay_id import RelayId
 from ..relay_models import HealthResponse, RunPollResponse
 from .access_log import PathOnlyAccessLogger
+from .fake_failing_days import setup_fake_failing_days
 from .fake_fill import setup_fake_fill
 from .middlewares import AUTH_PREFIX, auth_middleware
 
@@ -162,7 +166,8 @@ def create_app(
     """Build the aiohttp Application with all routes wired.
 
     The endpoints of *integrations* are part of the web console API.
-    *is_local_stack* adds the fake-fill route without the debug inbox.
+    *is_local_stack* adds the fake-fill route without the debug inbox, and
+    the fake-failing-days route.
     """
     # With the flag off the console's middleware and routes are not installed
     # at all, so the application is exactly what it was before the console.
@@ -187,6 +192,10 @@ def create_app(
     # real destination there.
     if are_made_up_fills_accepted(is_local_stack=is_local_stack):
         setup_fake_fill(app, relay_map)
+    # Local stack only, whatever else is set: it changes how long a notifier has
+    # been failing.
+    if is_local_stack and console_enabled:
+        setup_fake_failing_days(app)
 
     return app
 
@@ -194,8 +203,8 @@ def create_app(
 async def start_api_server(
     relays: list[BrokerRelay], integrations: Sequence[Integration] = (),
     *, is_local_stack: bool = False,
-) -> None:
-    """Start the HTTP server (non-blocking).
+) -> web.Application:
+    """Start the HTTP server (non-blocking) and return its application.
 
     With the web console on, the access log holds no query and no referrer.
     """
@@ -209,3 +218,4 @@ async def start_api_server(
     site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
     log.info("API server listening on 0.0.0.0:%d", port)
+    return app

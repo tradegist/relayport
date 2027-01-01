@@ -36,6 +36,11 @@ export function relayLabelOfId(id: RelayId, relays: readonly RelaySummary[]): st
   return isBroker(id) ? BROKER_LABELS[id] : id;
 }
 
+/** The time of day in the user's own time zone. */
+export function formatTime(at: string): string {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
 /** Labels as they read inside a sentence: "IBKR", "IBKR and Kraken", "A, B and C". */
 export function listInSentence(labels: readonly string[]): string {
   if (labels.length <= 1) return labels.join("");

@@ -45,6 +45,7 @@ def make_record(
             keepUnsentDays=keep_unsent_days, fileName=FILE_NAME, sheetName=SHEET_NAME,
         ),
         secrets=NoSecrets(), created_at=NOW_ISO, updated_at=NOW_ISO,
+        turned_on_at=None, relayport_pause=None,
     )
 
 

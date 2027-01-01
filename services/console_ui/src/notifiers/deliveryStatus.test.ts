@@ -85,6 +85,18 @@ describe("findDeliveryStatus", () => {
     expect(findStatus(paused, null)).toEqual({ kind: "paused" });
   });
 
+  it("tells a pause by RelayPort from one by hand", () => {
+    const pause = { at: LAST_AT, afterDays: 7 };
+    const sheet = makeGoogleSheetNotifier({ enabled: false, pausedByRelayPort: pause });
+    const status = findDeliveryStatus(sheet, null, []);
+    expect(status).toEqual({ kind: "pausedByRelayPort", pause });
+    expect(deliveryStatusLabel(status.kind)).toBe("Paused");
+    expect(describeDeliveryStatus(status, "")).toBe(
+      "RelayPort paused it on 1 Jun: no trade could be written for 7 days",
+    );
+    expect(findStatus({ ...sheet, pausedByRelayPort: null }, null)).toEqual({ kind: "paused" });
+  });
+
   it("is unknown, not 'no deliveries', when the records could not be read", () => {
     expect(findStatus(notifier, null)).toEqual({ kind: "unknown" });
   });

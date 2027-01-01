@@ -17,7 +17,8 @@ Writing a part:
        the hour. Over one, the whole notifier waits until there is room, and
        nothing was run or asked for it.
     3. ``prepare_part`` builds what will be sent. Nothing leaves the relay.
-    4. ``begin_send`` commits that the part is about to be sent.
+    4. ``begin_send`` commits that the part is about to be sent. Not when the
+       notifier was saved or paused since step 1: the part is then due again.
     5. ``write_part`` sends it: the only step with an effect outside.
     6. The outcome is committed: the part deleted and its trades counted, or
        the failure recorded.
@@ -71,6 +72,7 @@ from .limits import (
     SERVER_FAILURE_RETRY_DELAY_S,
     WORKER_LOOK_INTERVAL_S,
     WORKER_THREAD_COUNT,
+    pause_after_days,
     retry_delay_s,
     unanswered_send_delay_s,
 )
@@ -544,9 +546,11 @@ class TradeQueueWorker:
             return _NOT_WRITTEN
         if not queue.begin_send(
             key, part.part_number,
-            seen_unanswered_send_count=part.unanswered_send_count, now=int(self._clock()),
+            seen_unanswered_send_count=part.unanswered_send_count, try_round=try_round,
+            now=int(self._clock()),
         ):
-            # Ended, expired or begun by another process since it was read.
+            # Ended, expired or begun by another process since it was read, or
+            # its notifier was saved or paused meanwhile.
             return _NOT_WRITTEN
         try:
             notifier.write_part(prepared)
@@ -568,6 +572,7 @@ class TradeQueueWorker:
             self._end_failed_send(queue, owner_id, delivery, part, QueuedSendError(
                 "write_part raised unexpectedly", reason=type(exc).__name__,
                 outcome="no_answer", cause="destination",
+                counts_towards_pause=not delivery.has_debug_override,
             ), try_round)
             return _MAY_BE_WRITTEN
 
@@ -640,6 +645,10 @@ class TradeQueueWorker:
                 # Its trades are recorded as lost, which their owner is told. The
                 # delivery's other parts are not delayed by it.
                 self._give_up_part(owner_id, key, part.part_number)
+                if error.counts_towards_pause:
+                    queue.record_counted_failure(
+                        key.notifier_id, try_round=try_round, now=int(self._clock()),
+                    )
                 return
             # The part has few sends left: the next one comes late enough for
             # a destination that does not answer to work again.
@@ -685,6 +694,7 @@ class TradeQueueWorker:
         recorded = queue.record_notifier_failure(
             key.notifier_id, hold_cause=hold_cause, try_round=try_round, now=now,
             is_reported=error.is_reported, min_hold_s=min_delay_s,
+            counts_towards_pause=error.counts_towards_pause,
         )
         # The reason only: the error's own text can quote the destination,
         # the user's code or a trade.
@@ -700,6 +710,7 @@ class TradeQueueWorker:
         elif recorded is not None and recorded.is_first_failure:
             subject, body = first_failure_email(
                 delivery.notifier_name, key.notifier_id, holds_all=hold_cause is not None,
+                pause_after_days=pause_after_days(delivery.keep_unsent_days),
             )
             send_owner_email_if_due(
                 queue, owner_id, notifier_id=key.notifier_id, kind="first_failure",

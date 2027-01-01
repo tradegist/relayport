@@ -48,6 +48,14 @@ class StoreCorruptError(Exception):
 
 
 @dataclass(frozen=True, slots=True)
+class RelayPortPause:
+    """RelayPort turned a notifier off because it wrote no trade for days."""
+
+    paused_at: str
+    after_days: int
+
+
+@dataclass(frozen=True, slots=True)
 class NotifierRow:
     """One stored notifier, with its settings and secrets decrypted."""
 
@@ -63,6 +71,10 @@ class NotifierRow:
     secrets_json: str = field(repr=False)
     created_at: str
     updated_at: str
+    # When it was last turned on, by its creation or a change. None when it never was.
+    turned_on_at: str | None
+    # None while it is on, and when its owner turned it off.
+    relayport_pause: RelayPortPause | None
 
 
 def notifier_value_place(
@@ -87,7 +99,10 @@ def create_notifiers_table(conn: sqlite3.Connection) -> None:
         "  settings TEXT NOT NULL,"
         "  secrets TEXT NOT NULL,"
         "  created_at TEXT NOT NULL,"
-        "  updated_at TEXT NOT NULL"
+        "  updated_at TEXT NOT NULL,"
+        "  turned_on_at TEXT,"
+        "  paused_by_relayport_at TEXT,"
+        "  paused_after_days INTEGER"
         ")"
     )
     conn.execute(
@@ -99,7 +114,8 @@ def create_notifiers_table(conn: sqlite3.Connection) -> None:
 # Without ``owner_id``: ``OwnedNotifiers`` supplies it from the owner it is
 # bound to, never from a row it is given.
 _NOTIFIER_COLUMNS = (
-    "id, type, name, enabled, relays, settings, secrets, created_at, updated_at"
+    "id, type, name, enabled, relays, settings, secrets, created_at, updated_at,"
+    " turned_on_at, paused_by_relayport_at, paused_after_days"
 )
 
 
@@ -119,8 +135,20 @@ def _decode_relays(raw: str | None, notifier_id: str) -> list[str] | None:
     return value
 
 
+def _to_relayport_pause(
+    paused_at: str | None, after_days: int | None,
+) -> RelayPortPause | None:
+    if paused_at is None or after_days is None:
+        return None
+    return RelayPortPause(paused_at=paused_at, after_days=after_days)
+
+
 def _encode_relays(relays: list[str] | None) -> str | None:
     return None if relays is None else json.dumps(relays)
+
+
+def _pause_values(pause: RelayPortPause | None) -> tuple[str | None, int | None]:
+    return (None, None) if pause is None else (pause.paused_at, pause.after_days)
 
 
 class OwnedNotifiers:
@@ -156,9 +184,15 @@ class OwnedNotifiers:
             ) from None
 
     def _to_row(
-        self, raw: tuple[str, str, str, int, str | None, str, str, str, str],
+        self,
+        raw: tuple[
+            str, str, str, int, str | None, str, str, str, str, str | None, str | None, int | None,
+        ],
     ) -> NotifierRow:
-        notifier_id, type_, name, enabled, relays, settings, secrets, created, updated = raw
+        (
+            notifier_id, type_, name, enabled, relays, settings, secrets, created, updated,
+            turned_on_at, paused_by_relayport_at, paused_after_days,
+        ) = raw
         return NotifierRow(
             id=notifier_id,
             owner_id=self._owner_id,
@@ -170,6 +204,8 @@ class OwnedNotifiers:
             secrets_json=self._decrypt("secrets", notifier_id, secrets),
             created_at=created,
             updated_at=updated,
+            turned_on_at=turned_on_at,
+            relayport_pause=_to_relayport_pause(paused_by_relayport_at, paused_after_days),
         )
 
     def _require_own(self, row: NotifierRow) -> None:
@@ -204,13 +240,14 @@ class OwnedNotifiers:
         self._require_own(row)
         self._conn.execute(
             f"INSERT INTO notifiers (owner_id, {_NOTIFIER_COLUMNS})"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 self._owner_id, row.id, row.type, row.name, int(row.enabled),
                 _encode_relays(row.relays),
                 self._encrypt("settings", row.id, row.settings_json),
                 self._encrypt("secrets", row.id, row.secrets_json),
-                row.created_at, row.updated_at,
+                row.created_at, row.updated_at, row.turned_on_at,
+                *_pause_values(row.relayport_pause),
             ),
         )
 
@@ -223,16 +260,29 @@ class OwnedNotifiers:
         self._require_own(row)
         cursor = self._conn.execute(
             "UPDATE notifiers SET name = ?, enabled = ?, relays = ?, settings = ?,"
-            " secrets = ?, updated_at = ? WHERE id = ? AND owner_id = ?",
+            " secrets = ?, updated_at = ?, turned_on_at = ?, paused_by_relayport_at = ?,"
+            " paused_after_days = ? WHERE id = ? AND owner_id = ?",
             (
                 row.name, int(row.enabled), _encode_relays(row.relays),
                 self._encrypt("settings", row.id, row.settings_json),
                 self._encrypt("secrets", row.id, row.secrets_json),
-                row.updated_at, row.id, self._owner_id,
+                row.updated_at, row.turned_on_at, *_pause_values(row.relayport_pause),
+                row.id, self._owner_id,
             ),
         )
         self._conn.commit()
         return cursor.rowcount > 0
+
+    def pause_without_commit(self, notifier_id: str, pause: RelayPortPause) -> bool:
+        """Turn a notifier off for RelayPort, inside a transaction the caller commits.
+
+        Returns False when it is gone or already off.
+        """
+        return self._conn.execute(
+            "UPDATE notifiers SET enabled = 0, paused_by_relayport_at = ?, paused_after_days = ?"
+            " WHERE id = ? AND owner_id = ? AND enabled = 1",
+            (*_pause_values(pause), notifier_id, self._owner_id),
+        ).rowcount > 0
 
     def delete_notifier(self, notifier_id: str) -> bool:
         """Delete a notifier. Returns False if the owner has none with that id."""

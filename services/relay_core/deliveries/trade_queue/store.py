@@ -15,7 +15,8 @@ The steps that decide whether a trade is lost or written twice:
                           before and stores it.
     begin_send          — commits "about to send" before each write. It
                           succeeds only if the delivery still waits, its time
-                          is not up and nobody else began a send meanwhile.
+                          is not up, nobody else began a send meanwhile and
+                          the notifier was not saved or paused meanwhile.
     record_part_written — deletes the part and counts its trades, together.
 """
 
@@ -71,7 +72,9 @@ _WRITE_LIMITS: tuple[WriteLimit, ...] = get_args(WriteLimit)
 # ``relay_core.notifier.queued_notifier``).
 SendEnd = Literal["refused", "not_sent", "no_answer"]
 
-EmailKind = Literal["first_failure", "trades_not_delivered", "nearly_full"]
+EmailKind = Literal[
+    "first_failure", "trades_not_delivered", "nearly_full", "pause_warning", "paused",
+]
 
 DELETED_NOTIFIER_ERROR = "Notifier was deleted"
 NO_ANSWER_ERROR = f"{MAX_UNANSWERED_SENDS} sends in a row got no answer"
@@ -143,6 +146,10 @@ class WaitingDelivery:
     queued_at: int
     keep_until: int
 
+    @property
+    def keep_unsent_days(self) -> int:
+        return (self.keep_until - self.queued_at) // 86400
+
 
 @dataclass(frozen=True, slots=True)
 class StoredPart:
@@ -165,11 +172,16 @@ class NotifierQueueState:
     first_failure_at: int | None
     # Of any cause, also one that is not the notifier's.
     last_failure_at: int | None
+    # The first and the last failure that count towards a pause (``failing_notifiers``).
+    failing_since: int | None
+    last_counted_failure_at: int | None
+    pause_warning_due_since: int | None
 
 
 _NEW_NOTIFIER_STATE = NotifierQueueState(
     try_round=0, held_until=None, hold_cause=None, hold_failure_count=0, first_failure_at=None,
-    last_failure_at=None,
+    last_failure_at=None, failing_since=None, last_counted_failure_at=None,
+    pause_warning_due_since=None,
 )
 
 
@@ -689,14 +701,22 @@ class OwnedTradeQueue:
         )
 
     def begin_send(
-        self, key: DeliveryKey, part_number: int, *, seen_unanswered_send_count: int, now: int,
+        self,
+        key: DeliveryKey,
+        part_number: int,
+        *,
+        seen_unanswered_send_count: int,
+        try_round: int,
+        now: int,
     ) -> bool:
         """Commit that this part is about to be sent. False when it must not be.
 
         It must not when the delivery no longer waits or its time is up, when
         the part is gone, or when another send of it began since the caller
-        read it. One statement decides, so expiry, a deletion and a second
-        worker are each either before it or after it.
+        read it. Nor when its notifier was saved or paused since the attempt
+        began (*try_round* is then no longer the current one): what is ready
+        was built with the notifier as it was. One statement decides, so each
+        of these is either before it or after it.
         """
         cursor = self._conn.execute(
             "UPDATE trade_queue_parts SET"
@@ -709,10 +729,13 @@ class OwnedTradeQueue:
             "    AND delivery.delivery_id = trade_queue_parts.delivery_id"
             "    AND delivery.notifier_id = trade_queue_parts.notifier_id"
             "    AND delivery.replay_id = trade_queue_parts.replay_id"
-            "    AND delivery.state = 'waiting' AND delivery.keep_until > ?)",
+            "    AND delivery.state = 'waiting' AND delivery.keep_until > ?)"
+            "  AND ? = (SELECT COALESCE(MAX(try_round), 0) FROM trade_queue_notifiers AS notifier"
+            "   WHERE notifier.owner_id = trade_queue_parts.owner_id"
+            "    AND notifier.notifier_id = trade_queue_parts.notifier_id)",
             (
                 now, self._owner_id, *_key_values(key), part_number,
-                seen_unanswered_send_count, now,
+                seen_unanswered_send_count, now, try_round,
             ),
         )
         self._conn.commit()
@@ -752,8 +775,10 @@ class OwnedTradeQueue:
         """Delete a part that was written and count its trades, in one transaction.
 
         The delivery becomes ``delivered`` with its last part, or ``failed``
-        when an earlier part was lost. Returns False when the part was no
-        longer there: nothing was written then.
+        when an earlier part was lost. Its notifier is not failing any more,
+        in the same transaction, so that it is not paused in between; a part
+        that went to the debug inbox says nothing about that. Returns False
+        when the part was no longer there: nothing was written then.
         """
         return self._end_part(key, part_number, is_written=True, error=None, now=now)
 
@@ -805,8 +830,17 @@ class OwnedTradeQueue:
                     f"Delivery {key.delivery_id}: part {part_number} and its delivery row "
                     "do not match — nothing was recorded"
                 )
+            if is_written and not self._has_debug_override(key):
+                self._forget_failing(key.notifier_id)
             self._finish_if_no_part_is_left(key, now)
         return True
+
+    def _has_debug_override(self, key: DeliveryKey) -> bool:
+        row = self._conn.execute(
+            f"SELECT has_debug_override FROM deliveries WHERE owner_id = ? AND {_KEY_COLUMNS}",
+            (self._owner_id, *_key_values(key)),
+        ).fetchone()
+        return row is not None and bool(row[0])
 
     def _finish_if_no_part_is_left(self, key: DeliveryKey, now: int) -> None:
         self._conn.execute(
@@ -1027,7 +1061,7 @@ class OwnedTradeQueue:
         """Return the queue's state of a notifier: a new one when it has none."""
         row = self._conn.execute(
             "SELECT try_round, held_until, hold_cause, hold_failure_count, first_failure_at,"
-            "  last_failure_at"
+            "  last_failure_at, failing_since, last_counted_failure_at, pause_warning_due_since"
             " FROM trade_queue_notifiers WHERE owner_id = ? AND notifier_id = ?",
             (self._owner_id, notifier_id),
         ).fetchone()
@@ -1035,12 +1069,14 @@ class OwnedTradeQueue:
             return _NEW_NOTIFIER_STATE
         (
             try_round, held_until, hold_cause, hold_failure_count, first_failure_at,
-            last_failure_at,
+            last_failure_at, failing_since, last_counted_failure_at, pause_warning_due_since,
         ) = row
         return NotifierQueueState(
             try_round=try_round, held_until=held_until, hold_cause=_to_hold_cause(hold_cause),
             hold_failure_count=hold_failure_count, first_failure_at=first_failure_at,
-            last_failure_at=last_failure_at,
+            last_failure_at=last_failure_at, failing_since=failing_since,
+            last_counted_failure_at=last_counted_failure_at,
+            pause_warning_due_since=pause_warning_due_since,
         )
 
     def _create_notifier_state_if_missing(self, notifier_id: str) -> None:
@@ -1052,7 +1088,7 @@ class OwnedTradeQueue:
 
     def record_notifier_failure(
         self, notifier_id: str, *, hold_cause: HoldCause | None, try_round: int, now: int,
-        is_reported: bool = False, min_hold_s: int = 0,
+        is_reported: bool = False, min_hold_s: int = 0, counts_towards_pause: bool = False,
     ) -> RecordedFailure | None:
         """Record that a write for the notifier failed, and hold it back if asked.
 
@@ -1064,7 +1100,7 @@ class OwnedTradeQueue:
 
         *is_reported*: its owner was emailed about this one by the notifier.
         It is not the first failure then, so that a later one of another kind
-        still is.
+        still is. *counts_towards_pause*: see ``record_counted_failure``.
 
         Returns None, and writes nothing, when the owner saved the notifier
         since the attempt began.
@@ -1097,10 +1133,31 @@ class OwnedTradeQueue:
                     now, self._owner_id, notifier_id,
                 ),
             )
+            if counts_towards_pause:
+                self._count_failure(notifier_id, now)
         return RecordedFailure(
             is_first_failure=state.first_failure_at is None and not is_reported,
             held_until=held_until,
         )
+
+    def _count_failure(self, notifier_id: str, now: int) -> None:
+        self._conn.execute(
+            "UPDATE trade_queue_notifiers SET failing_since = COALESCE(failing_since, ?),"
+            "  last_counted_failure_at = ? WHERE owner_id = ? AND notifier_id = ?",
+            (now, now, self._owner_id, notifier_id),
+        )
+
+    def record_counted_failure(self, notifier_id: str, *, try_round: int, now: int) -> None:
+        """Record a failure that counts towards a pause, and nothing else.
+
+        For a write that no other method records a failure of: a direct send,
+        or the last send of a part that is given up. Not applied when the
+        owner saved the notifier meanwhile (see ``record_notifier_failure``).
+        """
+        with write_transaction(self._conn):
+            self._create_notifier_state_if_missing(notifier_id)
+            if self.get_notifier_state(notifier_id).try_round == try_round:
+                self._count_failure(notifier_id, now)
 
     def hold_for_wait(
         self, notifier_id: str, *, cause: WaitCause, until: int, try_round: int, now: int,
@@ -1171,7 +1228,11 @@ class OwnedTradeQueue:
             )
 
     def record_notifier_success(self, notifier_id: str, *, now: int) -> None:
-        """Record that a part was written: the notifier is no longer held back."""
+        """Record that a part was written: the notifier is no longer held back.
+
+        That it is not failing any more is recorded with the part
+        (``record_part_written``).
+        """
         with write_transaction(self._conn):
             self._create_notifier_state_if_missing(notifier_id)
             self._conn.execute(
@@ -1181,8 +1242,33 @@ class OwnedTradeQueue:
                 (now, self._owner_id, notifier_id),
             )
 
+    def record_direct_success(self, notifier_id: str, *, now: int) -> None:
+        """Record that a direct send wrote a part: the notifier is not failing any more.
+
+        What holds back its waiting trades stays: after a write without an
+        answer, the next try must not come sooner.
+        """
+        with write_transaction(self._conn):
+            self._create_notifier_state_if_missing(notifier_id)
+            self._conn.execute(
+                "UPDATE trade_queue_notifiers SET last_success_at = ?"
+                " WHERE owner_id = ? AND notifier_id = ?",
+                (now, self._owner_id, notifier_id),
+            )
+            self._forget_failing(notifier_id)
+
+    def _forget_failing(self, notifier_id: str) -> None:
+        self._conn.execute(
+            "UPDATE trade_queue_notifiers SET failing_since = NULL,"
+            "  last_counted_failure_at = NULL, pause_warning_due_since = NULL"
+            " WHERE owner_id = ? AND notifier_id = ?",
+            (self._owner_id, notifier_id),
+        )
+
     @overload
-    def try_at_once(self, notifier_id: str, *, now: int) -> int: ...
+    def try_at_once(
+        self, notifier_id: str, *, now: int, is_turned_on: bool = False,
+    ) -> int: ...
 
     @overload
     def try_at_once(
@@ -1190,18 +1276,27 @@ class OwnedTradeQueue:
     ) -> int | None: ...
 
     def try_at_once(
-        self, notifier_id: str, *, now: int, unless_send_unanswered: bool = False,
+        self,
+        notifier_id: str,
+        *,
+        now: int,
+        unless_send_unanswered: bool = False,
+        is_turned_on: bool = False,
     ) -> int | None:
         """Make every waiting trade of the notifier due now. Returns how many deliveries.
 
         For a save of the notifier, or a reconnection of what it writes
         through: the owner may just have fixed it. A failure of an attempt
-        that began before this does not delay the try (``try_round``).
+        that began before this does not delay the try (``try_round``). The
+        notifier stays failing, but is not paused before a later try fails.
+        With *is_turned_on*, its owner has just turned it on: it starts anew,
+        as if it had never failed.
 
         With *unless_send_unanswered*, nothing changes and None is returned
         while a part of the notifier was sent without an answer: each further
         send without one brings it closer to being given up, so its next try
-        keeps its time.
+        keeps its time. This is for a request, which repairs nothing: the last
+        failure still counts towards a pause.
         """
         with write_transaction(self._conn):
             if unless_send_unanswered and self._conn.execute(
@@ -1217,6 +1312,19 @@ class OwnedTradeQueue:
                 " WHERE owner_id = ? AND notifier_id = ?",
                 (self._owner_id, notifier_id),
             )
+            if not unless_send_unanswered:
+                self._conn.execute(
+                    "UPDATE trade_queue_notifiers SET last_counted_failure_at = NULL"
+                    " WHERE owner_id = ? AND notifier_id = ?",
+                    (self._owner_id, notifier_id),
+                )
+            if is_turned_on:
+                self._forget_failing(notifier_id)
+                self._conn.execute(
+                    "UPDATE trade_queue_notifiers SET first_failure_at = NULL"
+                    " WHERE owner_id = ? AND notifier_id = ?",
+                    (self._owner_id, notifier_id),
+                )
             return self._conn.execute(
                 "UPDATE deliveries SET next_attempt_at = ?"
                 " WHERE owner_id = ? AND notifier_id = ? AND state = 'waiting'",
@@ -1252,6 +1360,93 @@ class OwnedTradeQueue:
                     (self._owner_id, notifier_id),
                 )
 
+    # ── A notifier that keeps failing (``failing_notifiers``) ────────
+
+    def mark_sending_directly(self, notifier_id: str, *, now: int) -> int:
+        """Commit that a direct send for the notifier begins. Returns its ``try_round``."""
+        with write_transaction(self._conn):
+            self._create_notifier_state_if_missing(notifier_id)
+            self._conn.execute(
+                "UPDATE trade_queue_notifiers SET sending_directly_since = ?"
+                " WHERE owner_id = ? AND notifier_id = ?",
+                (now, self._owner_id, notifier_id),
+            )
+            return self.get_notifier_state(notifier_id).try_round
+
+    def clear_sending_directly(self, notifier_id: str) -> None:
+        """Record that the direct send ended, whatever became of it."""
+        with write_transaction(self._conn):
+            self._conn.execute(
+                "UPDATE trade_queue_notifiers SET sending_directly_since = NULL"
+                " WHERE owner_id = ? AND notifier_id = ?",
+                (self._owner_id, notifier_id),
+            )
+
+    def is_send_under_way(self, notifier_id: str, *, begun_after: int) -> bool:
+        """Whether a write for the notifier that began after *begun_after* has not ended.
+
+        One that began earlier was cut off by a crash.
+        """
+        return self._conn.execute(
+            "SELECT 1 FROM trade_queue_parts"
+            " WHERE owner_id = ? AND notifier_id = ? AND sending_since > ?"
+            " UNION ALL SELECT 1 FROM trade_queue_notifiers"
+            " WHERE owner_id = ? AND notifier_id = ? AND sending_directly_since > ? LIMIT 1",
+            (
+                self._owner_id, notifier_id, begun_after,
+                self._owner_id, notifier_id, begun_after,
+            ),
+        ).fetchone() is not None
+
+    def set_pause_warning_due_since(self, notifier_id: str, due_since: int | None) -> None:
+        """Store since when the owner has to be warned of a pause. None: not any more."""
+        with write_transaction(self._conn):
+            self._conn.execute(
+                "UPDATE trade_queue_notifiers SET pause_warning_due_since = ?"
+                " WHERE owner_id = ? AND notifier_id = ? AND failing_since IS NOT NULL",
+                (due_since, self._owner_id, notifier_id),
+            )
+
+    def forget_failures_before(self, notifier_id: str, turned_on_at: int) -> None:
+        """Have the notifier fail since no earlier than it was turned on.
+
+        For when ``try_at_once`` could not record that it was.
+        """
+        with write_transaction(self._conn):
+            self._conn.execute(
+                "UPDATE trade_queue_notifiers SET pause_warning_due_since = NULL,"
+                "  failing_since = CASE WHEN last_counted_failure_at >= ?"
+                "   THEN last_counted_failure_at END,"
+                "  last_counted_failure_at = CASE WHEN last_counted_failure_at >= ?"
+                "   THEN last_counted_failure_at END"
+                " WHERE owner_id = ? AND notifier_id = ? AND failing_since < ?",
+                (turned_on_at, turned_on_at, self._owner_id, notifier_id, turned_on_at),
+            )
+
+    def refuse_begun_attempts_without_commit(self, notifier_id: str) -> None:
+        """Have ``begin_send`` refuse every attempt that began before this.
+
+        Inside a transaction the caller commits: the notifier is being paused.
+        """
+        self._conn.execute(
+            "UPDATE trade_queue_notifiers SET try_round = try_round + 1"
+            " WHERE owner_id = ? AND notifier_id = ?",
+            (self._owner_id, notifier_id),
+        )
+
+    def move_failing_times_back(self, notifier_id: str, *, seconds: int) -> bool:
+        """Make the notifier fail for longer than it does. False when it is not failing.
+
+        For the local stack only (``routes/fake_failing_days.py``).
+        """
+        with write_transaction(self._conn):
+            return self._conn.execute(
+                "UPDATE trade_queue_notifiers SET failing_since = failing_since - ?,"
+                "  pause_warning_due_since = pause_warning_due_since - ?"
+                " WHERE owner_id = ? AND notifier_id = ? AND failing_since IS NOT NULL",
+                (seconds, seconds, self._owner_id, notifier_id),
+            ).rowcount > 0
+
     # ── Emails ───────────────────────────────────────────────────────
 
     def is_email_due(self, notifier_id: str, kind: EmailKind, *, interval_s: int, now: int) -> bool:
@@ -1262,6 +1457,14 @@ class OwnedTradeQueue:
             (self._owner_id, notifier_id, kind),
         ).fetchone()
         return row is None or now - row[0] >= interval_s
+
+    def was_emailed_since(self, notifier_id: str, kind: EmailKind, since: int) -> bool:
+        """Whether an email of this kind was sent about the notifier at *since* or later."""
+        return self._conn.execute(
+            "SELECT 1 FROM trade_queue_emails"
+            " WHERE owner_id = ? AND notifier_id = ? AND kind = ? AND sent_at >= ?",
+            (self._owner_id, notifier_id, kind, since),
+        ).fetchone() is not None
 
     def record_email(self, notifier_id: str, kind: EmailKind, *, now: int) -> None:
         """Record that an email of this kind was sent about the notifier."""

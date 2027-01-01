@@ -80,7 +80,9 @@ def send_owner_email_if_due(
     return result
 
 
-def first_failure_email(notifier_name: str, notifier_id: str, *, holds_all: bool) -> tuple[str, str]:
+def first_failure_email(
+    notifier_name: str, notifier_id: str, *, holds_all: bool, pause_after_days: int,
+) -> tuple[str, str]:
     """Subject and body of the email about a notifier's first failure."""
     held = (
         "None of its trades is written until the next try succeeds.\n"
@@ -97,6 +99,9 @@ def first_failure_email(notifier_name: str, notifier_id: str, *, holds_all: bool
         "long as the notifier keeps unsent trades. "
         f"{held}"
         "Saving the notifier in the web console tries at once.\n"
+        "\n"
+        f"If no trade can be written for {pause_after_days} days, RelayPort pauses the "
+        "notifier.\n"
         "\n"
         "The trade and the error are not in this email: the web console shows them.\n",
     )
