@@ -7,6 +7,7 @@ import { useNotifiers } from "../api/queries/notifiers";
 import { useRelays } from "../api/queries/relays";
 import type { Notifier } from "../api/types";
 import { useKeepFormBehindSignIn } from "../auth/keptForm";
+import { DialogOverDrawerContext } from "../components/dialogOverDrawer";
 import { DiscardChangesModal } from "../components/unsavedChanges/DiscardChangesModal";
 import { useLeaveBlocker } from "../components/unsavedChanges/useLeaveBlocker";
 import { useIsPhone } from "../components/useIsPhone";
@@ -49,6 +50,8 @@ export function NotifierDrawer() {
   const relays = useRelays();
   const [dirty, setDirty] = useState(false);
   const [confirmingDiscard, setConfirmingDiscard] = useState(false);
+  /** Whether the form shows a dialog of its own over itself. */
+  const [isFormDialogOpen, setIsFormDialogOpen] = useState(false);
   /** Called by the form. Without changes, or without a form, nothing is asked about them. */
   const handleDirtyChange = useCallback((isDirty: boolean) => {
     setDirty(isDirty);
@@ -173,14 +176,14 @@ export function NotifierDrawer() {
       <Drawer
         opened
         onClose={requestClose}
-        // A question over the form takes the key for itself.
-        closeOnEscape={!isAskingToDiscard && actions.modals === null}
+        // A dialog over the form takes the key for itself.
+        closeOnEscape={!isAskingToDiscard && actions.modals === null && !isFormDialogOpen}
         position="right"
         size={isPhone ? "100%" : DRAWER_WIDTHS[type ?? "webhook"]}
         title={title}
         styles={{ title: { fontWeight: 600 } }}
       >
-        {body}
+        <DialogOverDrawerContext value={setIsFormDialogOpen}>{body}</DialogOverDrawerContext>
       </Drawer>
 
       {isAskingToDiscard && (

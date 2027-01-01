@@ -114,7 +114,9 @@ class WebhookNotifier(EnvBuildableNotifier):
         # mutation — the effective URL is resolved once per instance.
         debug_url = debug_webhook_url()
         if debug_url:
-            log.info("DEBUG_WEBHOOK_PATH set — using debug inbox")
+            # At debug: a notifier is built at every start, reload, save and
+            # retry. The start says it once at info (``main.amain``).
+            log.debug("DEBUG_WEBHOOK_PATH set — using debug inbox")
         self._url = debug_url or config.url
         self._secret = config.secret
         self._header_name = config.header_name

@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 from relay_core import BrokerRelay
 from relay_core.deliveries.recorder import PausedNotifier
-from relay_core.deliveries.trade_queue.test_support import RecordingQueuedNotifier
 from relay_core.notifier.base import BaseNotifier
-from relay_core.notifier.records import build_notifier
+from relay_core.notifier.google_sheet.test_support import make_record as make_sheet_record
+from relay_core.notifier.records import NotifierRecord, build_notifier
 from relay_core.notifier.relay_scope import (
     applies_to_relay,
     apply_notifiers,
@@ -164,27 +164,25 @@ class TestPausedNotifiersForRelay(unittest.TestCase):
         )
         self.assertEqual(_paused_ids(records, _KRAKEN), ["off-all", "off-kraken"])
 
-    def test_says_which_ones_use_the_trade_queue(self) -> None:
-        records = [
+    def test_says_which_ones_use_the_trade_queue_and_builds_none(self) -> None:
+        """It runs at every start and every live reload, for each relay."""
+        records: list[NotifierRecord] = [
             _record(id="off-webhook", enabled=False),
-            _record(id="off-queued", enabled=False),
+            make_sheet_record("off-queued", owner_id=_OWNER, enabled=False),
+            # Also one that keeps trades for 0 days: the queue records its deliveries.
+            make_sheet_record(
+                "off-queued-0-days", owner_id=_OWNER, enabled=False, keep_unsent_days=0,
+            ),
         ]
-
-        def build(record: WebhookRecord) -> BaseNotifier:
-            if record.id == "off-queued":
-                return RecordingQueuedNotifier(record.id, owner_id=record.owner_id)
-            return build_notifier(record)
-
-        with _env({}), patch(
-            "relay_core.notifier.relay_scope.build_notifier", side_effect=build,
-        ):
+        with _env({}), patch.object(BaseNotifier, "__init__", return_value=None) as build:
             paused = paused_notifiers_for_relay(
                 records, relay_id=_IBKR, relay_owner_id=_OWNER,
             )
         self.assertEqual(
             {notifier.id: notifier.is_queued for notifier in paused},
-            {"off-webhook": False, "off-queued": True},
+            {"off-webhook": False, "off-queued": True, "off-queued-0-days": True},
         )
+        build.assert_not_called()
 
 
 def _relay(name: str, owner_id: OwnerId = _OWNER) -> BrokerRelay:

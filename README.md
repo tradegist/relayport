@@ -1059,7 +1059,7 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 - **A trade is deleted as soon as it is written.**
 - **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once, and so does **Try again now**, next to the last problem in the notifier's form. It waits up to 10 seconds for the try and then says what became of it. When a trade's time is up it is deleted and recorded as not delivered.
 - **A paused notifier keeps the trades that already wait** until their time is up, and writes them if it is turned on again. Trades that arrive while it is paused are skipped. Deleting a notifier deletes its waiting trades.
-- **With 0 days nothing is stored** (in the console: **Save the trade and try again** turned off). The trades are sent directly, within 15 seconds, in the same parts of 25. If that fails and another notifier received them, this one never gets the rest; if it is the only notifier, the relay sends the fills again as it does for a webhook, without the trades that were written. A direct send does not wait for a limit either: over one it stops, and what follows is the same.
+- **With 0 days no trade is stored** (in the console: **Save the trade and try again** turned off). [The last error of your code](#the-last-error-of-your-code) still is, unless you turn that off. The trades are sent directly, within 15 seconds, in the same parts of 25. If that fails and another notifier received them, this one never gets the rest; if it is the only notifier, the relay sends the fills again as it does for a webhook, without the trades that were written. A direct send does not wait for a limit either: over one it stops, and what follows is the same.
 - **At most 5,000 trades and 64 MB wait per user.** A payload is accepted whole while the user is below both; above, new trades are handled as with 0 days. The user gets an email from 4,000.
 - **A trade is stored once per notifier**, also when the relay sends it again with other fills after a crash. One case remains: an order that gained a fill between the commit and a crash is written as two rows, one for the first fills and one for all of them.
 - **A write that got no answer may have arrived.** It is sent again, no sooner than 15 minutes later, then 1 hour later, and after three in a row that part is given up and recorded as not delivered, because each could have written it. The waits are there so that a destination that does not answer for some minutes costs no trade. For the same reason **Try again now** does nothing while a write is going on or got no answer; saving the notifier still tries at once. A direct send counts the same way, for each trade. A relay that is killed between a write and the record of it sends that part again at its next start, for the same reason.
@@ -1155,7 +1155,7 @@ A Google Sheet notifier adds one row per trade to a sheet of a Google Sheets fil
 5. Click **Add test row to sheet**, which appears once a sheet is chosen, to write one real row. It shows that the connection works, and needs neither a name nor finished code.
 6. Write the **code**. The form starts with an example that works. Next to it are the fields of your latest trades, `raw` included, with their values: **Insert** puts one into the code. The editor suggests the same fields while you type.
 7. Click **Run preview**, under the code, to see the rows that the code gives for your latest trades and for four invented ones. Nothing is written to the sheet.
-8. Under **If a trade can't be written**, say for how many days the trade is saved and tried again (1 to 30, 7 by default; after that it is deleted from the database), or turn **Save the trade and try again** off: each trade is then sent once and not saved for later, which the API holds as 0 days.
+8. Under **If a trade can't be written**, say for how many days the trade is saved and tried again (1 to 30, 7 by default; after that it is deleted from the database), or turn **Save the trade and try again** off: each trade is then sent once and not saved for later, which the API holds as 0 days. **Save the last error of the code** is on: see [below](#the-last-error-of-your-code).
 9. Click **Add notifier**.
 
 **The code** is the body of a function that runs once for each trade. What it can read is in `$context`:
@@ -1201,6 +1201,7 @@ What to know:
 - **Rows are inserted below the last filled row**, in the order of the trades, at most 25 per request: see [Where the rows go](#where-the-rows-go).
 - **It writes trades only**, through the [trade queue](#the-trade-queue). Preliminary fills and errors are not written. `make poll REPLAY=N` adds the rows again.
 - **A file in the bin, or that you can only view, gets no rows.** The trades wait, and are written once it is restored, for as long as the notifier keeps them.
+- **`lastCodeError`** in its API view is [the last error of the code](#the-last-error-of-your-code), or `null`.
 - **`limitWait`** in its API view says which limit the trades wait for (`writes_per_minute` or `rows_per_hour`) and until when they wait at least, or is `null`.
 - **`lastProblem`** says what keeps the trades from being written, or is `null`. A problem from before the notifier was last turned on (**`turnedOnAt`**) is left out. **`waitingTradeCount`** says how many trades wait, or is `null` when that could not be read.
 - **`pausedByRelayPort`** says when and after how many days without a written trade [RelayPort paused it](#when-relayport-pauses-a-google-sheet-notifier), or is `null`. **`pausesAt`** says from when it can be paused, during the day before, or is `null`.
@@ -1229,6 +1230,15 @@ Google allows a project 300 writes and 300 reads a minute, and 60 of each per Go
 - **The host gets an email when all 250 writes or all 40 other reads of a minute were used**, at most once a day for each, if [alert emails](#operational-alerts) are set up. It gets none when only one user or one Google account reached its own limit. A second email, at most one per `ALERT_COOLDOWN_MINUTES`, says that Google itself refused requests, of a trade or of the web console. The refusal can come from the Sheets API or from the Drive API, which has its own quota and whose requests RelayPort does not count.
 
 **To raise the limits**, ask Google for a larger quota: in the Google Cloud console, open **Quotas & System Limits**, choose the Google Sheets API, and raise **Read requests per minute** and **Write requests per minute**, both by the same amount. Then change the constants at the top of [`services/integrations/google/request_limits.py`](services/integrations/google/request_limits.py) and deploy: RelayPort does not read Google's quota.
+
+#### The last error of your code
+
+When your code fails for a trade, the notifier's form says so, and **See the last error of the code** opens the error: the trade, what the code threw, and the lines of your code that led to it, with the names of their functions.
+
+- **An error can quote values from a trade**, such as a price or an account id, and it names the trade's symbol and time. It is stored encrypted, and only the notifier's owner can read it. It is never in an email or a log.
+- **Only the last one is kept**, for each notifier. It is deleted when a trade is written and no trade that failed still waits, when the notifier is turned on or deleted, and after `DELIVERY_RETENTION_DAYS` (30).
+- **It is saved by default, also with Save the trade and try again turned off**: one error, not the trade. Turn **Save the last error of the code** off (`saveLastCodeError` in the API) to keep nothing of it. The saved error is then deleted, and the form only says that the code failed, for the trades that wait too.
+- A failure of another kind, such as a file that is in the bin, replaces the problem that the form shows and leaves the error of the code.
 
 #### When RelayPort pauses a Google Sheet notifier
 
@@ -1283,6 +1293,7 @@ curl -s -X POST "$BASE/notifiers" -b "$AUTH" \
   -H 'X-RelayPort-Console: 1' -H 'Content-Type: application/json' \
   -d '{"type": "google_sheet", "name": "Journal", "enabled": true, "relays": null,
        "settings": {"connectionId": "...", "fileId": "...", "sheetId": 0, "keepUnsentDays": 7,
+                    "saveLastCodeError": true,
                     "sandboxCode": "const { trade } = $context; return [trade.timestamp, trade.symbol, trade.volume]"}}'
 ```
 

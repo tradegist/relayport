@@ -400,6 +400,21 @@ class TestConsoleDbsArePreparedAtStartup(unittest.IsolatedAsyncioTestCase):
         # The admin owns every relay defined in env.
         mocks.load_relays.assert_called_once_with(_ADMIN, is_local_stack=False)
 
+    async def test_start_says_once_that_the_debug_inbox_is_on(self) -> None:
+        """Not each build of a notifier, which happens again and again."""
+        with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "zz-debug-path"}), \
+             self.assertLogs("relays", level="INFO") as logs:
+            await _start_amain(self, "false")
+        said = [line for line in logs.output if "DEBUG_WEBHOOK_PATH" in line]
+        self.assertEqual(len(said), 1)
+        self.assertNotIn("zz-debug-path", said[0])
+
+    async def test_start_says_nothing_of_the_debug_inbox_while_it_is_off(self) -> None:
+        with patch.dict(os.environ), self.assertLogs(level="INFO") as logs:
+            os.environ.pop("DEBUG_WEBHOOK_PATH", None)
+            await _start_amain(self, "false")
+        self.assertFalse(any("DEBUG_WEBHOOK_PATH" in line for line in logs.output))
+
     async def test_preparing_comes_first(self) -> None:
         """A failure must stop the start before anything else reads the console db."""
         with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "true"}), \

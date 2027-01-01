@@ -2,8 +2,13 @@ import json
 
 import pytest
 
-from relay_core.user_code_sandbox.limits import MAX_ERROR_CHARACTERS
+from relay_core.user_code_sandbox.limits import (
+    MAX_ERROR_CHARACTERS,
+    MAX_FUNCTION_NAME_CHARACTERS,
+    MAX_STACK_FRAMES,
+)
 from relay_core.user_code_sandbox.reply import (
+    CodeStackFrame,
     InvalidReplyError,
     RunKind,
     SandboxRefusedError,
@@ -15,7 +20,7 @@ from relay_core.user_code_sandbox.reply import (
 )
 
 _ROW = {"cells": ["AAPL"]}
-_ERROR = {"error": {"message": "no", "line": 1}}
+_ERROR = {"error": {"message": "no", "line": 1, "stack": []}}
 
 
 def _parse(
@@ -34,6 +39,12 @@ class TestAcceptedReplies:
 
     def test_failed_trade_has_its_message_and_line(self) -> None:
         assert _parse({"results": [_ERROR]}) == [SheetRowError("no", 1)]
+
+    def test_failed_trade_has_the_calls_that_led_to_it(self) -> None:
+        stack = [{"functionName": "toPrice", "line": 1}, {"functionName": None, "line": 5}]
+        assert _parse({"results": [{"error": {"message": "no", "line": 1, "stack": stack}}]}) == [
+            SheetRowError("no", 1, (CodeStackFrame("toPrice", 1), CodeStackFrame(None, 5))),
+        ]
 
     def test_no_trade_has_no_result(self) -> None:
         assert _parse({"results": []}, trade_count=0) == []
@@ -100,11 +111,23 @@ class TestRefusedReplies:
         {"results": [{**_ROW, "more": 1}]},
         {"results": [{**_ROW, **_ERROR}]},
         {"results": [{}]},
-        {"results": [{"error": {"message": 1, "line": 1}}]},
-        {"results": [{"error": {"message": "no", "line": "1"}}]},
-        {"results": [{"error": {"message": "no", "line": 0}}]},
-        {"results": [{"error": {"message": "no", "line": 10**30}}]},
-        {"results": [{"error": {"message": "no"}}]},
+        {"results": [{"error": {"message": 1, "line": 1, "stack": []}}]},
+        {"results": [{"error": {"message": "no", "line": "1", "stack": []}}]},
+        {"results": [{"error": {"message": "no", "line": 0, "stack": []}}]},
+        {"results": [{"error": {"message": "no", "line": 10**30, "stack": []}}]},
+        {"results": [{"error": {"message": "no", "stack": []}}]},
+        {"results": [{"error": {"message": "no", "line": 1}}]},
+        *(
+            {"results": [{"error": {"message": "no", "line": 1, "stack": stack}}]}
+            for stack in (
+                None, "at x", [1], [{"functionName": "x"}], [{"line": 1}],
+                [{"functionName": 1, "line": 1}], [{"functionName": "x", "line": 0}],
+                [{"functionName": "x", "line": None}],
+                [{"functionName": "x", "line": 1, "file": "/etc/passwd"}],
+                [{"functionName": "x", "line": 1}] * (MAX_STACK_FRAMES + 1),
+            )
+        ),
+        {"error": {"code": "crashed", "message": "", "line": None, "stack": []}},
         {"error": {"code": "other", "message": "", "line": None}},
         {"error": "text"},
     ], ids=lambda reply: json.dumps(reply)[:50])
@@ -157,8 +180,14 @@ class TestCleanErrorText:
 
     def test_is_applied_to_every_error_of_a_reply(self) -> None:
         hostile = "\x1b[2Jno" + "x" * 1000
-        [result] = _parse({"results": [{"error": {"message": hostile, "line": None}}]})
+        [result] = _parse({"results": [{"error": {
+            "message": hostile, "line": None,
+            "stack": [{"functionName": hostile, "line": 1}, {"functionName": "\u202e", "line": 2}],
+        }}]})
         assert isinstance(result, SheetRowError)
+        first, second = result.stack
+        assert first.function_name == hostile.replace("\x1b", "")[:MAX_FUNCTION_NAME_CHARACTERS - 1]
+        assert second.function_name is None
         with pytest.raises(UserCodeError) as raised:
             _parse({"error": {"code": "crashed", "message": hostile, "line": None}})
         for message in (result.message, str(raised.value)):

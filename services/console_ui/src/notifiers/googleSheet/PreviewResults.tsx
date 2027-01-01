@@ -7,7 +7,7 @@ import type {
   SandboxCodePreviewResult,
 } from "../../api/types";
 import { useIsPhone } from "../../components/useIsPhone";
-import { describePreviewedTrade } from "./seenTrades";
+import { describePreviewedTrade } from "../sandboxCode/seenTrades";
 
 type Cell = NonNullable<SandboxCodePreviewResult["cells"]>[number];
 type CodeError = NonNullable<SandboxCodePreviewResult["error"]>;

@@ -5,20 +5,29 @@ test file: the queued notifier defined here cannot be reached in the
 product. It holds no tests.
 """
 
+import contextlib
 import logging
 import os
 import sqlite3
 import tempfile
 import unittest
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 from relay_core.deliveries.store import DeliveryKey, connect
-from relay_core.deliveries.trade_queue.notifier_lookup import StoredNotifier
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
+from relay_core.deliveries.trade_queue.notifier_lookup import (
+    ReadNotifierSettings,
+    StoredNotifier,
+    StoredNotifierSettings,
+)
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
 from relay_core.deliveries.trade_queue.upkeep import TradeQueueUpkeep
 from relay_core.deliveries.trade_queue.worker import OwnerTurnLog, TradeQueueWorker
+from relay_core.notifier.base_record import TradeQueueSettings
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.queued_notifier import (
     DEFAULT_KEEP_UNSENT_DAYS,
@@ -78,12 +87,12 @@ def make_payload(
 
 def send_failure(
     outcome: PartOutcome = "refused", cause: FailureCause = "trade", *, reason: str = "HTTP 503",
-    counts_towards_pause: bool = False,
+    counts_towards_pause: bool = False, code_error: CodeErrorDetail | None = None,
 ) -> QueuedSendError:
     """A failure as a notifier raises it, with texts that must stay out of the logs."""
     return QueuedSendError(
         ERROR_MESSAGE, reason=reason, outcome=outcome, cause=cause, owner_detail=OWNER_DETAIL,
-        counts_towards_pause=counts_towards_pause,
+        counts_towards_pause=counts_towards_pause, code_error=code_error,
     )
 
 
@@ -121,13 +130,15 @@ class RecordingQueuedNotifier(QueuedNotifier[list[QueuedTrade]]):
         *,
         owner_id: OwnerId = OWNER,
         keep_unsent_days: int = DEFAULT_KEEP_UNSENT_DAYS,
+        saves_last_code_error: bool = True,
         prepare_errors: Sequence[Exception] = (),
         write_errors: Sequence[Exception] = (),
         direct_errors: Sequence[Exception] = (),
         before_write: Callable[[list[QueuedTrade]], None] | None = None,
     ) -> None:
         super().__init__(
-            keep_unsent_days=keep_unsent_days, instance_label=notifier_id,
+            keep_unsent_days=keep_unsent_days, saves_last_code_error=saves_last_code_error,
+            instance_label=notifier_id,
             display_name=f"Notifier {notifier_id}", owner_id=owner_id,
         )
         self.prepare_errors = list(prepare_errors)
@@ -201,10 +212,11 @@ class RecordingQueuedNotifier(QueuedNotifier[list[QueuedTrade]]):
 
 
 class StoredNotifiers:
-    """What the tests give the worker in place of the console db."""
+    """What the tests give the worker and the upkeep in place of the console db."""
 
     def __init__(self) -> None:
         self._stored: dict[tuple[OwnerId, str], StoredNotifier] = {}
+        self._turned_on_at: dict[tuple[OwnerId, str], str | None] = {}
         self.load_error: Exception | None = None
 
     def save(
@@ -213,12 +225,15 @@ class StoredNotifiers:
         *,
         is_enabled: bool = True,
         relay_ids: tuple[RelayId, ...] | None = None,
+        turned_on_at: str | None = None,
     ) -> RecordingQueuedNotifier:
         if notifier.owner_id is None:
             raise ValueError("A stored notifier has an owner")
-        self._stored[(notifier.owner_id, notifier.instance_label)] = StoredNotifier(
+        key = (notifier.owner_id, notifier.instance_label)
+        self._stored[key] = StoredNotifier(
             notifier=notifier, is_enabled=is_enabled, relay_ids=relay_ids,
         )
+        self._turned_on_at[key] = turned_on_at
         return notifier
 
     def delete(self, notifier: RecordingQueuedNotifier) -> None:
@@ -230,6 +245,64 @@ class StoredNotifiers:
         if self.load_error is not None:
             raise self.load_error
         return self._stored.get((owner_id, notifier_id))
+
+    def read_settings(self, owner_id: OwnerId, notifier_id: str) -> StoredNotifierSettings | None:
+        """What the upkeep reads of a stored notifier: the settings its record would have."""
+        stored = self(owner_id, notifier_id)
+        if stored is None:
+            return None
+        notifier = stored.notifier
+        return StoredNotifierSettings(
+            trade_queue_settings=TradeQueueSettings(
+                keep_unsent_days=notifier.keep_unsent_days,
+                saves_last_code_error=notifier.saves_last_code_error,
+            ) if isinstance(notifier, QueuedNotifier) else None,
+            turned_on_at=self._turned_on_at.get((owner_id, notifier_id)),
+        )
+
+    @contextlib.contextmanager
+    def open_settings(self) -> Iterator[ReadNotifierSettings]:
+        yield self.read_settings
+
+
+@dataclass(frozen=True, slots=True)
+class DatabaseWork:
+    """What ``record_database_work`` saw."""
+
+    # The name of the file of each connection that was opened, in order.
+    opened_files: list[str] = field(default_factory=list)
+    # Every statement that ran on those connections, in order.
+    statements: list[str] = field(default_factory=list)
+
+    def count_opened(self, file_name: str) -> int:
+        return self.opened_files.count(file_name)
+
+    def find_statements(self, text: str) -> list[str]:
+        """The statements that contain *text*."""
+        return [statement for statement in self.statements if text in statement]
+
+    @property
+    def write_transaction_count(self) -> int:
+        return len(self.find_statements("BEGIN IMMEDIATE"))
+
+
+@contextlib.contextmanager
+def record_database_work() -> Iterator[DatabaseWork]:
+    """Record every SQLite connection opened meanwhile, and every statement run on them.
+
+    In any thread. For the tests of what runs again and again with nothing to do.
+    """
+    work = DatabaseWork()
+    real_connect = sqlite3.connect
+
+    def connect_and_record(database: Any, *args: Any, **options: Any) -> sqlite3.Connection:
+        conn: sqlite3.Connection = real_connect(database, *args, **options)
+        work.opened_files.append(Path(str(database)).name)
+        conn.set_trace_callback(work.statements.append)
+        return conn
+
+    with patch("sqlite3.connect", connect_and_record):
+        yield work
 
 
 class _LogCapture(logging.Handler):
@@ -324,7 +397,8 @@ class QueueTestCase(unittest.TestCase):
 
     def make_upkeep(self, turn_log: OwnerTurnLog | None = None) -> TradeQueueUpkeep:
         return TradeQueueUpkeep(
-            turn_log or OwnerTurnLog(self.clock), load_notifier=self.stored, clock=self.clock,
+            turn_log or OwnerTurnLog(self.clock),
+            open_notifier_settings=self.stored.open_settings, clock=self.clock,
         )
 
     def work_until_idle(self, worker: TradeQueueWorker, *, max_turns: int = 2000) -> int:

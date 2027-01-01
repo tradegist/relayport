@@ -1,12 +1,12 @@
-/* The switch, then the days and what they mean. One below the other on a phone. */
-.switchAndDays {
+/* A switch, then what it sets and means. One below the other on a phone. */
+.switchWithText {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: var(--mantine-spacing-md);
 }
 
 @media (min-width: 48.0625em) {
-  .switchAndDays {
+  .switchWithText {
     grid-template-columns: 25% minmax(0, 1fr);
   }
 }

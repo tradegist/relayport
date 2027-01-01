@@ -1,6 +1,7 @@
 import type { GoogleAccount, Notifier, NotifierListResponse } from "../api/types";
-import { describeLimitWait, type LimitWait } from "./limitWait";
-import { describeRelayPortPause, type RelayPortPause } from "./relayPortPause";
+import { describeLimitWait, type LimitWait } from "./tradeQueue/limitWait";
+import { isQueuedNotifier } from "./tradeQueue/queuedNotifier";
+import { describeRelayPortPause, type RelayPortPause } from "./tradeQueue/relayPortPause";
 
 /**
  * What the notifiers list says about a notifier's deliveries.
@@ -69,14 +70,14 @@ function findWaitingStatus(
   notifier: Notifier,
   notDeliveredLast24hCount: number,
 ): DeliveryStatus | null {
-  if (notifier.type !== "google_sheet" || notifier.limitWait === null) return null;
+  if (!isQueuedNotifier(notifier) || notifier.limitWait === null) return null;
   const { limitWait, waitingTradeCount } = notifier;
   return { kind: "waiting", limitWait, waitingTradeCount, notDeliveredLast24hCount };
 }
 
-/** Whether a Google Sheet notifier was turned on after *at*. False when that is not known. */
+/** Whether a notifier that uses the trade queue was turned on after *at*. False when that is not known. */
 function wasTurnedOnAfter(notifier: Notifier, at: string): boolean {
-  if (notifier.type !== "google_sheet" || notifier.turnedOnAt === null) return false;
+  if (!isQueuedNotifier(notifier) || notifier.turnedOnAt === null) return false;
   return Date.parse(at) < Date.parse(notifier.turnedOnAt);
 }
 
@@ -88,7 +89,7 @@ export function findDeliveryStatus(
 ): DeliveryStatus {
   // Paused comes first: it is true whatever the records say.
   if (!notifier.enabled) {
-    const pause = notifier.type === "google_sheet" ? notifier.pausedByRelayPort : null;
+    const pause = isQueuedNotifier(notifier) ? notifier.pausedByRelayPort : null;
     return pause === null ? { kind: "paused" } : { kind: "pausedByRelayPort", pause };
   }
   // Then the account: its last delivery says nothing about the next one.

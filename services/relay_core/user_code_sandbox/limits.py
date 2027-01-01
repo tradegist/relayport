@@ -13,6 +13,8 @@ MAX_CELLS = 50
 MAX_CELL_CHARACTERS = 1_000
 MAX_ROW_CHARACTERS = 5_000
 MAX_ERROR_CHARACTERS = 500
+MAX_STACK_FRAMES = 10
+MAX_FUNCTION_NAME_CHARACTERS = 100
 
 # From the first attempt to connect to the last byte of the reply, the wait for
 # a turn included. A delivery can have to wait for a preview that has just

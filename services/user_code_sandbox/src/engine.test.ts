@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { describeSyntaxError, parseResult } from "./engine.ts";
-import type { RunKind, RunReply, TradeResult } from "./protocol.ts";
+import { MAX_FUNCTION_NAME_CHARACTERS, MAX_STACK_FRAMES } from "./limits.ts";
+import type { CodeError, RunKind, RunReply, TradeResult } from "./protocol.ts";
 import { runUserCode } from "./run.ts";
 
 const CONTEXT = {
@@ -36,7 +37,7 @@ async function cellsOf(code: string): Promise<unknown> {
   return result.cells;
 }
 
-async function errorOf(code: string): Promise<{ message: string; line: number | null }> {
+async function errorOf(code: string): Promise<CodeError> {
   const result = await runOne(code);
   assert.ok("error" in result, JSON.stringify(result));
   return result.error;
@@ -102,11 +103,71 @@ describe("code that fails", () => {
     assert.deepEqual(await errorOf(code), {
       message: "TypeError: cannot read property 'b' of null",
       line: 3,
+      stack: [{ functionName: null, line: 3 }],
     });
     assert.equal(
       (await errorOf(closeFunctionThenRun("throw 'no price'"))).message,
       "The code threw no price",
     );
+  });
+  it("lists the calls that led to the error, the innermost one first", async () => {
+    const code = [
+      "const toPrice = (trade) => trade.missing.price;",
+      "class Row {",
+      "  cells() { return [1].map(() => toPrice($context.trade)); }",
+      "}",
+      "return new Row().cells();",
+    ].join("\n");
+    assert.deepEqual(await errorOf(code), {
+      message: "TypeError: cannot read property 'price' of undefined",
+      line: 1,
+      stack: [
+        { functionName: "toPrice", line: 1 },
+        // A function without a name. Array.map itself is the engine's, and is left out.
+        { functionName: null, line: 3 },
+        { functionName: "cells", line: 3 },
+        // The code itself.
+        { functionName: null, line: 5 },
+      ],
+    });
+  });
+  it("lists a limited number of calls, with names of a limited length", async () => {
+    const name = "f".repeat(MAX_FUNCTION_NAME_CHARACTERS + 50);
+    const { stack } = await errorOf(
+      `function ${name}(n) { if (n === 0) throw new Error("no"); return ${name}(n - 1) + 1; }\nreturn [${name}(50)]`,
+    );
+    assert.ok(stack.length > 1 && stack.length <= MAX_STACK_FRAMES, String(stack.length));
+    assert.equal(stack[0]?.functionName, "f".repeat(MAX_FUNCTION_NAME_CHARACTERS));
+    const short = await errorOf(
+      "function f(n) { if (n === 0) throw new Error('no'); return f(n - 1) + 1; }\nreturn [f(50)]",
+    );
+    assert.equal(short.stack.length, MAX_STACK_FRAMES);
+  });
+  it("never cuts a name within a character: the relay would refuse the whole reply", async () => {
+    const start = "f".repeat(MAX_FUNCTION_NAME_CHARACTERS - 1);
+    const line = `    at ${start}\u{1F600} (userCode.js:3:1)`;
+    const code = `const e = new Error("no"); e.stack = ${JSON.stringify(line)}; throw e;`;
+    assert.equal((await errorOf(code)).stack[0]?.functionName, `${start}\uFFFD`);
+  });
+  it("knows no calls for what is not an error", async () => {
+    for (const code of ["throw 'no price'", "return 1", "while (true);"]) {
+      assert.deepEqual((await errorOf(code)).stack, [], code);
+    }
+  });
+  it("takes no more from a stack that the code wrote than from a real one", async () => {
+    const lines = [
+      "    at forged (userCode.js:999999:1)",
+      "    at x (insideEngine.js:3:1)",
+      "    at y (/etc/passwd:1:1)",
+      "secret text",
+      "    at <b>bold</b> (userCode.js:0:1)",
+    ];
+    const code = `const e = new Error("no"); e.stack = ${JSON.stringify(lines.join("\n"))};\nthrow e;`;
+    assert.deepEqual((await errorOf(code)).stack, [
+      { functionName: "forged", line: 2 },
+      { functionName: null, line: 1 },
+    ]);
+    assert.deepEqual((await errorOf("throw { message: 'no', stack: { a: 1 } }")).stack, []);
   });
   it("stops a delivery at its first failed trade, not a preview", async () => {
     const code = "if ($context.n === 1) throw new Error('no'); return [$context.n]";
@@ -379,6 +440,6 @@ describe("the text that comes out of the engine", () => {
   });
   it("cannot name a line that is not in the code", () => {
     const result = parseResult('{"error":"x","stack":"userCode.js:999999"}', "one\ntwo");
-    assert.deepEqual(result, { error: { message: "x", line: 2 } });
+    assert.deepEqual(result, { error: { message: "x", line: 2, stack: [] } });
   });
 });

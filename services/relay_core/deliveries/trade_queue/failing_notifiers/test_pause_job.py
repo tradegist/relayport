@@ -12,6 +12,7 @@ import unittest
 from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from typing import Any
 from unittest.mock import patch
 
 from relay_core import BrokerRelay
@@ -43,7 +44,9 @@ from relay_core.deliveries.trade_queue.test_support import (
     RecordingQueuedNotifier,
     make_trade,
     make_trades,
+    record_database_work,
 )
+from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.google_sheet.test_support import CELL, CODE, FILE_NAME, make_record
 from relay_core.notifier.queued_notifier import QueuedSendError, QueuedTrade, WritePlace
 from relay_core.notifier.records import load_records, row_from_record
@@ -137,10 +140,51 @@ class _PauseJobTestCase(QueueTestCase, unittest.IsolatedAsyncioTestCase):
         await self.run_at(6 * DAY_S)
         self.assertEqual(len(self.emails), 1)
 
+    async def fail_until_warned_after(self, days: int) -> None:
+        """Fails since NOW, and its owner was warned after *days*."""
+        self.fail_once()
+        await self.run_at(days * DAY_S)
+        self.assertEqual(len(self.emails), 1)
+
     async def fail_until_paused(self) -> None:
         await self.fail_until_warned()
         await self.run_at(7 * DAY_S)
         self.assertFalse(self.row().enabled)
+
+
+class TestWorkOfAPass(_PauseJobTestCase):
+    """The job runs every minute for as long as a notifier fails."""
+
+    async def test_each_failing_notifier_is_read_once_and_none_is_built(self) -> None:
+        for notifier_id in ("s1", "s2"):
+            self.add_notifier(notifier_id)
+            self.fail_once(notifier_id)
+        self.clock.now = NOW + DAY_S
+        with patch.object(BaseNotifier, "__init__", return_value=None) as build, \
+             record_database_work() as work:
+            await self.job.run_once()
+        build.assert_not_called()
+        self.assertEqual(len(work.find_statements("FROM notifiers WHERE id")), 2)
+        # For what fails, and for the emails about pauses.
+        self.assertEqual(work.count_opened("console.sqlite"), 2)
+        self.assertEqual(work.count_opened("deliveries.sqlite"), 2)
+        self.assertEqual(work.write_transaction_count, 0)
+        self.assertEqual(self.emails, [])
+
+    async def test_pause_is_decided_from_what_its_transaction_reads(self) -> None:
+        """None is built there either, and the days are those of the stored record."""
+        self.add_notifier(keep_unsent_days=30)
+        await self.fail_until_warned_after(29)
+        self.clock.now = NOW + 30 * DAY_S
+        self.fail_once()
+        with patch(
+            "relay_core.deliveries.trade_queue.failing_notifiers.pause_job.apply_notifiers",
+        ), patch.object(BaseNotifier, "__init__", return_value=None) as build:
+            await self.job.run_once()
+        build.assert_not_called()
+        self.assertEqual(self.row().relayport_pause, RelayPortPause(
+            paused_at=now_iso_at(NOW + 30 * DAY_S), after_days=30,
+        ))
 
 
 class TestWarningAndPause(_PauseJobTestCase):
@@ -265,6 +309,20 @@ class TestWarningAndPause(_PauseJobTestCase):
         self.assertEqual(len(self.emails), 2)
         await self.run_at(30 * DAY_S)
         self.assertFalse(self.row().enabled)
+
+    async def test_more_days_end_a_warning_whose_email_could_not_be_sent(self) -> None:
+        self.add_notifier()
+        self.fail_once()
+        self.send_alert.return_value = "failed"
+        await self.run_at(6 * DAY_S)
+        self.assertEqual(len(self.emails), 1)
+        self.assertEqual(self.state().pause_warning_due_since, NOW + 6 * DAY_S)
+        self.save(keep_unsent_days=30)
+        self.send_alert.return_value = "sent"
+        await self.run_at(6 * DAY_S + 60)
+        # The pause it named is no longer the one that applies.
+        self.assertEqual(len(self.emails), 1)
+        self.assertIsNone(self.state().pause_warning_due_since)
 
     def save(self, *, keep_unsent_days: int = 7) -> None:
         """What a save of the form does, without turning the notifier on or off."""
@@ -506,8 +564,8 @@ class TestRaces(_PauseJobTestCase):
         """Run the job; *change* happens once it chose the notifier, before it has the lock."""
         real = self.job._list_to_pause
 
-        def list_then_change() -> list[tuple[OwnerId, str]]:
-            chosen = real()
+        def list_then_change(candidates: Any) -> list[tuple[OwnerId, str]]:
+            chosen = real(candidates)
             self.assertEqual(chosen, [(OWNER, "s1")])
             change()
             return chosen

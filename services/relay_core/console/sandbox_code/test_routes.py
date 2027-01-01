@@ -193,7 +193,9 @@ class TestPreview(SandboxCodeTestCase):
         sandbox = self._start_sandbox(reply_with({"results": [
             {"cells": ["ACME", 10.5, True, None]},
             {"cells": ["ACME"]},
-            {"error": {"message": _ERROR_TEXT, "line": 3}},
+            {"error": {
+                "message": _ERROR_TEXT, "line": 3, "stack": [{"functionName": "f", "line": 3}],
+            }},
             {"cells": ["BTC/USD"]},
             {"cells": [_CELL]},
         ]}))
@@ -375,7 +377,7 @@ class TestLogs(SandboxCodeTestCase):
         await self._logs_of(get)
         handlers: list[Handler] = [
             reply_with({"results": [{"cells": [_CELL]}] * 5}),
-            reply_with({"results": [{"error": {"message": _ERROR_TEXT, "line": 1}}] * 5}),
+            reply_with({"results": [{"error": {"message": _ERROR_TEXT, "line": 1, "stack": []}}] * 5}),
             reply_with({"results": [{"cells": [_CELL]}]}),
             reply_with({"results": [{"cells": [_CELL], "more": _CELL}]}),
             reply_with({"error": {"code": "timed_out", "message": _ERROR_TEXT, "line": 1}}),

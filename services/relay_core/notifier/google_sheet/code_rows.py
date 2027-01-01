@@ -2,6 +2,7 @@
 
 from collections.abc import Sequence
 
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.code_runs import run_code_for_delivery
 from relay_core.deliveries.trade_queue.code_turns import CodeTurnNotTakenError
 from relay_core.owner_id import OwnerId
@@ -36,8 +37,12 @@ def build_rows(
     owner_id: OwnerId,
     notifier_id: str,
     limit_s: float | None,
+    saves_last_code_error: bool,
 ) -> list[list[Cell]]:
     """Run *code* for *trades* and return one row for each, in order.
+
+    With *saves_last_code_error*, a failure of the code carries its error. Without,
+    it carries the short reason only, and the error is dropped here.
 
     Raises:
         PartMustWaitError: The code did not run: it was not its turn.
@@ -62,7 +67,10 @@ def build_rows(
         raise QueuedSendError(
             "The user's code failed", reason=_FAILURE_REASONS[exc.failure],
             outcome="not_sent", cause="code",
-            owner_detail=_describe_code_error(_FAILURE_REASONS[exc.failure], str(exc), exc.line),
+            code_error=CodeErrorDetail(
+                what_failed=_FAILURE_REASONS[exc.failure], message=str(exc), line=exc.line,
+                stack=(),
+            ) if saves_last_code_error else None,
             counts_towards_pause=True,
         ) from None
     except UserCodeRequestError:
@@ -84,21 +92,19 @@ def build_rows(
             raise QueuedSendError(
                 "The user's code failed for a trade", reason="The code failed for a trade",
                 outcome="not_sent", cause="trade",
-                owner_detail=_describe_code_error(
-                    f"The code failed for the trade of {queued.trade.symbol} at "
-                    f"{queued.trade.timestamp}",
-                    result.message, result.line,
-                ),
+                code_error=CodeErrorDetail(
+                    what_failed=(
+                        f"The code failed for the trade of {queued.trade.symbol} at "
+                        f"{queued.trade.timestamp}"
+                    ),
+                    message=result.message, line=result.line, stack=result.stack,
+                ) if saves_last_code_error else None,
                 counts_towards_pause=True,
             )
         rows.append(result.cells)
     if len(rows) != len(trades):
         raise RuntimeError(f"The user code sandbox gave {len(rows)} rows for {len(trades)} trades")
     return rows
-
-
-def _describe_code_error(what: str, message: str, line: int | None) -> str:
-    return f"{what}{'' if line is None else f', line {line}'}: {message}"
 
 
 def _describe_sandbox_error(exc: SandboxError) -> str:

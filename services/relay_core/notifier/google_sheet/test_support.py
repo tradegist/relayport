@@ -34,6 +34,7 @@ def make_record(
     sheet_id: int = 0,
     code: str = CODE,
     keep_unsent_days: int = 7,
+    save_last_code_error: bool = True,
     enabled: bool = True,
     relays: list[RelayId] | None = None,
 ) -> GoogleSheetRecord:
@@ -42,7 +43,8 @@ def make_record(
         relays=relays,
         settings=GoogleSheetSettings(
             connectionId=connection_id, fileId=file_id, sheetId=sheet_id, sandboxCode=code,
-            keepUnsentDays=keep_unsent_days, fileName=FILE_NAME, sheetName=SHEET_NAME,
+            keepUnsentDays=keep_unsent_days, saveLastCodeError=save_last_code_error,
+            fileName=FILE_NAME, sheetName=SHEET_NAME,
         ),
         secrets=NoSecrets(), created_at=NOW_ISO, updated_at=NOW_ISO,
         turned_on_at=None, relayport_pause=None,

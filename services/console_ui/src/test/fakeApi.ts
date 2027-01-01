@@ -87,9 +87,11 @@ export function makeGoogleSheetNotifier(
       sheetName: "Journal sheet",
       sandboxCode: "return [[trade.symbol]];",
       keepUnsentDays: 30,
+      saveLastCodeError: true,
     },
     turnedOnAt: "2026-01-01T00:00:00Z",
     lastProblem: null,
+    lastCodeError: null,
     waitingTradeCount: 0,
     limitWait: null,
     pausedByRelayPort: null,
@@ -489,7 +491,15 @@ export class FakeApi {
   private toSheetSettings(
     choice: GoogleSheetNotifier["settings"],
   ): GoogleSheetNotifier["settings"] {
-    const { connectionId, fileId, sheetId, sandboxCode, keepUnsentDays, ...unknown } = choice;
+    const {
+      connectionId,
+      fileId,
+      sheetId,
+      sandboxCode,
+      keepUnsentDays,
+      saveLastCodeError,
+      ...unknown
+    } = choice;
     if (Object.keys(unknown).length > 0) throw new Error("The API refuses fields it does not know");
     const sheetName = this.google.sheets.find((sheet) => sheet.id === sheetId)?.title ?? "";
     return {
@@ -498,6 +508,7 @@ export class FakeApi {
       sheetId,
       sandboxCode,
       keepUnsentDays,
+      saveLastCodeError,
       fileName: "Trades 2026",
       sheetName,
     };

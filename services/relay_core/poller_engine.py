@@ -354,8 +354,10 @@ def poll_once(
         if all_fills:
             fill_times = [f.timestamp for f in all_fills]
             relay_log.info("Trade time range: %s to %s", min(fill_times), max(fill_times))
+            # At debug: a report holds every fill of its period, so these lines
+            # repeat on each cycle, and an execution id is not for the info log.
             for f in all_fills:
-                relay_log.info(
+                relay_log.debug(
                     "  Fill: %s %s dedup=%s timestamp=%s",
                     f.side, f.symbol, f.execId, f.timestamp,
                 )
@@ -381,8 +383,10 @@ def poll_once(
             )
             if len(candidates) < len(all_fills):
                 filtered = [f for f in all_fills if to_epoch(f.timestamp) < last_ts]
+                # At debug: the same fills are filtered out on each cycle. The
+                # line above counts them at info.
                 for f in filtered:
-                    relay_log.info(
+                    relay_log.debug(
                         "  Filtered out: %s %s timestamp=%s < watermark %d",
                         f.side, f.symbol, f.timestamp, last_ts,
                     )

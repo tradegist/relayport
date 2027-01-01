@@ -25,6 +25,7 @@ from relay_core.versioned_db import SchemaVersionError
 from shared import RelayName, Trade
 
 from ..store import DeliveryKey, init_db
+from .code_error import CodeErrorDetail
 from .limits import MAX_WAITING_BYTES, MAX_WAITING_TRADES
 from .store import OwnedTradeQueue, SendEnd, TradesToQueue
 
@@ -207,6 +208,22 @@ class TradeQueueDispatch:
         except sqlite3.Error as exc:
             log.error(
                 "Notifier %s: the failure of a direct send could not be recorded (%s)",
+                notifier_id, type(exc).__name__,
+            )
+
+    def record_code_error(
+        self, notifier_id: str, detail: CodeErrorDetail, *, try_round: int,
+    ) -> None:
+        """Keep the error that the user's code ended a direct send with. Logs when it cannot."""
+        if self._queue is None:
+            return
+        try:
+            self._queue.record_code_error(
+                notifier_id, detail, try_round=try_round, now=int(self._clock()),
+            )
+        except (sqlite3.Error, StoredValueError) as exc:
+            log.error(
+                "Notifier %s: the error of its code could not be stored (%s)",
                 notifier_id, type(exc).__name__,
             )
 

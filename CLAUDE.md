@@ -144,6 +144,23 @@ This file holds **cross-cutting rules** that apply everywhere. Per-directory rul
           conn.execute("ALTER TABLE processed_fills ADD COLUMN order_id TEXT")
   ```
 
+## Frequent Paths (MANDATORY)
+
+A frequent path is code that runs again and again without anybody asking: a request the web console polls (`GET /console/api/notifiers`, `GET /console/api/google/connections`, every 20 seconds for each open console), a job on a timer (the trade queue upkeep and the pause of failing notifiers every minute, the retry worker and the idle look of the queue's worker every 30 seconds), a poll cycle, and what runs for every message of a listener. A small cost there is paid for as long as the relay runs, so it is judged by what one pass does, not by what a change adds.
+
+- **Know how often the code runs before writing it.** The interval is rarely next to the code: the console's refetch interval is in `services/console_ui/src/api/queries/`, a job's in its own module. When a function is reached from a frequent path, say so in its docstring.
+- **A pass that has nothing to do only reads.** No write transaction, no `BEGIN IMMEDIATE`, no email and no log line at info when nothing changed. Look first, and take the write lock only when the read shows something to change; the write then repeats its whole condition inside the transaction (see "Never use TOCTOU patterns with locks").
+- **Never build an object to read one of its settings.** A notifier, a relay or a client is built to be used. What a frequent path needs from a stored notifier, its record says (`trade_queue_settings`); add a property to the record when it does not.
+- **Read each row once per pass, and give the result to the steps that need it.** Not one read per step, and not one read per helper that each takes the same row.
+- **One connection to each database per pass**, opened and closed in the thread that uses it. Not one per item, and not one per statement. The rule that a connection never crosses a thread still holds.
+- **Decrypt only what the path uses.** A value is decrypted to be read, so filter in SQL on a readable column (the owner, the type, a state) before rows are read, not in Python after every row was decrypted and validated.
+- **A statement on a table that grows must be served by an index**, for its filter and for its order: `deliveries`, `processed_fills`, `trade_queue_parts`, `user_code_runs`. Never aggregate or scan all of an owner's rows on a frequent path. Check the plan (`EXPLAIN QUERY PLAN`) on a file that holds as many rows as the retention allows, not on the few rows of a test.
+- **One log line at info per pass at most, with counts.** A line per fill, per notifier or per row is at debug. It also keeps identifiers out of the log (see "No logging of secrets or sensitive operational data").
+- **No request to a broker, to Google or to the sandbox on a polled read.** What such a request returned is stored when it is made, and the poll reads the stored value.
+- **Pin the count with a test.** A frequent path has a test that fails when a notifier is built, a second connection is opened, a row is read twice or a write transaction is taken on an idle pass. Put the old code back once and check that the test fails.
+- **Measure before calling a cost large or small**, and report counts (notifiers built, connections, statements, values decrypted) before timings: below a millisecond a timing is noise. Building a notifier costs microseconds; a scan of a table that grows costs more every day.
+- **None of this outranks the Reliability and Concurrency Safety rules.** A commit before a write, a read repeated inside a transaction and a connection per thread are requirements, not waste.
+
 ## Dependency Management
 
 - **Runtime deps** (e.g. `services/relay_core/requirements.txt`) use exact pins (`==`). Builds must be reproducible.

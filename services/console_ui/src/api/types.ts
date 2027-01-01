@@ -16,6 +16,8 @@ export type GoogleSheetNotifierPatch = ConsoleApi.GoogleSheetNotifierPatch;
 export type GoogleSheetChoice = ConsoleApi.GoogleSheetChoice;
 export type NotifierListResponse = ConsoleApi.NotifierListResponse;
 export type NotifierDeliverySummary = ConsoleApi.NotifierDeliverySummary;
+/** The last error of the code of a notifier that runs the user's code. */
+export type NotifierCodeError = ConsoleApi.NotifierCodeError;
 export type NotifierTestResult = ConsoleApi.NotifierTestResult;
 export type SecretStatus = ConsoleApi.SecretStatus;
 export type SessionResponse = ConsoleApi.SessionResponse;

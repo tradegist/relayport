@@ -5,7 +5,7 @@ from typing import ClassVar, Literal
 
 from relay_core.console_db.notifiers import NotifierRow
 
-from ..base_record import BaseNotifierRecord, relay_ids_from_stored
+from ..base_record import BaseNotifierRecord, TradeQueueSettings, relay_ids_from_stored
 from .notifier import GoogleSheetConfig, GoogleSheetNotifier
 from .settings import GoogleSheetChoice, GoogleSheetSettings, NoSecrets
 from .sheet_access import CheckedSheet, SheetTarget
@@ -19,6 +19,13 @@ class GoogleSheetRecord(BaseNotifierRecord):
 
     settings: GoogleSheetSettings
     secrets: NoSecrets
+
+    @property
+    def trade_queue_settings(self) -> TradeQueueSettings:
+        return TradeQueueSettings(
+            keep_unsent_days=self.settings.keepUnsentDays,
+            saves_last_code_error=self.settings.saveLastCodeError,
+        )
 
 
 def google_sheet_record_from_row(row: NotifierRow) -> GoogleSheetRecord:
@@ -49,6 +56,7 @@ def to_sheet_target(choice: GoogleSheetChoice) -> SheetTarget:
 
 
 def build_google_sheet_notifier(record: GoogleSheetRecord) -> GoogleSheetNotifier:
+    trade_queue_settings = record.trade_queue_settings
     return GoogleSheetNotifier(
         GoogleSheetConfig(
             target=to_sheet_target(record.settings),
@@ -56,7 +64,8 @@ def build_google_sheet_notifier(record: GoogleSheetRecord) -> GoogleSheetNotifie
                 file_name=record.settings.fileName, sheet_name=record.settings.sheetName,
             ),
             sandbox_code=record.settings.sandboxCode,
-            keep_unsent_days=record.settings.keepUnsentDays,
+            keep_unsent_days=trade_queue_settings.keep_unsent_days,
+            saves_last_code_error=trade_queue_settings.saves_last_code_error,
         ),
         instance_label=record.id,
         display_name=record.name,

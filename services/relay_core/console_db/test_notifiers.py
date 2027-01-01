@@ -96,6 +96,34 @@ class TestNotifiers(StoreTestCase):
             _admins(conn).insert_notifier(_row("c", created_at="2026-01-02T00:00:00Z"))
             self.assertEqual([r.id for r in _admins(conn).list_notifiers()], ["a", "b", "c"])
 
+    def test_list_of_one_type_is_oldest_first_and_of_that_type_and_owner_only(self) -> None:
+        with connect(self.db_path) as conn:
+            _admins(conn).insert_notifier(_row(
+                "b", type="google_sheet", created_at="2026-01-02T00:00:00Z",
+            ))
+            _admins(conn).insert_notifier(_row("w", created_at="2026-01-01T00:00:00Z"))
+            _admins(conn).insert_notifier(_row(
+                "a", type="google_sheet", created_at="2026-01-01T00:00:00Z",
+            ))
+            _users(conn).insert_notifier(_row("u", owner_id=USER_OWNER_ID, type="google_sheet"))
+            self.assertEqual(
+                [r.id for r in _admins(conn).list_notifiers_of_type("google_sheet")], ["a", "b"],
+            )
+            self.assertEqual([r.id for r in _admins(conn).list_notifiers_of_type("webhook")], ["w"])
+            self.assertEqual(_admins(conn).list_notifiers_of_type("no_such_type"), [])
+
+    def test_list_of_one_type_does_not_read_a_damaged_notifier_of_another(self) -> None:
+        with connect(self.db_path) as conn:
+            _admins(conn).insert_notifier(_row("w"))
+            _admins(conn).insert_notifier(_row("s", type="google_sheet"))
+            conn.execute("UPDATE notifiers SET secrets = 'damaged' WHERE id = 'w'")
+            conn.commit()
+            self.assertEqual(
+                [r.id for r in _admins(conn).list_notifiers_of_type("google_sheet")], ["s"],
+            )
+            with self.assertRaises(StoreCorruptError):
+                _admins(conn).list_notifiers_of_type("webhook")
+
     def test_get_missing_returns_none(self) -> None:
         with connect(self.db_path) as conn:
             self.assertIsNone(_admins(conn).get_notifier("nope"))

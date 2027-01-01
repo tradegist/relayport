@@ -10,8 +10,8 @@ from relay_core.deliveries.trade_queue.all_owners import (
     find_next_wait_end_of_all_owners,
     find_trade_queue_key_ids_of_all_owners,
     list_due_notifiers_of_all_owners,
+    list_notifiers_to_check_of_all_owners,
     list_notifiers_with_unreported_losses_of_all_owners,
-    list_waiting_notifiers_of_all_owners,
     prune_trade_queue_of_all_owners,
     read_queue_numbers_of_all_owners,
     truncate_write_ahead_file,
@@ -89,13 +89,13 @@ class TestDueNotifiers(_AllOwnersTestCase):
         )
         self.assertEqual(len(list_due_notifiers_of_all_owners(self.conn, NOW)), 1)
 
-    def test_waiting_notifiers_include_those_not_due(self) -> None:
+    def test_notifiers_to_check_include_those_with_nothing_due(self) -> None:
         key = self.queue(self.notifier, make_trades(2))
         self.queue_store.postpone_delivery(key, until=NOW + 600, try_round=0)
         done = self.queue(RecordingQueuedNotifier("done"), make_trades(1))
         self.queue_store.record_part_written(done, 0, now=NOW)
         self.assertEqual(
-            [(w.owner_id, w.notifier_id) for w in list_waiting_notifiers_of_all_owners(self.conn)],
+            [(w.owner_id, w.notifier_id) for w in list_notifiers_to_check_of_all_owners(self.conn)],
             [(OWNER, "q1")],
         )
 
@@ -302,12 +302,12 @@ class TestCleanup(_AllOwnersTestCase):
                 ran_ms=2, outcome="done",
             ))
         prune_trade_queue_of_all_owners(
-            self.conn, seen_trade_days=5, code_run_days=30, now=NOW + 30 * DAY_S,
+            self.conn, seen_trade_days=5, code_run_days=30, code_error_days=30, now=NOW + 30 * DAY_S,
         )
         self.assertEqual(self.count_rows("trade_queue_seen_trades"), 0)
         self.assertEqual(self.count_rows("user_code_runs"), 2)
         prune_trade_queue_of_all_owners(
-            self.conn, seen_trade_days=5, code_run_days=30, now=NOW + 30 * DAY_S + 1,
+            self.conn, seen_trade_days=5, code_run_days=30, code_error_days=30, now=NOW + 30 * DAY_S + 1,
         )
         self.assertEqual(
             [run.ran_at for run in OwnedCodeRuns(self.conn, OWNER).list_runs(since=0)],
@@ -317,7 +317,7 @@ class TestCleanup(_AllOwnersTestCase):
     def test_recent_seen_trades_are_kept(self) -> None:
         self.queue(self.notifier, [make_trade(1)])
         prune_trade_queue_of_all_owners(
-            self.conn, seen_trade_days=5, code_run_days=30, now=NOW + 5 * DAY_S,
+            self.conn, seen_trade_days=5, code_run_days=30, code_error_days=30, now=NOW + 5 * DAY_S,
         )
         self.assertEqual(self.count_rows("trade_queue_seen_trades"), 1)
 
@@ -330,7 +330,7 @@ class TestCleanup(_AllOwnersTestCase):
         self.conn.executemany("INSERT INTO user_code_runs VALUES (?, ?, ?, ?, ?, ?, ?, ?)", rows)
         self.conn.commit()
         prune_trade_queue_of_all_owners(
-            self.conn, seen_trade_days=5, code_run_days=30, now=NOW + 60,
+            self.conn, seen_trade_days=5, code_run_days=30, code_error_days=30, now=NOW + 60,
         )
         runs = OwnedCodeRuns(self.conn, OWNER).list_runs(since=0)
         self.assertEqual(len(runs), MAX_CODE_RUNS_PER_OWNER)

@@ -26,14 +26,13 @@ from ..models import (
 )
 from .checks import CheckedCreate, CheckedPatch, type_cannot_change
 from .google_sheet_conversion import (
-    UNKNOWN_QUEUE_STATUS,
     CheckedSheetCreate,
     CheckedSheetPatch,
-    TradeQueueStatus,
     apply_google_sheet_patch,
     google_sheet_record_from_create,
     to_google_sheet_view,
 )
+from .queue_status import UNKNOWN_QUEUE_STATUS, TradeQueueStatus
 from .webhook_conversion import (
     apply_webhook_patch,
     to_webhook_view,

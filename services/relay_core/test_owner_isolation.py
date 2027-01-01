@@ -39,6 +39,7 @@ from relay_core.dedup import get_processed_ids, init_db
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.code_runs import CodeRun, OwnedCodeRuns
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, SendEnd, TradesToQueue
 from relay_core.listener_engine import _send_and_mark
@@ -118,6 +119,7 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
             statements = _record_statements(conn, {
                 "insert_without_commit": insert_without_commit,
                 "list_notifiers": notifiers.list_notifiers,
+                "list_notifiers_of_type": lambda: notifiers.list_notifiers_of_type("webhook"),
                 "get_notifier": lambda: notifiers.get_notifier("n1"),
                 "pause_without_commit": lambda: notifiers.pause_without_commit(
                     "n1", RelayPortPause(paused_at="2026-01-08T00:00:00Z", after_days=7),
@@ -215,6 +217,12 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
         with connect_deliveries_db(str(tmp_path / "deliveries.sqlite")) as conn:
             queue = OwnedTradeQueue(conn, _OWNER)
 
+            def forget_code_error() -> None:
+                queue.record_code_error(
+                    "q1", CodeErrorDetail("The code crashed", "x", 1, ()), try_round=0, now=_NOW,
+                )
+                queue.forget_code_error("q1")
+
             def refuse_begun_attempts() -> None:
                 queue.refuse_begun_attempts_without_commit("q1")
                 conn.commit()
@@ -224,6 +232,8 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                     [entry(waiting), entry(ended), entry(lost)], now=_NOW,
                 ),
                 "get_usage": queue.get_usage,
+                # While a delivery waits with another time: it writes only then.
+                "apply_keep_unsent_days": lambda: queue.apply_keep_unsent_days("q1", 3),
                 "find_trades_not_handled": lambda: queue.find_trades_not_handled(
                     DeliveryKey(relay_id=_IBKR, delivery_id="d9", notifier_id="q1"),
                     "ibkr", [trade],
@@ -257,6 +267,18 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                     try_round=0, now=_NOW,
                 ),
                 "get_error_detail": lambda: queue.get_error_detail(waiting),
+                "record_code_error": lambda: queue.record_code_error(
+                    "q1", CodeErrorDetail("The code crashed", "x", 1, ()), try_round=0, now=_NOW,
+                ),
+                "find_code_error": lambda: queue.find_code_error("q1"),
+                "get_notifier_state_and_code_error": (
+                    lambda: queue.get_notifier_state_and_code_error("q1")
+                ),
+                # Each of the two writes only while there is an error.
+                "forget_code_error_before": lambda: queue.forget_code_error_before(
+                    "q1", _NOW + 1,
+                ),
+                "forget_code_error": forget_code_error,
                 "count_waiting_trades": lambda: queue.count_waiting_trades("q1"),
                 "find_last_problem": lambda: queue.find_last_problem("q1"),
                 "find_last_delivery_problem": lambda: queue.find_last_delivery_problem("q1"),
@@ -309,7 +331,6 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 "clear_sending_directly": lambda: queue.clear_sending_directly("q1"),
                 "refuse_begun_attempts_without_commit": refuse_begun_attempts,
                 "record_direct_success": lambda: queue.record_direct_success("q1", now=_NOW),
-                "apply_keep_unsent_days": lambda: queue.apply_keep_unsent_days("q1", 3),
                 "is_email_due": lambda: queue.is_email_due(
                     "q1", "first_failure", interval_s=60, now=_NOW,
                 ),

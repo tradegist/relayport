@@ -101,3 +101,8 @@ const TYPE_LABELS: Record<Notifier["type"], string> = {
 export function typeLabel(type: Notifier["type"]): string {
   return TYPE_LABELS[type];
 }
+
+/** *sentence* with a dot at its end, unless it has its own. */
+export function endWithDot(sentence: string): string {
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}

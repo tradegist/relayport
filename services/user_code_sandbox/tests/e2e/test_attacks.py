@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from relay_core.user_code_sandbox.limits import MAX_FUNCTION_NAME_CHARACTERS, MAX_STACK_FRAMES
 from user_code_sandbox.tests.e2e.conftest import UserCodeSandbox
 
 _ENDLESS = "while (true);"
@@ -66,6 +67,27 @@ def test_code_that_wants_too_much(sandbox: UserCodeSandbox, code: str, message: 
 ], ids=["getter", "proxy", "huge text", "huge array", "nested", "error"])
 def test_hostile_result(sandbox: UserCodeSandbox, code: str, message: str) -> None:
     assert message in _error(sandbox.run(code))
+
+
+def test_error_names_the_calls_of_the_code_only(sandbox: UserCodeSandbox) -> None:
+    [result] = sandbox.run("function f(n) { return n.a.b }\nreturn [1].map(f)")["results"]
+    assert (result["line"], result["stack"]) == (1, [
+        {"function_name": "f", "line": 1}, {"function_name": None, "line": 2},
+    ])
+
+
+def test_stack_that_the_code_wrote_is_cut_and_cleaned(sandbox: UserCodeSandbox) -> None:
+    frame = "    at ${'\\u202e\\u0007\\u{1F600}'.repeat(40)} (userCode.js:999999:1)\\n"
+    [result] = sandbox.run(
+        "const e = new Error('no');\n"
+        f"e.stack = '    at x (/etc/passwd:1:1)\\n' + `{frame}`.repeat(1000);\nthrow e",
+    )["results"]
+    assert result["message"] == "Error: no"
+    assert 1 <= len(result["stack"]) <= MAX_STACK_FRAMES
+    for call in result["stack"]:
+        assert call["line"] == 3
+        assert set(call["function_name"]) <= {"\U0001F600", "\ufffd"}
+        assert len(call["function_name"]) <= MAX_FUNCTION_NAME_CHARACTERS
 
 
 def test_every_trade_of_a_run_can_fill_its_memory(sandbox: UserCodeSandbox) -> None:

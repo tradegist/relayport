@@ -1,19 +1,20 @@
-import { Alert, Stack, Text } from "@mantine/core";
+import { Alert, Stack } from "@mantine/core";
 import { IconAlertTriangle } from "@tabler/icons-react";
 
-import type { GoogleSheetNotifier } from "../../api/types";
 import { relativeAge, useNow } from "../../components/status/Freshness";
-import { hasRelayPortPauseNote } from "../relayPortPause";
 import { EndedProblemNote } from "./EndedProblemNote";
+import { ProblemText } from "./ProblemText";
+import type { QueuedNotifier } from "./queuedNotifier";
+import { hasRelayPortPauseNote } from "./relayPortPause";
 import { TryWaitingTrades } from "./TryWaitingTrades";
 import { useWaitingTradesTry } from "./useWaitingTradesTry";
 
 interface LastProblemProps {
-  notifier: GoogleSheetNotifier;
+  notifier: QueuedNotifier;
 }
 
 /**
- * Why the notifier's trades are not all in the sheet, and a way to have those
+ * Why the notifier's trades are not all written, and a way to have those
  * that wait tried without waiting for the next try. After such a try it says
  * what became of it. Nothing at all while nothing is wrong and nothing was
  * tried, nor while `RelayPortPauseNote` says it.
@@ -37,9 +38,7 @@ export function LastProblem({ notifier }: LastProblemProps) {
       title={`Last problem, ${relativeAge(Date.parse(problem.at), now)}`}
     >
       <Stack gap="xs" align="flex-start">
-        <Text size="sm" style={{ overflowWrap: "anywhere" }}>
-          {problem.message}
-        </Text>
+        <ProblemText notifier={notifier} now={now} />
         <TryWaitingTrades notifier={notifier} waitingTradesTry={waitingTradesTry} />
       </Stack>
     </Alert>

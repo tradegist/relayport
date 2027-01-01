@@ -31,6 +31,7 @@ from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.console.test_support import CSRF_HEADERS, SESSION_PATH, ConsoleTestCase
 from relay_core.console_db.connection import connect
 from relay_core.console_db.google_connections import OwnedGoogleConnections
+from relay_core.deliveries.trade_queue.test_support import record_database_work
 from relay_core.integration import Integration
 from relay_core.main import hide_request_urls_in_logs
 
@@ -129,6 +130,16 @@ class TestSignIn(GoogleRoutesTestCase):
         self.assertEqual(result["connection"]["email"], EMAIL)
         self.assertIsNone(result["connection"]["endedAt"])
         self.assertEqual(await self.list_connections(auth), [result["connection"]])
+
+    async def test_list_reads_the_accounts_and_their_notifiers_on_one_connection(self) -> None:
+        """An open console keeps asking for the list."""
+        auth = await self._login()
+        connection_id = await self.connect_account(auth)
+        with record_database_work() as work:
+            (connection,) = await self.list_connections(auth)
+        self.assertEqual(connection["id"], connection_id)
+        # One for the session, one for the list.
+        self.assertEqual(work.count_opened("console.sqlite"), 2)
 
     async def test_attempt_is_named_by_the_start_of_its_state(self) -> None:
         auth = await self._login()

@@ -5,6 +5,7 @@ email service: the stored notifier, the trade queue and its worker, the
 direct send, and the connected accounts.
 """
 
+import contextlib
 import logging
 import os
 import threading
@@ -162,11 +163,13 @@ class _SheetNotifierTestCase(QueueTestCase):
     def save(
         self, notifier_id: str = "s1", *, owner_id: OwnerId = OWNER, connection_id: str = "",
         code: str = CODE, sheet_id: int = 0, keep_unsent_days: int = 7,
+        save_last_code_error: bool = True,
     ) -> GoogleSheetRecord:
         """Store a notifier, in place of the one with the same id."""
         record = make_record(
             notifier_id, owner_id=owner_id, connection_id=connection_id or self.connection_id,
             code=code, sheet_id=sheet_id, keep_unsent_days=keep_unsent_days,
+            save_last_code_error=save_last_code_error,
         )
         with connect_console_db() as conn:
             notifiers = OwnedNotifiers(conn, owner_id)
@@ -197,6 +200,11 @@ class _SheetNotifierTestCase(QueueTestCase):
         return [
             next(iter(row[0].values()), None) if row else None for row in self.file.rows[sheet_id]
         ]
+
+    def saved_error(self, notifier_id: str = "s1") -> str | None:
+        with connect() as conn:
+            saved = OwnedTradeQueue(conn, OWNER).find_code_error(notifier_id)
+        return None if saved is None else saved.detail.message
 
     def states(self) -> list[str]:
         with connect() as conn:
@@ -287,9 +295,32 @@ class TestTradesThatWait(_SheetNotifierTestCase):
         self.dispatch(self.record, make_trades(2))
         self.work()
         self.assertEqual(self.states(), ["waiting"])
+        self.assertEqual(self.saved_error(), "ZZ-ERROR-MESSAGE")
         self.save(code=_WARM)
         self.work()
         self.assertEqual(self.rows(), ["new ORD1", "new ORD2"])
+        self.assertIsNone(self.saved_error())
+
+    def test_error_of_the_code_is_saved_only_if_its_owner_wants_it(self) -> None:
+        for keep_unsent_days, saves in ((7, True), (7, False), (0, True), (0, False)):
+            with self.subTest(days=keep_unsent_days, saves=saves):
+                record = self.save(
+                    f"s-{keep_unsent_days}-{saves}", keep_unsent_days=keep_unsent_days,
+                    save_last_code_error=saves,
+                )
+                self.code_runs.errors = [UserCodeError("ZZ-ERROR-MESSAGE", 1, "crashed")]
+                with contextlib.suppress(NotificationError):
+                    self.dispatch(record, make_trades(1))
+                self.work()
+                self.assertEqual(
+                    self.saved_error(record.id), "ZZ-ERROR-MESSAGE" if saves else None,
+                )
+                with connect() as conn:
+                    # Nowhere else either.
+                    self.assertEqual(conn.execute(
+                        "SELECT last_error, error_detail FROM deliveries WHERE notifier_id = ?",
+                        (record.id,),
+                    ).fetchall(), [("The code crashed", None)])
 
     def test_access_that_ended_keeps_them_and_they_are_written_after_a_reconnect(self) -> None:
         self.google.end_access(self.account)

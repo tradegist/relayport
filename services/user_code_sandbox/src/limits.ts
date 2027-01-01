@@ -16,6 +16,9 @@ export const MAX_CELLS = 50;
 export const MAX_CELL_CHARACTERS = 1_000;
 export const MAX_ROW_CHARACTERS = 5_000;
 export const MAX_ERROR_CHARACTERS = 500;
+/** The calls that led to an error, the innermost ones. */
+export const MAX_STACK_FRAMES = 10;
+export const MAX_FUNCTION_NAME_CHARACTERS = 100;
 
 /** For one trade. The engine only looks at the clock now and then, so it can take longer. */
 export const TRADE_TIME_LIMIT_MS = 300;

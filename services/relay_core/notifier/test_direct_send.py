@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from unittest.mock import patch
 
 from relay_core.deliveries.store import connect
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.limits import MAX_ROWS_PER_HOUR, MAX_UNANSWERED_SENDS
 from relay_core.deliveries.trade_queue.queueing import TradesNotQueuedError
 from relay_core.deliveries.trade_queue.store import NO_ANSWER_ERROR, OwnedTradeQueue
@@ -494,3 +495,40 @@ class TestWhatCountsTowardsAPause(_DirectSendTestCase):
             self.send(make_trades(1, first=len(seen) + 1))
             self.assertFalse(is_under_way())
         self.assertEqual(seen, [True, True, True])
+
+
+class TestErrorOfTheCode(_DirectSendTestCase):
+    """A direct send stores no trade, but the last error of the code when its owner wants it."""
+
+    _ERROR = CodeErrorDetail("The code failed for the trade of ZZSYMBOL", "ZZ-CODE-ERROR-TEXT", 1, ())
+
+    def _saved_message(self) -> str | None:
+        with connect() as conn:
+            saved = OwnedTradeQueue(conn, OWNER).find_code_error("q0")
+        return None if saved is None else saved.detail.message
+
+    def _fail_with_it(self) -> None:
+        self.notifier.direct_errors = [send_failure("not_sent", "trade", code_error=self._ERROR)]
+
+    def test_is_kept_until_a_send_succeeds(self) -> None:
+        self._fail_with_it()
+        self.assertFalse(self.send(make_trades(1)))
+        self.assertEqual(self._saved_message(), "ZZ-CODE-ERROR-TEXT")
+        self.assert_nothing_of_a_trade_was_said()
+        self.assertTrue(self.send(make_trades(1)))
+        self.assertIsNone(self._saved_message())
+
+    def test_is_kept_when_a_later_part_of_the_same_send_is_written(self) -> None:
+        self._fail_with_it()
+        self.assertFalse(self.send(make_trades(30)))
+        self.assertEqual([part[0] for part in self.notifier.sent_directly], ["ORD26"])
+        self.assertEqual(self._saved_message(), "ZZ-CODE-ERROR-TEXT")
+
+    def test_that_cannot_be_stored_changes_nothing_else(self) -> None:
+        self._fail_with_it()
+        with patch.object(
+            OwnedTradeQueue, "record_code_error", side_effect=sqlite3.OperationalError("ZZ"),
+        ):
+            self.assertFalse(self.send(make_trades(1)))
+        self.assertTrue(any("error of its code could not be stored" in line for line in self.log_lines))
+        self.assert_nothing_of_a_trade_was_said()

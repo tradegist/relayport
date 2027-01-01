@@ -90,6 +90,7 @@ export interface GoogleSheetChoice {
   sheetId: number;
   sandboxCode: string;
   keepUnsentDays: number;
+  saveLastCodeError: boolean;
 }
 /**
  * Partial update. Omitted fields keep their stored value.
@@ -161,6 +162,7 @@ export interface GoogleSheetNotifierView {
   settings: GoogleSheetSettings;
   turnedOnAt: string | null;
   lastProblem: NotifierProblem | null;
+  lastCodeError: NotifierCodeError | null;
   waitingTradeCount: number | null;
   limitWait: NotifierLimitWait | null;
   pausedByRelayPort: NotifierPauseByRelayPort | null;
@@ -177,6 +179,7 @@ export interface GoogleSheetSettings {
   sheetId: number;
   sandboxCode: string;
   keepUnsentDays: number;
+  saveLastCodeError: boolean;
   fileName: string;
   sheetName: string;
 }
@@ -186,6 +189,23 @@ export interface GoogleSheetSettings {
 export interface NotifierProblem {
   message: string;
   at: string;
+}
+/**
+ * The last error of a notifier's code. All of it can quote the code or a trade.
+ */
+export interface NotifierCodeError {
+  whatFailed: string;
+  message: string;
+  line: number | null;
+  stack: NotifierCodeStackFrame[];
+  at: string;
+}
+/**
+ * One call in the user's code.
+ */
+export interface NotifierCodeStackFrame {
+  functionName: string | null;
+  line: number;
 }
 /**
  * The limit that a notifier's trades wait for. Nothing is wrong.

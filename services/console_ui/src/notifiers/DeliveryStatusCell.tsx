@@ -19,7 +19,7 @@ import {
   describeDeliveryStatus,
   describeNotDelivered,
 } from "./deliveryStatus";
-import { describeNextWrite } from "./limitWait";
+import { describeNextWrite } from "./tradeQueue/limitWait";
 
 interface Appearance {
   icon: ComponentType<{ size?: number; color?: string; "aria-hidden"?: boolean }>;

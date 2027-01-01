@@ -372,6 +372,17 @@ class TestValidation:
              pytest.raises(SystemExit):
             WebhookNotifier.from_env()
 
+    def test_build_with_the_debug_path_logs_nothing_at_info(
+        self, caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A notifier is built at every start, reload, save and retry: the start says it once."""
+        env = {"DEBUG_WEBHOOK_PATH": "xyz", "TARGET_WEBHOOK_URL": "https://other.com", "WEBHOOK_SECRET": "s"}
+        with patch.dict("os.environ", env, clear=True), \
+             caplog.at_level("INFO", logger="notifier.webhook"):
+            notifier = WebhookNotifier.from_env()
+        assert notifier._url == "http://debug:9000/debug/webhook/xyz"
+        assert caplog.records == []
+
     def test_debug_path_ignores_suffix(self) -> None:
         """DEBUG_WEBHOOK_PATH has no suffix — all instances share the same debug inbox."""
         env = {"DEBUG_WEBHOOK_PATH": "xyz", "TARGET_WEBHOOK_URL_2": "https://other.com", "WEBHOOK_SECRET_2": "s"}

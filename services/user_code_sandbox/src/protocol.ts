@@ -24,10 +24,19 @@ export interface RunRequest {
 
 export type Cell = string | number | boolean | null;
 
+/** One call in the user's code. */
+export interface StackFrame {
+  /** Null for a function without a name, and for the code itself. */
+  functionName: string | null;
+  line: number;
+}
+
 export interface CodeError {
   message: string;
   /** The line of the user's code, when known. */
   line: number | null;
+  /** The calls in the user's code that led to the error, the innermost one first. */
+  stack: StackFrame[];
 }
 
 export type TradeResult = { cells: Cell[] } | { error: CodeError };
@@ -40,8 +49,10 @@ export type TradeResult = { cells: Cell[] } | { error: CodeError };
 export type RunErrorCode =
   "invalid_request" | "syntax_error" | "timed_out" | "crashed" | "not_started" | "busy";
 
-export interface RunError extends CodeError {
+export interface RunError {
   code: RunErrorCode;
+  message: string;
+  line: number | null;
 }
 
 /** `results` is in the order of the contexts. A delivery stops at its first error. */

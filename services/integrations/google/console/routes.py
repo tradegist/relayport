@@ -23,8 +23,8 @@ from aiohttp import web
 
 from integrations.google.account_notifiers import (
     find_files_to_ask_for,
-    list_notifiers_by_connection,
     list_notifiers_of_connection_if_readable,
+    read_notifiers_by_connection,
     store_names_of_file,
 )
 from integrations.google.connections import GoogleConnections, SignInCode
@@ -55,6 +55,8 @@ from relay_core.console.models import (
     GoogleSignInStarted,
 )
 from relay_core.console.state import CONSOLE_STATE_KEY
+from relay_core.console_db.connection import connect
+from relay_core.console_db.google_connections import OwnedGoogleConnections
 from relay_core.owner_id import OwnerId
 
 from .completed_sign_ins import (
@@ -121,13 +123,17 @@ def _get_requester(request: web.Request) -> SignInRequester:
     )
 
 
-def _list_connections_sync(
-    connections: GoogleConnections, owner_id: OwnerId,
-) -> GoogleConnectionListResponse:
-    notifiers = list_notifiers_by_connection(owner_id)
+def _list_connections_sync(owner_id: OwnerId) -> GoogleConnectionListResponse:
+    """Read the owner's accounts and the notifiers of each. Blocking (SQLite).
+
+    An open console asks for it every few seconds: both are read on one
+    connection to the console db.
+    """
+    with connect() as conn:
+        notifiers = read_notifiers_by_connection(conn, owner_id)
+        rows = OwnedGoogleConnections(conn, owner_id).list_connections()
     return GoogleConnectionListResponse(connections=[
-        to_connection_view(row, notifiers.get(row.id, []))
-        for row in connections.list_connections(owner_id)
+        to_connection_view(row, notifiers.get(row.id, [])) for row in rows
     ])
 
 
@@ -224,9 +230,8 @@ async def handle_list_connections(request: web.Request) -> web.StreamResponse:
 
     Each names the notifiers that write with it.
     """
-    state = request.app[_GOOGLE_STATE_KEY]
     return json_response(await asyncio.to_thread(
-        _list_connections_sync, state.connections, get_signed_in_owner_id(request),
+        _list_connections_sync, get_signed_in_owner_id(request),
     ))
 
 

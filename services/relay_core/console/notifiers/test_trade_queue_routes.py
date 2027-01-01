@@ -10,7 +10,7 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import PropertyMock, patch
 
 from relay_core.console.test_support import (
     CSRF_HEADERS,
@@ -27,6 +27,8 @@ from relay_core.deliveries.trade_queue.test_support import (
     RecordingQueuedNotifier,
     make_trades,
 )
+from relay_core.notifier.base_record import TradeQueueSettings
+from relay_core.notifier.webhook.record import WebhookRecord
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 
@@ -73,13 +75,21 @@ class _WaitingTradesTestCase(ConsoleTestCase):
 
     @contextlib.contextmanager
     def _built_as_a_queued_notifier(self, notifier_id: str) -> Iterator[None]:
-        """Have the routes build the notifier as one that uses the trade queue."""
+        """Have the routes take the notifier for one that uses the trade queue.
+
+        Both as they learn it: from the notifier a save builds, and from the
+        stored record for what builds none. No worker runs here, so a requested
+        try does not wait for its outcome.
+        """
         with patch(
             "relay_core.console.notifiers.routes.build_notifier",
             return_value=RecordingQueuedNotifier(
                 notifier_id, owner_id=self.admin_owner_id, keep_unsent_days=2,
             ),
-        ):
+        ), patch.object(
+            WebhookRecord, "trade_queue_settings", new_callable=PropertyMock,
+            return_value=TradeQueueSettings(keep_unsent_days=2, saves_last_code_error=True),
+        ), patch("relay_core.console.notifiers.queue_status._TRY_OUTCOME_WAIT_S", 0.0):
             yield
 
     async def _summaries(self, auth: dict[str, str]) -> Any:

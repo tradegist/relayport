@@ -24,6 +24,20 @@ def find_notifier_type(stored: str) -> NotifierType | None:
 
 
 @dataclass(frozen=True, slots=True)
+class TradeQueueSettings:
+    """The stored settings of a notifier that concern the trade queue.
+
+    The same values as the ``QueuedNotifier`` that is built from the record has.
+    """
+
+    # How long a trade that could not be written yet is kept, 0 to 30. With 0
+    # the queue stores no trade of the notifier: each is sent directly.
+    keep_unsent_days: int
+    # Whether the last error of its owner's code is kept for them.
+    saves_last_code_error: bool
+
+
+@dataclass(frozen=True, slots=True)
 class BaseNotifierRecord:
     """A stored notifier, fully typed, secrets included.
 
@@ -49,6 +63,17 @@ class BaseNotifierRecord:
     turned_on_at: str | None
     # None while it is on, and when its owner turned it off.
     relayport_pause: RelayPortPause | None
+
+    @property
+    def trade_queue_settings(self) -> TradeQueueSettings | None:
+        """Its settings for the trade queue. None for a type that is no ``QueuedNotifier``.
+
+        Not None for every record of a type that is one, also with 0 days.
+        For what only reads about a notifier, such as the console's list and
+        the jobs that run every minute: they build none. A type that is a
+        ``QueuedNotifier`` overrides it.
+        """
+        return None
 
 
 def relay_ids_from_stored(relays: list[str] | None) -> list[RelayId] | None:

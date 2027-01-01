@@ -8,9 +8,12 @@ Each pass, in this order:
 
     1. Expiry. Plain SQL over the stored times: nothing is decrypted and no
        notifier is read, so it works when everything else fails.
-    2. Each notifier that has trades waiting is read as it is stored now.
-       One that was deleted has its trades ended. The others get the number
-       of days they keep trades applied to what already waits, which heals a
+    2. Each notifier that has trades waiting, or the last error of its code
+       kept, is read as it is stored now, without being built, all of them on
+       one connection to the console db. One that was deleted has its trades
+       ended. The others get the number of days they keep trades applied to
+       what already waits, and lose the error when their owner does not want it
+       saved, or when it is from before they were last turned on, which heals a
        save that could not reach the deliveries db.
     3. Expiry again, for what step 2 made shorter.
     4. The emails to owners: trades that were not delivered, a queue that is
@@ -23,11 +26,10 @@ A step that fails is logged and the others still run.
 """
 
 import logging
+import sqlite3
 import threading
 import time
 from collections.abc import Callable
-
-from relay_core.notifier.queued_notifier import QueuedNotifier
 
 from ..store import connect
 from .alerts import (
@@ -37,12 +39,14 @@ from .alerts import (
     tell_host_queue_is_late,
 )
 from .all_owners import (
+    NotifierToCheck,
     expire_deliveries_of_all_owners,
+    list_notifiers_to_check_of_all_owners,
     list_notifiers_with_unreported_losses_of_all_owners,
-    list_waiting_notifiers_of_all_owners,
     read_queue_numbers_of_all_owners,
     truncate_write_ahead_file,
 )
+from .failing_notifiers.rules import to_epoch
 from .limits import (
     LATE_AFTER_S,
     LOSS_EMAIL_INTERVAL_S,
@@ -51,7 +55,11 @@ from .limits import (
     SENDING_GRACE_S,
     UPKEEP_INTERVAL_S,
 )
-from .notifier_lookup import LoadNotifier, load_stored_notifier
+from .notifier_lookup import (
+    OpenNotifierSettings,
+    ReadNotifierSettings,
+    open_stored_notifier_settings,
+)
 from .store import DELETED_NOTIFIER_ERROR, OwnedTradeQueue
 from .worker import OwnerTurnLog
 
@@ -65,12 +73,12 @@ class TradeQueueUpkeep:
         self,
         turn_log: OwnerTurnLog,
         *,
-        load_notifier: LoadNotifier = load_stored_notifier,
+        open_notifier_settings: OpenNotifierSettings = open_stored_notifier_settings,
         clock: Callable[[], float] = time.time,
         interval_s: float = UPKEEP_INTERVAL_S,
     ) -> None:
         self._turn_log = turn_log
-        self._load_notifier = load_notifier
+        self._open_notifier_settings = open_notifier_settings
         self._clock = clock
         self._interval_s = interval_s
         self._is_stopping = threading.Event()
@@ -127,28 +135,51 @@ class TradeQueueUpkeep:
             )
 
     def _apply_stored_notifiers(self) -> None:
+        """Apply what each listed notifier's stored settings say. Builds no notifier.
+
+        A notifier with nothing to change costs reads only: each write of the
+        queue looks first, and takes the write lock when there is something to
+        change.
+        """
         now = int(self._clock())
         with connect() as conn:
-            for waiting in list_waiting_notifiers_of_all_owners(conn):
-                queue = OwnedTradeQueue(conn, waiting.owner_id)
-                try:
-                    stored = self._load_notifier(waiting.owner_id, waiting.notifier_id)
-                    if stored is None:
-                        queue.end_deliveries_of_notifier(
-                            waiting.notifier_id, error=DELETED_NOTIFIER_ERROR,
-                            reports_loss=False, now=now,
-                        )
-                        queue.forget_notifier(waiting.notifier_id)
-                    elif isinstance(stored.notifier, QueuedNotifier):
-                        queue.apply_keep_unsent_days(
-                            waiting.notifier_id, stored.notifier.keep_unsent_days,
-                        )
-                except Exception as exc:
-                    # One notifier that cannot be read holds back no other.
-                    log.error(
-                        "Trade queue upkeep: notifier %s could not be checked (%s)",
-                        waiting.notifier_id, type(exc).__name__,
+            to_check_list = list_notifiers_to_check_of_all_owners(conn)
+            if not to_check_list:
+                return
+            with self._open_notifier_settings() as read_settings:
+                for to_check in to_check_list:
+                    self._apply_stored_notifier(conn, read_settings, to_check, now)
+
+    def _apply_stored_notifier(
+        self,
+        conn: sqlite3.Connection,
+        read_settings: ReadNotifierSettings,
+        to_check: NotifierToCheck,
+        now: int,
+    ) -> None:
+        queue = OwnedTradeQueue(conn, to_check.owner_id)
+        try:
+            stored = read_settings(to_check.owner_id, to_check.notifier_id)
+            if stored is None:
+                queue.end_deliveries_of_notifier(
+                    to_check.notifier_id, error=DELETED_NOTIFIER_ERROR,
+                    reports_loss=False, now=now,
+                )
+                queue.forget_notifier(to_check.notifier_id)
+            elif (settings := stored.trade_queue_settings) is not None:
+                queue.apply_keep_unsent_days(to_check.notifier_id, settings.keep_unsent_days)
+                if not settings.saves_last_code_error:
+                    queue.forget_code_error(to_check.notifier_id)
+                elif stored.turned_on_at is not None:
+                    queue.forget_code_error_before(
+                        to_check.notifier_id, to_epoch(stored.turned_on_at),
                     )
+        except Exception as exc:
+            # One notifier that cannot be read holds back no other.
+            log.error(
+                "Trade queue upkeep: notifier %s could not be checked (%s)",
+                to_check.notifier_id, type(exc).__name__,
+            )
 
     def _tell_owners_of_lost_trades(self) -> None:
         now = int(self._clock())

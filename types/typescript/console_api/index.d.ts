@@ -25,6 +25,8 @@ export type {
   GoogleSignInStarted,
   GoogleSpreadsheet,
   LoginRequest,
+  NotifierCodeError,
+  NotifierCodeStackFrame,
   NotifierCreate,
   NotifierDeliverySummary,
   NotifierLimitWait,

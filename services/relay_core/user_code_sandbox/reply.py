@@ -16,7 +16,9 @@ from relay_core.user_code_sandbox.limits import (
     MAX_CELL_CHARACTERS,
     MAX_CELLS,
     MAX_ERROR_CHARACTERS,
+    MAX_FUNCTION_NAME_CHARACTERS,
     MAX_ROW_CHARACTERS,
+    MAX_STACK_FRAMES,
     MAX_TRADES,
 )
 
@@ -35,12 +37,24 @@ class SheetRow:
 
 
 @dataclass(frozen=True)
+class CodeStackFrame:
+    """One call in the user's code. The name is the user's: never for the logs."""
+
+    # None for a function without a name, and for the code itself.
+    function_name: str | None
+    line: int
+
+
+@dataclass(frozen=True)
 class SheetRowError:
     """Why the code gave no row for one trade. For the user, never for the logs."""
 
     message: str
     # The line of the user's code, when known.
     line: int | None
+    # The calls in the user's code that led to it, the innermost one first.
+    # Empty when they are not known.
+    stack: tuple[CodeStackFrame, ...] = ()
 
 
 class InvalidReplyError(Exception):
@@ -85,9 +99,18 @@ class _ReplyModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
+_Line = Annotated[int, Field(ge=1, le=100_000)]
+
+
+class _StackFrame(_ReplyModel):
+    functionName: str | None
+    line: _Line
+
+
 class _CodeError(_ReplyModel):
     message: str
-    line: Annotated[int, Field(ge=1, le=100_000)] | None
+    line: _Line | None
+    stack: Annotated[list[_StackFrame], Field(max_length=MAX_STACK_FRAMES)]
 
 
 class _RowResult(_ReplyModel):
@@ -104,10 +127,12 @@ class _ErrorResult(_ReplyModel):
     error: _CodeError
 
 
-class _RunError(_CodeError):
+class _RunError(_ReplyModel):
     code: Literal[
         "invalid_request", "syntax_error", "timed_out", "crashed", "not_started", "busy",
     ]
+    message: str
+    line: _Line | None
 
 
 class _Reply(_ReplyModel):
@@ -174,7 +199,7 @@ def parse_reply(
 
     results: list[SheetRow | SheetRowError] = [
         SheetRow(result.cells) if isinstance(result, _RowResult)
-        else SheetRowError(clean_error_text(result.error.message), result.error.line)
+        else _to_row_error(result.error)
         for result in reply.results or []
     ]
     has_every_result = len(results) == trade_count
@@ -190,7 +215,23 @@ def parse_reply(
     return results
 
 
-def clean_error_text(text: str) -> str:
+def _to_row_error(error: _CodeError) -> SheetRowError:
+    return SheetRowError(
+        clean_error_text(error.message),
+        error.line,
+        tuple(
+            CodeStackFrame(
+                function_name=clean_error_text(
+                    frame.functionName or "", max_characters=MAX_FUNCTION_NAME_CHARACTERS,
+                ) or None,
+                line=frame.line,
+            )
+            for frame in error.stack
+        ),
+    )
+
+
+def clean_error_text(text: str, *, max_characters: int = MAX_ERROR_CHARACTERS) -> str:
     """One short line of *text* without characters that control a terminal or a display."""
     # Cut first: the text can be as long as the whole reply.
     printable = "".join(
@@ -198,6 +239,6 @@ def clean_error_text(text: str) -> str:
         # Cc: control characters. Cf: invisible ones, which can also reverse the text.
         else "" if unicodedata.category(character) in ("Cc", "Cf")
         else character
-        for character in text[:MAX_ERROR_CHARACTERS]
+        for character in text[:max_characters]
     )
     return " ".join(printable.split())

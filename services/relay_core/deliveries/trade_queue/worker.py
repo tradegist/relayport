@@ -678,6 +678,11 @@ class TradeQueueWorker:
         if error.cause != "server":
             # A server failure is not the delivery's.
             try:
+                if error.code_error is not None:
+                    # First: a console that sees the failure then also finds its error.
+                    queue.record_code_error(
+                        key.notifier_id, error.code_error, try_round=try_round, now=now,
+                    )
                 queue.record_failure(
                     key, error=error.reason, owner_detail=error.owner_detail,
                     next_attempt_at=(

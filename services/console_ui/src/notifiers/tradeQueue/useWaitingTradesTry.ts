@@ -2,13 +2,13 @@ import { useState } from "react";
 
 import { errorMessageWithWait } from "../../api/client";
 import { useTryWaitingTrades } from "../../api/queries/notifiers";
-import type { GoogleSheetNotifier } from "../../api/types";
-import { findTryOutcome, type TryOutcome } from "./waitingTrades";
+import { isQueuedNotifier, type QueuedNotifier } from "./queuedNotifier";
+import { findTryOutcome, type TryOutcome } from "./tryOutcome";
 
 /** A try the user asked for, with the notifier before it and as the answer gave it. */
 interface AnsweredTry {
-  before: GoogleSheetNotifier;
-  after: GoogleSheetNotifier;
+  before: QueuedNotifier;
+  after: QueuedNotifier;
 }
 
 export interface WaitingTradesTry {
@@ -21,7 +21,7 @@ export interface WaitingTradesTry {
 }
 
 /** Has the trades that wait tried when the user asks, and says what became of it. */
-export function useWaitingTradesTry(notifier: GoogleSheetNotifier): WaitingTradesTry {
+export function useWaitingTradesTry(notifier: QueuedNotifier): WaitingTradesTry {
   const tryWaitingTrades = useTryWaitingTrades();
   const [answeredTry, setAnsweredTry] = useState<AnsweredTry | null>(null);
 
@@ -38,7 +38,7 @@ export function useWaitingTradesTry(notifier: GoogleSheetNotifier): WaitingTrade
       setAnsweredTry(null);
       tryWaitingTrades.mutate(notifier.id, {
         onSuccess: (after) => {
-          if (after.type === "google_sheet") setAnsweredTry({ before: notifier, after });
+          if (isQueuedNotifier(after)) setAnsweredTry({ before: notifier, after });
         },
       });
     },
