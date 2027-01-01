@@ -18,6 +18,8 @@ from typing import TypeVar
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from relay_core.tls_context import get_tls_context
+
 from .errors import (
     AccessTokenRefusedError,
     GoogleAnswerCutOffError,
@@ -92,7 +94,9 @@ def _build_timeout(deadline_s: float) -> httpx.Timeout:
 
 def _open_client() -> httpx.Client:
     """Open the client of one request. Tests replace it with a fake Google."""
-    return httpx.Client(timeout=_build_timeout(DEADLINE_S), follow_redirects=False)
+    return httpx.Client(
+        timeout=_build_timeout(DEADLINE_S), follow_redirects=False, verify=get_tls_context(),
+    )
 
 
 def send_to_google(

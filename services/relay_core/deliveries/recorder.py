@@ -26,7 +26,7 @@ from relay_core.relay_id import RelayId
 from relay_core.versioned_db import SchemaVersionError
 
 from .settings import get_delivery_retry_delays_s
-from .store import DeliveryKey, OwnedDeliveries, init_db
+from .store import DeliveryKey, OwnedDeliveries, connect, share_deliveries_connection
 
 log = logging.getLogger("deliveries")
 
@@ -221,20 +221,22 @@ def open_delivery_recorder(
 
     *owner_id* is the owner of the relay that dispatches. Never raises on
     a deliveries db that cannot be opened — see ``DeliveryRecorder``.
+
+    The rest of the dispatch in this thread uses the same connection: the
+    trade queue and the numbers of a code run. Each of their writes, and of
+    the recorder's, is a ``write_transaction``, so one that fails leaves
+    nothing open for the next to commit.
     """
-    conn: sqlite3.Connection | None
-    try:
-        conn = init_db()
-    except (sqlite3.Error, OSError, SchemaVersionError):
-        log.exception(
-            "Delivery %s: cannot open the deliveries db — this delivery "
-            "will not be recorded", delivery_id,
-        )
-        conn = None
-    try:
+    with share_deliveries_connection(), contextlib.ExitStack() as opened:
+        conn: sqlite3.Connection | None
+        try:
+            conn = opened.enter_context(connect())
+        except (sqlite3.Error, OSError, SchemaVersionError):
+            log.exception(
+                "Delivery %s: cannot open the deliveries db — this delivery "
+                "will not be recorded", delivery_id,
+            )
+            conn = None
         yield DeliveryRecorder(
             conn, owner_id=owner_id, relay_id=relay_id, delivery_id=delivery_id,
         )
-    finally:
-        if conn is not None:
-            conn.close()

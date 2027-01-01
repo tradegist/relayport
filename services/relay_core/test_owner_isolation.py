@@ -176,7 +176,7 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                     notifier_name="Prod hook", now=_NOW,
                 ),
                 "count_deliveries_by_notifier": lambda: deliveries.count_deliveries_by_notifier(
-                    _NOW,
+                    ["n1"], _NOW,
                 ),
             })
         _assert_every_statement_names_the_owner(OwnedDeliveries, statements)

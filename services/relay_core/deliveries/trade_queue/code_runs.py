@@ -28,11 +28,10 @@ from relay_core.user_code_sandbox.client import (
 )
 from relay_core.user_code_sandbox.limits import DELIVERY_DEADLINE_S
 from relay_core.user_code_sandbox.reply import SheetRow, SheetRowError, UserCodeError
-from relay_core.versioned_db import SchemaVersionError
+from relay_core.versioned_db import SchemaVersionError, write_transaction
 
 from ..store import connect
 from .code_turns import DELIVERY_CODE_TURNS, CodeTurnNotTakenError, CodeTurns
-from .store import write_transaction
 
 log = logging.getLogger("deliveries.trade_queue")
 

@@ -4,10 +4,11 @@ import os
 import sqlite3
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from relay_core.deliveries import latest_trade_recorder
 from relay_core.deliveries.latest_trade_recorder import (
@@ -18,7 +19,8 @@ from relay_core.deliveries.latest_trade_recorder import (
     start_latest_trade_recorder,
 )
 from relay_core.deliveries.latest_trades import MAX_TRADE_BYTES, LatestTrade, OwnedLatestTrades
-from relay_core.deliveries.store import connect
+from relay_core.deliveries.store import connect, init_db
+from relay_core.deliveries.trade_queue.test_support import record_database_work
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import BuySell, Source, Trade
@@ -134,8 +136,8 @@ class TestLatestTradeRecorder(_RecorderTestCase):
 
     def test_failure_is_logged_without_the_trade_and_the_next_one_is_recorded(self) -> None:
         with patch(
-            "relay_core.deliveries.latest_trade_recorder.connect",
-            side_effect=[sqlite3.OperationalError(f"near {_ACCOUNT}"), connect(self.db_path)],
+            "relay_core.deliveries.latest_trade_recorder.init_db",
+            side_effect=[sqlite3.OperationalError(f"near {_ACCOUNT}"), DEFAULT], wraps=init_db,
         ), self.assertLogs(_LOGGER, level="DEBUG") as logs:
             recorder = LatestTradeRecorder()
             self._hand_over(recorder, _trade("lost"))
@@ -148,16 +150,63 @@ class TestLatestTradeRecorder(_RecorderTestCase):
         )
         self.assertIsNone(logs.records[0].exc_info)
 
+    def test_every_payload_uses_the_connection_of_the_first(self) -> None:
+        recorder = LatestTradeRecorder()
+        with record_database_work() as work:
+            for number in range(5):
+                self._hand_over(
+                    recorder, _trade(f"flex{number}"),
+                    _trade(f"event{number}", source="commissionReportEvent"),
+                )
+            recorder.close()
+        self.assertEqual(work.opened_files, ["deliveries.sqlite"])
+        self.assertEqual(
+            {latest.trade.orderId for latest in self._stored()}, {"flex4", "event4"},
+        )
+
+    def test_trade_after_a_failed_write_is_recorded_on_a_new_connection(self) -> None:
+        with connect(self.db_path) as conn:
+            conn.execute(
+                "CREATE TRIGGER fail BEFORE INSERT ON latest_trades WHEN NEW.source = 'flex'"
+                " BEGIN SELECT RAISE(ABORT, 'ZZ-ERROR-MESSAGE'); END"
+            )
+            conn.commit()
+        recorder = LatestTradeRecorder()
+        with record_database_work() as work, \
+             self.assertLogs(_LOGGER, level="WARNING") as logs:
+            self._hand_over(recorder, _trade("lost"))
+            self._hand_over(recorder, _trade("kept", source="commissionReportEvent"))
+            recorder.close()
+        self.assertEqual(work.count_opened("deliveries.sqlite"), 2)
+        self.assertEqual([latest.trade.orderId for latest in self._stored()], ["kept"])
+        self.assertEqual(
+            logs.output,
+            [f"WARNING:{_LOGGER}:[ibkr] The latest trade was not kept (IntegrityError)"],
+        )
+
+    def test_connection_holds_no_lock_between_two_payloads(self) -> None:
+        # The file exists already: two connections that create it at once can collide.
+        self.assertEqual(self._stored(), [])
+        recorder = LatestTradeRecorder()
+        self.addCleanup(recorder.close)
+        self._hand_over(recorder, _trade("one"))
+        deadline = time.monotonic() + 5
+        while not self._stored():
+            self.assertLess(time.monotonic(), deadline)
+        with connect(self.db_path) as conn:
+            is_busy = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        self.assertEqual(is_busy, 0)
+
     def test_full_queue_neither_waits_nor_raises(self) -> None:
         is_recording, may_go_on = threading.Event(), threading.Event()
 
-        def connect_when_allowed(*_: object) -> None:
+        def open_when_allowed(*_: object) -> None:
             is_recording.set()
             may_go_on.wait(5)
             raise sqlite3.OperationalError("locked")
 
         with patch(
-            "relay_core.deliveries.latest_trade_recorder.connect", connect_when_allowed,
+            "relay_core.deliveries.latest_trade_recorder.init_db", open_when_allowed,
         ), self.assertLogs(_LOGGER, level="WARNING") as logs:
             recorder = LatestTradeRecorder(max_waiting=1)
             self._hand_over(recorder, _trade())

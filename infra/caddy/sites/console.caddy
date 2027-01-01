@@ -5,6 +5,10 @@
 # order of the blocks and of the imported snippets.
 redir /console /console/ 308
 
+# No `encode` here. The console container compresses its own files, and the API
+# answers must stay as they are: they hold webhook addresses next to names that
+# other people can change, which the size of a compressed answer can give away
+# (the BREACH attack).
 handle /console/api/* {
     reverse_proxy relays:8000
 }

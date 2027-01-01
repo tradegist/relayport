@@ -10,22 +10,31 @@ import type {
   GoogleSignInStarted,
   GoogleFileSheetsResponse,
 } from "../types";
-import { REFRESH_INTERVAL_MS } from "./queryClient";
+import { refreshOptions } from "./queryClient";
 
 export const GOOGLE_ACCOUNTS_KEY = ["googleAccounts"] as const;
+
+/**
+ * The accounts change when the user does something, which reads them again, or
+ * when Google ends an access: the notifiers then report a problem, which reads
+ * them again too (`useAccountRefreshOnNewProblem`). This is for the rest, such
+ * as an access that ended while its notifiers had nothing to write.
+ */
+const ACCOUNTS_REFRESH_INTERVAL_MS = 5 * 60_000;
 
 /** The Google accounts the user connected, each with the notifiers that write with it. */
 export function useGoogleAccounts(options: { paused: boolean }) {
   return useQuery({
     queryKey: GOOGLE_ACCOUNTS_KEY,
     queryFn: () => apiRequest<GoogleConnectionListResponse>("GET", "/google/connections"),
-    // Paused while a form is open, as the notifiers are.
-    refetchInterval: options.paused ? false : REFRESH_INTERVAL_MS,
-    refetchOnWindowFocus: !options.paused,
+    ...refreshOptions({ paused: options.paused, intervalMs: ACCOUNTS_REFRESH_INTERVAL_MS }),
   });
 }
 
 export const GOOGLE_FILES_KEY = ["googleFiles"] as const;
+
+/** So that opening one form after another does not ask Google for the same list each time. */
+const FILES_STALE_MS = 60_000;
 
 /** The files the user's accounts gave RelayPort, read from Google when a form opens. */
 export function useGoogleFiles(options: { isEnabled: boolean }) {
@@ -33,6 +42,7 @@ export function useGoogleFiles(options: { isEnabled: boolean }) {
     queryKey: GOOGLE_FILES_KEY,
     queryFn: () => apiRequest<GoogleFileListResponse>("GET", "/google/files"),
     enabled: options.isEnabled,
+    staleTime: FILES_STALE_MS,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,

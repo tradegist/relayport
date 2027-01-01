@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from relay_core.env import get_env
 from relay_core.owner_id import OwnerId
+from relay_core.tls_context import get_tls_context
 from shared import redact_url, safe_http_error_context
 
 from ..base import EnvBuildableNotifier, NotifierSendError, describe_notifier
@@ -223,6 +224,7 @@ class WebhookNotifier(EnvBuildableNotifier):
                 content=body,
                 headers=headers,
                 timeout=_TIMEOUT,
+                verify=get_tls_context(),
             )
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:

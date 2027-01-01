@@ -24,7 +24,7 @@ from relay_core.relay_id import RelayId
 from relay_core.versioned_db import SchemaVersionError
 from shared import RelayName, Trade
 
-from ..store import DeliveryKey, init_db
+from ..store import DeliveryKey, connect
 from .code_error import CodeErrorDetail
 from .limits import MAX_WAITING_BYTES, MAX_WAITING_TRADES
 from .store import OwnedTradeQueue, SendEnd, TradesToQueue
@@ -356,24 +356,22 @@ class TradeQueueDispatch:
 def open_trade_queue_dispatch(dispatched: DispatchedTrades) -> Iterator[TradeQueueDispatch]:
     """Open the trade queue for one dispatch, in the calling thread.
 
-    Never raises on a deliveries db that cannot be opened: see
-    ``TradeQueueDispatch``.
+    It uses the connection of the delivery recorder when one is open for the
+    same dispatch, and one of its own otherwise. Never raises on a deliveries
+    db that cannot be opened: see ``TradeQueueDispatch``.
     """
-    conn: sqlite3.Connection | None
-    try:
-        conn = init_db()
-    except (sqlite3.Error, OSError, SchemaVersionError) as exc:
-        # The type only: the message can hold a file path.
-        log.error(
-            "Delivery %s: cannot open the deliveries db for the trade queue (%s)",
-            dispatched.delivery_id, type(exc).__name__,
-        )
-        conn = None
-    try:
+    with contextlib.ExitStack() as opened:
+        conn: sqlite3.Connection | None
+        try:
+            conn = opened.enter_context(connect())
+        except (sqlite3.Error, OSError, SchemaVersionError) as exc:
+            # The type only: the message can hold a file path.
+            log.error(
+                "Delivery %s: cannot open the deliveries db for the trade queue (%s)",
+                dispatched.delivery_id, type(exc).__name__,
+            )
+            conn = None
         yield TradeQueueDispatch(conn, dispatched)
-    finally:
-        if conn is not None:
-            conn.close()
 
 
 class OwnerDirectSends:

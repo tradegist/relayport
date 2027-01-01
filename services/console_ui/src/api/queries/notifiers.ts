@@ -10,7 +10,7 @@ import type {
   NotifierTestResult,
 } from "../types";
 import { GOOGLE_ACCOUNTS_KEY } from "./googleAccounts";
-import { REFRESH_INTERVAL_MS } from "./queryClient";
+import { REFRESH_INTERVAL_MS, refreshOptions } from "./queryClient";
 
 export const NOTIFIERS_KEY = ["notifiers"] as const;
 
@@ -18,11 +18,7 @@ export function useNotifiers(options: { paused: boolean }) {
   return useQuery({
     queryKey: NOTIFIERS_KEY,
     queryFn: () => apiRequest<NotifierListResponse>("GET", "/notifiers"),
-    // Paused while a form is open, so a refresh cannot change what the
-    // operator is editing. TanStack Query already skips the interval while
-    // the tab is hidden.
-    refetchInterval: options.paused ? false : REFRESH_INTERVAL_MS,
-    refetchOnWindowFocus: !options.paused,
+    ...refreshOptions({ paused: options.paused, intervalMs: REFRESH_INTERVAL_MS }),
   });
 }
 

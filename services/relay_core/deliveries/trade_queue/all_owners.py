@@ -17,11 +17,15 @@ from relay_core.encryption.keys import EncryptionKeys
 from relay_core.encryption.stored_value import DamagedValueError, find_key_id, to_current_key
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
-from relay_core.versioned_db import column_names, overwrite_deleted_content
+from relay_core.versioned_db import (
+    column_names,
+    overwrite_deleted_content,
+    write_transaction,
+)
 
 from ..store import DeliveryKey
 from .limits import MAX_CODE_RUNS_PER_OWNER, WriteLimit
-from .store import code_error_place, error_detail_place, part_place, write_transaction
+from .store import code_error_place, error_detail_place, part_place
 
 # Shown to the owner. Also true when the owner has just set fewer days, or 0.
 EXPIRED_ERROR = (

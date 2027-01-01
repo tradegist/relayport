@@ -15,17 +15,17 @@ the tokens and identity of a Google account (``google_connections.py``), and
 the file is created owner-only.
 
 Threading: a ``sqlite3.Connection`` is never shared across threads. Every
-caller opens its own connection inside the thread that uses it (see
-``connect()``) and closes it when done. Every write commits explicitly.
+caller gets one with ``connect()`` inside the thread that uses it. The steps
+of one piece of work in one thread can use the same one
+(``share_console_db_connection``). Every write commits explicitly.
 """
 
-import contextlib
 import sqlite3
-from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from relay_core.markers import create_markers_table
-from relay_core.versioned_db import open_versioned_db
+from relay_core.versioned_db import VersionedDbConnections, open_versioned_db
 
 from .google_connections import create_google_connections_table
 from .notifiers import create_notifiers_table
@@ -79,11 +79,22 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
     )
 
 
-@contextlib.contextmanager
-def connect(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
-    """Open a connection for the current thread and close it afterwards."""
-    conn = init_db(db_path)
-    try:
-        yield conn
-    finally:
-        conn.close()
+_CONNECTIONS = VersionedDbConnections(init_db, get_console_db_path)
+
+
+def connect(db_path: str | None = None) -> AbstractContextManager[sqlite3.Connection]:
+    """Give the current thread a connection for the length of a ``with`` block.
+
+    One of its own, closed at the end of the block, or the one the thread
+    shares (see ``share_console_db_connection``).
+    """
+    return _CONNECTIONS.connect(db_path)
+
+
+def share_console_db_connection() -> AbstractContextManager[None]:
+    """Have every ``connect()`` of this thread use one connection during a ``with`` block.
+
+    Only for blocking code, never around an ``await``: see
+    ``VersionedDbConnections.share_in_thread``.
+    """
+    return _CONNECTIONS.share_in_thread()

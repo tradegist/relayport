@@ -1,9 +1,11 @@
 """Keeps the latest trade of each relay and source, away from the deliveries.
 
 ``notify()`` hands over the trades it is about to send, and goes on at once.
-One thread then selects, encrypts and writes them. Keeping a trade is a
-convenience for its owner: whatever goes wrong with it is logged, and a
-delivery never waits for it nor fails because of it.
+One thread then selects, encrypts and writes them, on one connection that it
+opens for its first trade and keeps. Keeping a trade is a convenience for its
+owner: whatever goes wrong with it is logged, and a delivery never waits for
+it nor fails because of it. After a failure the connection is closed, and the
+next trade opens another.
 
 Nothing is kept unless ``start_latest_trade_recorder`` ran, which ``main``
 does with the web console on.
@@ -14,6 +16,7 @@ error.
 
 import logging
 import queue
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterable, Sequence
@@ -26,7 +29,7 @@ from shared import Source, Trade
 from shared.time_format import to_epoch
 
 from .latest_trades import OwnedLatestTrades
-from .store import connect
+from .store import init_db
 
 log = logging.getLogger("deliveries.latest_trades")
 
@@ -85,6 +88,8 @@ class LatestTradeRecorder:
         # None ends the thread.
         self._waiting: queue.Queue[_SentTrades | None] = queue.Queue(max_waiting)
         self._clock = clock
+        # Opened, used and closed by the thread only.
+        self._conn: sqlite3.Connection | None = None
         # Daemon: a trade that is not kept never holds up the end of the process.
         self._thread = threading.Thread(
             target=self._record_until_closed, name="latest-trades", daemon=True,
@@ -108,25 +113,42 @@ class LatestTradeRecorder:
             _log_not_kept(relay_id, exc)
 
     def _record_until_closed(self) -> None:
-        while (sent := self._waiting.get()) is not None:
-            try:
-                self._record(sent)
-            except Exception as exc:
-                _log_not_kept(sent.relay_id, exc)
+        try:
+            while (sent := self._waiting.get()) is not None:
+                try:
+                    self._record(sent)
+                except Exception as exc:
+                    _log_not_kept(sent.relay_id, exc)
+        finally:
+            self._close_connection()
 
     def _record(self, sent: _SentTrades) -> None:
         latest = select_latest_per_source(sent.trades, int(self._clock()))
-        with connect() as conn:
-            latest_trades = OwnedLatestTrades(conn, sent.owner_id)
-            for executed_at, trade in latest.values():
-                try:
-                    latest_trades.record_trade(
-                        sent.relay_id, trade,
-                        executed_at=executed_at, is_made_up=sent.kind == "made_up",
-                    )
-                except Exception as exc:
-                    # The latest trade of another source can still be kept.
-                    _log_not_kept(sent.relay_id, exc)
+        for executed_at, trade in latest.values():
+            try:
+                OwnedLatestTrades(self._get_connection(), sent.owner_id).record_trade(
+                    sent.relay_id, trade,
+                    executed_at=executed_at, is_made_up=sent.kind == "made_up",
+                )
+            except Exception as exc:
+                # The latest trade of another source can still be kept.
+                _log_not_kept(sent.relay_id, exc)
+                self._close_connection()
+
+    def _get_connection(self) -> sqlite3.Connection:
+        if self._conn is None:
+            self._conn = init_db()
+        return self._conn
+
+    def _close_connection(self) -> None:
+        """Close the connection, which also rolls back what a failure left open."""
+        conn, self._conn = self._conn, None
+        if conn is None:
+            return
+        try:
+            conn.close()
+        except sqlite3.Error as exc:
+            log.warning("The connection of the latest trades was not closed (%s)", type(exc).__name__)
 
     def close(self, timeout_s: float = 5.0) -> None:
         """Record what waits, and end the thread."""

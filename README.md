@@ -944,7 +944,7 @@ Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASS
 - **The console warns before delivery stops** — when pausing or deleting a notifier would leave a relay with no enabled notifier — and shows a banner while that is the case.
 - **Last delivery** shows each notifier's state: **Healthy** (its last delivery went through), **Retrying** (a delivery is waiting for its next retry), **Failing** (its last delivery failed and is not retried), **Waiting** (trades wait for a [limit](#limits-of-the-google-sheet-notifiers) of a Google Sheet notifier: nothing is wrong), **No deliveries yet** (also for a Google Sheet notifier that was turned on again after its last delivery failed), **Paused** (in red with the reason when [RelayPort paused it](#when-relayport-pauses-a-google-sheet-notifier)), or **Unknown** when the delivery records cannot be read. A Google Sheet notifier reads **Not connected** once its Google account is disconnected, and **Access ended** when Google ended the access to it, whatever was delivered before: nothing can be written until the sheet is chosen again or the account is reconnected. A line under it counts the deliveries the relay gave up on in the last 24 hours.
 - **Google accounts** lists the accounts you [connected](#google-accounts), once there is one: whether RelayPort still has access, which notifiers use each, **Disconnect**, and how to repair an access that ended.
-- The page refreshes every 20 seconds, except while a form is open.
+- The page refreshes every 20 seconds, except while a form is open. The Google accounts refresh every 5 minutes, and at once when a notifier reports a new problem.
 
 ### What to know before changing notifiers
 

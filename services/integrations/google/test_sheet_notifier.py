@@ -53,6 +53,7 @@ from relay_core.deliveries.trade_queue.test_support import (
     make_payload,
     make_trade,
     make_trades,
+    record_database_work,
 )
 from relay_core.deliveries.trade_queue.worker import TradeQueueWorker
 from relay_core.main import hide_request_urls_in_logs
@@ -225,6 +226,28 @@ class TestWhatReachesTheSheet(_SheetNotifierTestCase):
         # Parts of 25 and 5: one run of the code and one write for each.
         self.assertEqual([len(ids) for _, ids in self.code_runs.runs], [25, 5])
         self.assertEqual(self.google.calls["append"], 2)
+
+    def test_turn_opens_each_database_once(self) -> None:
+        """From the claim to the record of the write, the run of the code included."""
+        self.dispatch(self.save(), make_trades(2))
+        with record_database_work() as work:
+            self.assertTrue(self.worker.work_once())
+        self.assertCountEqual(work.opened_files, ["deliveries.sqlite", "console.sqlite"])
+        self.assertEqual(self.states(), ["delivered"])
+
+    def test_look_that_finds_nothing_due_opens_the_deliveries_db_only(self) -> None:
+        self.assertEqual(self.states(), [])
+        with record_database_work() as work:
+            self.assertFalse(self.worker.work_once())
+        self.assertEqual(work.opened_files, ["deliveries.sqlite"])
+        self.assertEqual(work.write_transaction_count, 0)
+
+    def test_direct_send_opens_the_deliveries_db_once(self) -> None:
+        record = self.save(keep_unsent_days=0)
+        with record_database_work() as work:
+            self.dispatch(record, make_trades(2))
+        self.assertEqual(work.count_opened("deliveries.sqlite"), 1)
+        self.assertEqual(self.states(), ["delivered"])
 
     def test_every_kind_of_cell(self) -> None:
         self.code_runs.cells_by_code[CODE] = lambda run: [

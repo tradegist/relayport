@@ -28,11 +28,7 @@ from relay_core.deliveries.trade_queue.limits import (
 from relay_core.deliveries.trade_queue.notifier_changes import (
     end_waiting_trades_of_deleted_notifier,
 )
-from relay_core.deliveries.trade_queue.store import (
-    NotifierQueueState,
-    OwnedTradeQueue,
-    write_transaction,
-)
+from relay_core.deliveries.trade_queue.store import NotifierQueueState, OwnedTradeQueue
 from relay_core.deliveries.trade_queue.test_support import (
     DAY_S,
     IBKR,
@@ -53,6 +49,7 @@ from relay_core.notifier.records import load_records, row_from_record
 from relay_core.notifier.relay_scope import apply_notifiers
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
+from relay_core.versioned_db import write_transaction
 
 _HOUR_S = 3600
 _WARNING = "will be paused"

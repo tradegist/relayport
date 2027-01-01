@@ -10,6 +10,7 @@ import { useRelays } from "../api/queries/relays";
 import { useLogout } from "../api/queries/session";
 import { Freshness, relativeAge, useNow } from "../components/status/Freshness";
 import { GoogleAccountsSection } from "../googleAccounts/GoogleAccountsSection";
+import { useAccountRefreshOnNewProblem } from "../googleAccounts/useAccountRefreshOnNewProblem";
 import { NotifiersSection } from "../notifiers/NotifiersSection";
 
 function StaleBanner({ updatedAt }: { updatedAt: number }) {
@@ -36,6 +37,7 @@ export function DashboardPage() {
   const relays = useRelays();
   // Read here too: a notifier's row says when its account is no longer usable.
   const googleAccounts = useGoogleAccounts({ paused: formOpen });
+  useAccountRefreshOnNewProblem(notifiers.data?.notifiers, { paused: formOpen });
   const logout = useLogout();
   const queryClient = useQueryClient();
 

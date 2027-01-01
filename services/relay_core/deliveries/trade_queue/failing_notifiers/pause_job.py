@@ -46,12 +46,13 @@ from relay_core.notifier.records import NotifierRecord, load_records, record_fro
 from relay_core.notifier.relay_scope import apply_notifiers
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
+from relay_core.versioned_db import write_transaction
 
 from ...store import connect as connect_deliveries_db
 from ..alerts import alert_owner
 from ..all_owners import list_failing_notifiers_of_all_owners
 from ..limits import PAUSE_EMAIL_INTERVAL_S, PAUSE_LOOK_INTERVAL_S, SENDING_GRACE_S
-from ..store import NotifierQueueState, OwnedTradeQueue, write_transaction
+from ..store import NotifierQueueState, OwnedTradeQueue
 from .emails import (
     NotifierToWarnAbout,
     PausedNotifierToTell,
