@@ -50,13 +50,15 @@ another version is refused. A new column or index means a new
 data): it is stored encrypted, and the file is created owner-only.
 
 Threading: a ``sqlite3.Connection`` is never shared across threads. Every
-caller opens its own connection inside the thread that uses it (see
-``connect()``) and closes it when done. Every write commits explicitly.
+caller gets one with ``connect()`` inside the thread that uses it. The steps
+of one piece of work in one thread can use the same one
+(``share_deliveries_connection``). Every write commits explicitly.
 """
 
-import contextlib
 import sqlite3
-from collections.abc import Iterator
+from collections import Counter
+from collections.abc import Collection
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, get_args
@@ -66,7 +68,11 @@ from relay_core.encryption.loaded_key import get_loaded_key
 from relay_core.encryption.stored_value import StoredValuePlace, decrypt_value, encrypt_value
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
-from relay_core.versioned_db import open_versioned_db
+from relay_core.versioned_db import (
+    VersionedDbConnections,
+    open_versioned_db,
+    write_transaction,
+)
 
 from .latest_trades import create_latest_trades_schema
 from .settings import get_deliveries_db_path
@@ -79,7 +85,7 @@ SentDeliveryState = Literal["delivered", "retrying", "failed"]
 _STATES: tuple[DeliveryState, ...] = get_args(DeliveryState)
 _SENT_STATES: tuple[SentDeliveryState, ...] = get_args(SentDeliveryState)
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 FILE_DESCRIPTION = "The deliveries db"
 
@@ -89,6 +95,12 @@ FILE_DESCRIPTION = "The deliveries db"
 OWNED_TABLES = frozenset(
     {"deliveries", "latest_trades", "latest_trade_settings"} | TRADE_QUEUE_TABLES
 )
+
+# Which rows say how a delivery went: every one but those of a paused notifier,
+# and those that wait and were not tried yet. SQLite takes the index
+# ``deliveries_sent_by_notifier`` only for a statement that repeats its
+# condition word for word, so each of them is built with this text.
+WAS_TRIED_CONDITION = "state != 'skipped' AND NOT (state = 'waiting' AND failure_count = 0)"
 
 # The summary counts the deliveries the relay gave up on over this window.
 RECENT_NOT_DELIVERED_WINDOW_S = 24 * 3600
@@ -191,6 +203,12 @@ def create_schema(conn: sqlite3.Connection) -> None:
         "CREATE INDEX IF NOT EXISTS deliveries_waiting"
         " ON deliveries (owner_id, notifier_id, queued_at) WHERE state = 'waiting'"
     )
+    # For the last delivery of a notifier, which a paused one has behind a
+    # skipped row per delivery since.
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS deliveries_sent_by_notifier"
+        f" ON deliveries (owner_id, notifier_id, updated_at) WHERE {WAS_TRIED_CONDITION}"
+    )
     create_latest_trades_schema(conn)
     create_trade_queue_schema(conn)
 
@@ -212,14 +230,25 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
     )
 
 
-@contextlib.contextmanager
-def connect(db_path: str | None = None) -> Iterator[sqlite3.Connection]:
-    """Open a connection for the current thread and close it afterwards."""
-    conn = init_db(db_path)
-    try:
-        yield conn
-    finally:
-        conn.close()
+_CONNECTIONS = VersionedDbConnections(init_db, get_deliveries_db_path)
+
+
+def connect(db_path: str | None = None) -> AbstractContextManager[sqlite3.Connection]:
+    """Give the current thread a connection for the length of a ``with`` block.
+
+    One of its own, closed at the end of the block, or the one the thread
+    shares (see ``share_deliveries_connection``).
+    """
+    return _CONNECTIONS.connect(db_path)
+
+
+def share_deliveries_connection() -> AbstractContextManager[None]:
+    """Have every ``connect()`` of this thread use one connection during a ``with`` block.
+
+    Only for blocking code, never around an ``await``: see
+    ``VersionedDbConnections.share_in_thread``.
+    """
+    return _CONNECTIONS.share_in_thread()
 
 
 class OwnedDeliveries:
@@ -262,17 +291,17 @@ class OwnedDeliveries:
         Leaves an existing row alone: a delivery the notifier already received
         (or failed) before it was paused keeps that outcome.
         """
-        self._conn.execute(
-            "INSERT OR IGNORE INTO deliveries (owner_id, relay_id, delivery_id,"
-            " notifier_id, notifier_name, state, attempts, retry_count,"
-            " is_resent_by_engine, has_debug_override, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, 'skipped', 0, 0, 0, 0, ?, ?)",
-            (
-                self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
-                notifier_name, now, now,
-            ),
-        )
-        self._conn.commit()
+        with write_transaction(self._conn):
+            self._conn.execute(
+                "INSERT OR IGNORE INTO deliveries (owner_id, relay_id, delivery_id,"
+                " notifier_id, notifier_name, state, attempts, retry_count,"
+                " is_resent_by_engine, has_debug_override, created_at, updated_at)"
+                " VALUES (?, ?, ?, ?, ?, 'skipped', 0, 0, 0, 0, ?, ?)",
+                (
+                    self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
+                    notifier_name, now, now,
+                ),
+            )
 
     def record_send_outcome(
         self,
@@ -320,39 +349,38 @@ class OwnedDeliveries:
         stored_payload = None if payload_json is None else encrypt_value(
             payload_json, payload_place(self._owner_id, key), self._key,
         )
-        cursor = self._conn.execute(
-            "INSERT INTO deliveries (owner_id, relay_id, delivery_id, notifier_id,"
-            " notifier_name, state, attempts, retry_count, is_resent_by_engine,"
-            " has_debug_override, last_error, payload, created_at, updated_at,"
-            " next_attempt_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)"
-            " ON CONFLICT (owner_id, relay_id, delivery_id, notifier_id, replay_id)"
-            " DO UPDATE SET"
-            "  notifier_name = excluded.notifier_name,"
-            "  state = excluded.state,"
-            "  attempts = deliveries.attempts + excluded.attempts,"
-            "  retry_count = 0,"
-            "  is_resent_by_engine = excluded.is_resent_by_engine,"
-            "  has_debug_override = excluded.has_debug_override,"
-            "  last_error = excluded.last_error,"
-            "  payload = excluded.payload,"
-            "  updated_at = excluded.updated_at,"
-            "  next_attempt_at = excluded.next_attempt_at"
-            " WHERE deliveries.queued_at IS NULL",
-            (
-                self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
-                notifier_name, state, attempts, int(is_resent_by_engine),
-                int(has_debug_override), error, stored_payload, now, now, next_attempt_at,
-            ),
-        )
-        if state == "retrying" and cursor.rowcount == 0:
-            # A retry that is not stored must never look as if it were.
-            self._conn.rollback()
-            raise RuntimeError(
-                f"Delivery {key.delivery_id}: a retry cannot be recorded for notifier "
-                f"{key.notifier_id}, whose row belongs to the trade queue"
+        with write_transaction(self._conn):
+            cursor = self._conn.execute(
+                "INSERT INTO deliveries (owner_id, relay_id, delivery_id, notifier_id,"
+                " notifier_name, state, attempts, retry_count, is_resent_by_engine,"
+                " has_debug_override, last_error, payload, created_at, updated_at,"
+                " next_attempt_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)"
+                " ON CONFLICT (owner_id, relay_id, delivery_id, notifier_id, replay_id)"
+                " DO UPDATE SET"
+                "  notifier_name = excluded.notifier_name,"
+                "  state = excluded.state,"
+                "  attempts = deliveries.attempts + excluded.attempts,"
+                "  retry_count = 0,"
+                "  is_resent_by_engine = excluded.is_resent_by_engine,"
+                "  has_debug_override = excluded.has_debug_override,"
+                "  last_error = excluded.last_error,"
+                "  payload = excluded.payload,"
+                "  updated_at = excluded.updated_at,"
+                "  next_attempt_at = excluded.next_attempt_at"
+                " WHERE deliveries.queued_at IS NULL",
+                (
+                    self._owner_id, key.relay_id, key.delivery_id, key.notifier_id,
+                    notifier_name, state, attempts, int(is_resent_by_engine),
+                    int(has_debug_override), error, stored_payload, now, now, next_attempt_at,
+                ),
             )
-        self._conn.commit()
+            if state == "retrying" and cursor.rowcount == 0:
+                # A retry that is not stored must never look as if it were.
+                raise RuntimeError(
+                    f"Delivery {key.delivery_id}: a retry cannot be recorded for notifier "
+                    f"{key.notifier_id}, whose row belongs to the trade queue"
+                )
 
     # ── Read and written by the retry worker ─────────────────────────
 
@@ -426,44 +454,78 @@ class OwnedDeliveries:
 
     # ── Read by the console ──────────────────────────────────────────
 
-    def count_deliveries_by_notifier(self, now: int) -> dict[str, NotifierDeliveryCounts]:
-        """Summarise the owner's delivery rows per notifier id.
+    def count_deliveries_by_notifier(
+        self, notifier_ids: Collection[str], now: int,
+    ) -> dict[str, NotifierDeliveryCounts]:
+        """Summarise the owner's delivery rows of each of *notifier_ids*.
 
         A notifier with no row at all is absent from the result.
+
+        An open console keeps asking for it, and the rows of a notifier grow
+        with every trade: each statement visits only the rows that it counts,
+        those that wait, or the notifier's rows of the last day.
         """
-        counts = {
-            notifier_id: (retrying or 0, recent_not_delivered or 0)
-            for notifier_id, retrying, recent_not_delivered in self._conn.execute(
-                "SELECT notifier_id,"
-                "  SUM(state = 'retrying' OR (state = 'waiting' AND failure_count > 0)),"
-                "  SUM(state = 'failed' AND is_resent_by_engine = 0 AND updated_at >= ?)"
-                " FROM deliveries WHERE owner_id = ? GROUP BY notifier_id",
-                (now - RECENT_NOT_DELIVERED_WINDOW_S, self._owner_id),
-            )
-        }
-        # With a single MAX() aggregate, SQLite takes the other selected
-        # columns from the row that holds the maximum.
-        latest = {
-            notifier_id: (_to_sent_state(state), updated_at)
-            # A waiting row that failed is shown as a retry. One that was not
-            # tried yet says nothing about the notifier.
-            for notifier_id, state, updated_at in self._conn.execute(
-                "SELECT notifier_id,"
-                "  CASE state WHEN 'waiting' THEN 'retrying' ELSE state END,"
-                "  MAX(updated_at) FROM deliveries"
-                " WHERE owner_id = ? AND state != 'skipped'"
-                "  AND NOT (state = 'waiting' AND failure_count = 0)"
-                " GROUP BY notifier_id",
-                (self._owner_id,),
-            )
-        }
+        retrying_counts = self._count_retrying_by_notifier()
         summary: dict[str, NotifierDeliveryCounts] = {}
-        for notifier_id, (retrying_count, recent_not_delivered_count) in counts.items():
-            last_state, last_at = latest.get(notifier_id, (None, None))
+        for notifier_id in notifier_ids:
+            if not self._has_rows(notifier_id):
+                continue
+            last_state, last_at = self._find_last_outcome(notifier_id) or (None, None)
             summary[notifier_id] = NotifierDeliveryCounts(
                 last_state=last_state,
                 last_at=last_at,
-                retrying_count=retrying_count,
-                recent_not_delivered_count=recent_not_delivered_count,
+                retrying_count=retrying_counts[notifier_id],
+                recent_not_delivered_count=self._count_not_delivered(
+                    notifier_id, since=now - RECENT_NOT_DELIVERED_WINDOW_S,
+                ),
             )
         return summary
+
+    def _count_retrying_by_notifier(self) -> Counter[str]:
+        """Count the ``retrying`` rows, and the ``waiting`` ones that failed, per notifier id.
+
+        Each statement names its index: for the ``GROUP BY``, SQLite would
+        rather go through every row of the owner.
+        """
+        retrying_counts: Counter[str] = Counter()
+        for statement in (
+            "SELECT notifier_id, COUNT(*) FROM deliveries INDEXED BY deliveries_by_state"
+            " WHERE state = 'retrying' AND owner_id = ? GROUP BY notifier_id",
+            "SELECT notifier_id, COUNT(*) FROM deliveries INDEXED BY deliveries_waiting"
+            " WHERE owner_id = ? AND state = 'waiting' AND failure_count > 0"
+            " GROUP BY notifier_id",
+        ):
+            for notifier_id, count in self._conn.execute(statement, (self._owner_id,)):
+                retrying_counts[notifier_id] += count
+        return retrying_counts
+
+    def _has_rows(self, notifier_id: str) -> bool:
+        (has_rows,) = self._conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM deliveries WHERE owner_id = ? AND notifier_id = ?)",
+            (self._owner_id, notifier_id),
+        ).fetchone()
+        return bool(has_rows)
+
+    def _find_last_outcome(self, notifier_id: str) -> tuple[SentDeliveryState, int] | None:
+        """Return the state and time of the last row that says how a delivery went.
+
+        A waiting row that failed is shown as a retry. One that was not tried
+        yet says nothing about the notifier.
+        """
+        row = self._conn.execute(
+            "SELECT CASE state WHEN 'waiting' THEN 'retrying' ELSE state END, updated_at"
+            f" FROM deliveries WHERE owner_id = ? AND notifier_id = ? AND {WAS_TRIED_CONDITION}"
+            " ORDER BY updated_at DESC, rowid DESC LIMIT 1",
+            (self._owner_id, notifier_id),
+        ).fetchone()
+        return None if row is None else (_to_sent_state(row[0]), row[1])
+
+    def _count_not_delivered(self, notifier_id: str, *, since: int) -> int:
+        """Count the deliveries that the relay gave up on for the notifier since then."""
+        count: int = self._conn.execute(
+            "SELECT COUNT(*) FROM deliveries"
+            " WHERE owner_id = ? AND notifier_id = ? AND updated_at >= ?"
+            "  AND state = 'failed' AND is_resent_by_engine = 0",
+            (self._owner_id, notifier_id, since),
+        ).fetchone()[0]
+        return count

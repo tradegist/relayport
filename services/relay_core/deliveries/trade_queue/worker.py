@@ -32,8 +32,14 @@ Nobody can know whether it was written, so it is sent again, and after
 ``MAX_UNANSWERED_SENDS`` in a row it is given up. A commit of step 6 that
 fails is repeated until it succeeds, while the owner stays claimed: sending
 that owner's next part first could write this one twice.
+
+A turn uses one connection to the deliveries db and one to the console db,
+each opened by the first step that needs it, in the thread of the turn, and
+closed at its end. Every write commits on its own. What follows a failure, a
+commit that is repeated or a notifier that is held back, gets a new one.
 """
 
+import contextlib
 import logging
 import math
 import sqlite3
@@ -43,6 +49,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TypeVar
 
+from relay_core.console_db.connection import share_console_db_connection
 from relay_core.encryption.stored_value import StoredValueError
 from relay_core.notifier.debug_inbox import debug_webhook_url
 from relay_core.notifier.queued_notifier import (
@@ -57,7 +64,7 @@ from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.versioned_db import SchemaVersionError
 
-from ..store import DeliveryKey, connect
+from ..store import DeliveryKey, connect, init_db, share_deliveries_connection
 from .alerts import first_failure_email, send_owner_email_if_due, tell_host_of_server_failure
 from .all_owners import (
     UNREADABLE_ERROR,
@@ -233,6 +240,10 @@ class TradeQueueWorker:
 
         Blocking (SQLite, the user's code, the destination).
         """
+        with share_deliveries_connection(), share_console_db_connection():
+            return self._take_turn()
+
+    def _take_turn(self) -> bool:
         due = self._claim_owner()
         if due is None:
             return False
@@ -278,9 +289,12 @@ class TradeQueueWorker:
             return chosen
 
     def _hold_after_unexpected_error(self, due: DueNotifier) -> None:
-        """Keep a notifier whose turn failed from being claimed again at once."""
+        """Keep a notifier whose turn failed from being claimed again at once.
+
+        On a new connection: that of the turn may be what failed.
+        """
         try:
-            with connect() as conn:
+            with contextlib.closing(init_db()) as conn:
                 queue = OwnedTradeQueue(conn, due.owner_id)
                 queue.record_notifier_failure(
                     due.notifier_id, hold_cause="server",
@@ -725,14 +739,16 @@ class TradeQueueWorker:
     def _commit_until_done(
         self, owner_id: OwnerId, commit: Callable[[OwnedTradeQueue], _ResultT],
     ) -> _ResultT:
-        """Run *commit* on a connection of its own, again and again until it succeeds.
+        """Run *commit* again and again until it succeeds.
 
-        What it records has already happened outside the relay. The owner
-        stays claimed meanwhile, so nothing else is sent for them.
+        First on the connection of the turn, then on a new one each time. What
+        it records has already happened outside the relay. The owner stays
+        claimed meanwhile, so nothing else is sent for them.
         """
+        is_first_try = True
         while True:
             try:
-                with connect() as conn:
+                with connect() if is_first_try else contextlib.closing(init_db()) as conn:
                     return commit(OwnedTradeQueue(conn, owner_id))
             except (sqlite3.Error, OSError, SchemaVersionError) as exc:
                 log.error(
@@ -740,6 +756,7 @@ class TradeQueueWorker:
                     "trying again in %g s",
                     type(exc).__name__, self._commit_retry_delay_s,
                 )
+                is_first_try = False
                 time.sleep(self._commit_retry_delay_s)
 
 

@@ -125,7 +125,9 @@ def _summarise_deliveries(
     still load, with the delivery status shown as unknown.
     """
     try:
-        counts = OwnedDeliveries(conn, owner_id).count_deliveries_by_notifier(int(time.time()))
+        counts = OwnedDeliveries(conn, owner_id).count_deliveries_by_notifier(
+            notifier_ids, int(time.time()),
+        )
     except (sqlite3.Error, OSError, SchemaVersionError):
         log.exception("Console: cannot read the deliveries db")
         return None
@@ -137,7 +139,6 @@ def _summarise_deliveries(
             notDeliveredLast24hCount=count.recent_not_delivered_count,
         )
         for notifier_id, count in counts.items()
-        if notifier_id in notifier_ids
     }
 
 

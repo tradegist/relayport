@@ -30,6 +30,7 @@ _OWNER = OwnerId("a" * 32)
 _OTHER_OWNER = OwnerId("b" * 32)
 
 _NOW = 1_800_000_000
+_NOTIFIER_IDS = ("n1", "n2")
 
 
 def _key(delivery_id: str = "d1", notifier_id: str = "n1", relay_id: RelayId = _IBKR) -> DeliveryKey:
@@ -327,15 +328,21 @@ class TestRecordRetryOutcome(_StoreTestCase):
 
 class TestCountByNotifier(_StoreTestCase):
     def test_empty_db(self) -> None:
-        self.assertEqual(self.deliveries.count_deliveries_by_notifier(_NOW), {})
+        self.assertEqual(self.deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW), {})
 
     def test_last_state_is_the_most_recently_updated_row(self) -> None:
         self._record(_key("d1", "n1"), state="failed", error="HTTP 500", now=_NOW - 100)
         self._record(_key("d2", "n1"), state="delivered", now=_NOW - 10)
-        counts = self.deliveries.count_deliveries_by_notifier(_NOW)["n1"]
+        counts = self.deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW)["n1"]
         self.assertEqual((counts.last_state, counts.last_at), ("delivered", _NOW - 10))
         self.assertEqual(counts.retrying_count, 0)
         self.assertEqual(counts.recent_not_delivered_count, 1)
+
+    def test_last_state_is_that_of_the_last_row_when_two_end_in_the_same_second(self) -> None:
+        for delivery_id, state in (("first", "failed"), ("second", "delivered")):
+            self._record(_key(delivery_id), state=state)
+        counts = self.deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW)["n1"]
+        self.assertEqual(counts.last_state, "delivered")
 
     def test_counts_retrying_and_only_recent_failures(self) -> None:
         old = _NOW - RECENT_NOT_DELIVERED_WINDOW_S - 1
@@ -344,7 +351,7 @@ class TestCountByNotifier(_StoreTestCase):
         self._record(_key("d3", "n1"), state="retrying", now=_NOW - 3)
         self._record(_key("d4", "n1"), state="retrying", now=_NOW - 2)
         self._record(_key("d5", "n2"), state="delivered", now=_NOW - 1)
-        counts = self.deliveries.count_deliveries_by_notifier(_NOW)
+        counts = self.deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW)
         self.assertEqual(counts["n1"].retrying_count, 2)
         self.assertEqual(counts["n1"].recent_not_delivered_count, 1)
         self.assertEqual(counts["n1"].last_state, "retrying")
@@ -355,14 +362,14 @@ class TestCountByNotifier(_StoreTestCase):
         """Its trades may be delivered later under another delivery id."""
         self._record(_key("d1", "n1"), state="failed", error="HTTP 503",
                      now=_NOW - 5, is_resent_by_engine=True)
-        counts = self.deliveries.count_deliveries_by_notifier(_NOW)["n1"]
+        counts = self.deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW)["n1"]
         self.assertEqual(counts.last_state, "failed")
         self.assertEqual(counts.recent_not_delivered_count, 0)
 
     def test_engine_resend_that_ends_up_abandoned_is_counted(self) -> None:
         self._record(state="failed", error="HTTP 503", now=_NOW - 50, is_resent_by_engine=True)
         self._record(state="failed", error="HTTP 400", now=_NOW - 5)
-        counts = self.deliveries.count_deliveries_by_notifier(_NOW)["n1"]
+        counts = self.deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW)["n1"]
         self.assertEqual(counts.recent_not_delivered_count, 1)
 
     def test_skipped_rows_do_not_count_as_the_last_delivery(self) -> None:
@@ -373,7 +380,7 @@ class TestCountByNotifier(_StoreTestCase):
         self.deliveries.record_skipped(
             _key("d2", "n2"), notifier_name="n", now=_NOW - 1,
         )
-        counts = self.deliveries.count_deliveries_by_notifier(_NOW)
+        counts = self.deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW)
         self.assertEqual((counts["n1"].last_state, counts["n1"].last_at), ("delivered", _NOW - 100))
         self.assertEqual((counts["n2"].last_state, counts["n2"].last_at), (None, None))
 
@@ -444,9 +451,9 @@ class TestRowsOfAnotherOwner(_StoreTestCase):
         self.assertEqual(self.others_deliveries.get_retry_payload(_KEY), '{"p":1}')
 
     def test_summary_does_not_count_them(self) -> None:
-        self.assertEqual(self.deliveries.count_deliveries_by_notifier(_NOW), {})
+        self.assertEqual(self.deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW), {})
         self._record(_key("d2"), state="delivered", now=_NOW - 10)
-        counts = self.deliveries.count_deliveries_by_notifier(_NOW)["n1"]
+        counts = self.deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW)["n1"]
         self.assertEqual((counts.last_state, counts.retrying_count), ("delivered", 0))
-        others = self.others_deliveries.count_deliveries_by_notifier(_NOW)["n1"]
+        others = self.others_deliveries.count_deliveries_by_notifier(_NOTIFIER_IDS, _NOW)["n1"]
         self.assertEqual((others.last_state, others.retrying_count), ("retrying", 1))

@@ -29,6 +29,14 @@
 		-Server
 	}
 
+	# The bundle is over a megabyte without it. Here and not in the public
+	# Caddy, which passes the answers on as they come: nothing is compressed
+	# twice, and the API answers, which do not come through here, are not
+	# compressed. They hold webhook addresses next to names that other people
+	# can change, and the size of a compressed answer can give such an address
+	# away (the BREACH attack).
+	encode zstd gzip
+
 	handle_path /console/* {
 		root * /srv/console
 

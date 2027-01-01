@@ -1,6 +1,7 @@
 """Unit tests for one request to Google and what its answer means."""
 
 import json
+import ssl
 import unittest
 import unittest.mock
 from collections.abc import Callable, Iterator
@@ -27,6 +28,7 @@ from integrations.google.http_client import (
     send_to_google,
 )
 from integrations.google.test_support import drive_error, sheets_error
+from relay_core.tls_context import get_tls_context
 
 _URL = "https://www.googleapis.com/drive/v3/files/secret-file-id"
 
@@ -160,6 +162,19 @@ class TestSendToGoogle(unittest.TestCase):
             self.assertIsNotNone(client.timeout.connect)
             self.assertIsNotNone(client.timeout.read)
             self.assertIsNotNone(client.timeout.write)
+
+    def test_requests_build_one_tls_context_and_follow_no_redirect(self) -> None:
+        get_tls_context.cache_clear()
+        self.addCleanup(get_tls_context.cache_clear)
+        with unittest.mock.patch(
+            "ssl.create_default_context", wraps=ssl.create_default_context,
+        ) as build:
+            for _ in range(3):
+                answer = self._send(
+                    lambda _: httpx.Response(302, headers={"Location": "https://example.com"}),
+                )
+                self.assertEqual(answer.status, 302)
+        self.assertEqual(build.call_count, 1)
 
     def test_timeouts_of_one_request_stay_within_its_deadline(self) -> None:
         for deadline_s in (4.0, 20.0, 60.0):

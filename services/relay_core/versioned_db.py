@@ -8,14 +8,19 @@ never read with the wrong idea of what its rows mean.
 SQLite leaves what was deleted or overwritten in the file and in its -wal
 file. ``remove_deleted_content`` removes it from both.
 
-Threading: a ``sqlite3.Connection`` is never shared across threads. Every
-caller opens its own connection inside the thread that uses it.
+Threading: a ``sqlite3.Connection`` is never shared across threads. It is
+opened inside the thread that uses it. Within one thread, the steps of one
+piece of work can use the same one: see ``VersionedDbConnections``.
 """
 
 import contextlib
+import logging
 import sqlite3
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
+
+log = logging.getLogger("versioned_db")
 
 
 class SchemaVersionError(Exception):
@@ -132,6 +137,110 @@ def open_versioned_db(
         conn.close()
         raise
     return conn
+
+
+@contextlib.contextmanager
+def write_transaction(conn: sqlite3.Connection) -> Iterator[None]:
+    """One transaction that holds the write lock from its start. Commits at the end.
+
+    Nothing of it stays open when it fails, at its commit either: the next
+    write on the same connection can neither commit it nor be refused for it.
+    """
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+class _SharedConnection:
+    """The connection that one thread uses for one piece of work."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        # None until the first use: work that needs no database opens none.
+        self.conn: sqlite3.Connection | None = None
+        self.is_damaged = False
+
+    def can_be_lent(self, path: str) -> bool:
+        """False while a transaction is open on it: a second user could commit it."""
+        if path != self.path or self.is_damaged:
+            return False
+        return self.conn is None or not self.conn.in_transaction
+
+
+class VersionedDbConnections:
+    """The connections to one kind of file. One per database module.
+
+    ``connect`` opens a connection for its block and closes it afterwards.
+    Inside ``share_in_thread``, it lends the thread's shared connection
+    instead, which the first ``connect`` opens and the end of the sharing
+    closes. What a block sees is the same either way: no transaction is open
+    at its start, and what it did not commit is rolled back at its end.
+    """
+
+    def __init__(
+        self, open_db: Callable[[str], sqlite3.Connection], get_path: Callable[[], str],
+    ) -> None:
+        self._open_db = open_db
+        self._get_path = get_path
+        # Per thread, so a connection can never reach another one.
+        self._of_thread = threading.local()
+
+    def _get_shared(self) -> _SharedConnection | None:
+        shared: _SharedConnection | None = getattr(self._of_thread, "shared", None)
+        return shared
+
+    @contextlib.contextmanager
+    def connect(self, db_path: str | None = None) -> Iterator[sqlite3.Connection]:
+        """Give a connection for the length of the block, in the current thread."""
+        path = db_path or self._get_path()
+        shared = self._get_shared()
+        if shared is None or not shared.can_be_lent(path):
+            with contextlib.closing(self._open_db(path)) as conn:
+                yield conn
+            return
+        if shared.conn is None:
+            shared.conn = self._open_db(path)
+        try:
+            yield shared.conn
+        finally:
+            _roll_back_what_is_open(shared)
+
+    @contextlib.contextmanager
+    def share_in_thread(self) -> Iterator[None]:
+        """Have every ``connect`` of this thread use one connection during the block.
+
+        For blocking code that runs in one thread from start to end. Never
+        around an ``await``: another task of the event loop's thread would be
+        lent the same connection. Inside another sharing it changes nothing.
+        """
+        if self._get_shared() is not None:
+            yield
+            return
+        shared = _SharedConnection(self._get_path())
+        self._of_thread.shared = shared
+        try:
+            yield
+        finally:
+            self._of_thread.shared = None
+            if shared.conn is not None:
+                shared.conn.close()
+
+
+def _roll_back_what_is_open(shared: _SharedConnection) -> None:
+    if shared.conn is None or not shared.conn.in_transaction:
+        return
+    try:
+        shared.conn.rollback()
+    except sqlite3.Error as exc:
+        # Closing it ends the transaction, whose lock would keep out every other
+        # connection. Whoever still holds it gets a ``sqlite3.ProgrammingError``.
+        shared.is_damaged = True
+        shared.conn.close()
+        log.error("A shared database connection cannot be rolled back (%s)", type(exc).__name__)
 
 
 @contextlib.contextmanager

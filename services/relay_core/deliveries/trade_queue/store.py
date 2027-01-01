@@ -20,11 +20,10 @@ The steps that decide whether a trade is lost or written twice:
     record_part_written — deletes the part and counts its trades, together.
 """
 
-import contextlib
 import json
 import sqlite3
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args, overload
 
@@ -40,10 +39,10 @@ from relay_core.encryption.stored_value import (
 )
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
-from relay_core.versioned_db import overwrite_deleted_content
+from relay_core.versioned_db import overwrite_deleted_content, write_transaction
 from shared import RelayName, Trade
 
-from ..store import DeliveryKey
+from ..store import WAS_TRIED_CONDITION, DeliveryKey
 from .code_error import CodeErrorDetail, SavedCodeError, code_error_detail_from_json
 from .limits import (
     MAX_PART_BYTES,
@@ -109,18 +108,6 @@ def code_error_place(owner_id: OwnerId, notifier_id: str) -> StoredValuePlace:
         table="trade_queue_notifiers", column="code_error", owner_id=owner_id,
         row_key=(notifier_id,),
     )
-
-
-@contextlib.contextmanager
-def write_transaction(conn: sqlite3.Connection) -> Iterator[None]:
-    """One transaction that holds the write lock from its start. Commits at the end."""
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        yield
-    except BaseException:
-        conn.rollback()
-        raise
-    conn.commit()
 
 
 @dataclass(frozen=True, slots=True)
@@ -699,7 +686,10 @@ class OwnedTradeQueue:
                 failure_count, queued_at, keep_until,
             ) in self._conn.execute(
                 "SELECT relay_id, delivery_id, replay_id, notifier_name, has_debug_override,"
-                "  failure_count, queued_at, keep_until FROM deliveries"
+                "  failure_count, queued_at, keep_until"
+                # In the order that is asked for. Without its name, SQLite
+                # sorts the due rows of every owner.
+                " FROM deliveries INDEXED BY deliveries_waiting"
                 " WHERE owner_id = ? AND notifier_id = ? AND state = 'waiting'"
                 "  AND next_attempt_at <= ? AND keep_until > ?"
                 " ORDER BY queued_at, rowid LIMIT ?",
@@ -1090,11 +1080,17 @@ class OwnedTradeQueue:
         while it holds the notifier back: ``try_at_once`` ends it before
         anything is tried.
 
+        An open console keeps asking for it, so neither statement walks the
+        rows of a notifier that has no problem or is paused. The first names
+        its index: in one by time, the delivered rows come before the one it
+        looks for.
+
         Raises:
             StoredValueError: When what is stored cannot be read.
         """
         waiting = self._conn.execute(
-            "SELECT relay_id, delivery_id, replay_id, last_error, updated_at FROM deliveries"
+            "SELECT relay_id, delivery_id, replay_id, last_error, updated_at"
+            " FROM deliveries INDEXED BY deliveries_waiting"
             " WHERE owner_id = ? AND notifier_id = ? AND state = 'waiting' AND failure_count > 0"
             " ORDER BY updated_at DESC, rowid DESC LIMIT 1",
             (self._owner_id, notifier_id),
@@ -1110,7 +1106,8 @@ class OwnedTradeQueue:
             )
         ended = self._conn.execute(
             "SELECT state, last_error, updated_at FROM deliveries"
-            " WHERE owner_id = ? AND notifier_id = ? AND state IN ('delivered', 'failed')"
+            f" WHERE owner_id = ? AND notifier_id = ? AND {WAS_TRIED_CONDITION}"
+            "  AND state IN ('delivered', 'failed')"
             " ORDER BY updated_at DESC, rowid DESC LIMIT 1",
             (self._owner_id, notifier_id),
         ).fetchone()

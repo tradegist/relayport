@@ -15,6 +15,14 @@ function dropUserData(queryClient: QueryClient): void {
   });
 }
 
+/** Have everything that was read under an earlier session read again when it is shown. */
+function markUserDataOutOfDate(queryClient: QueryClient): void {
+  void queryClient.invalidateQueries({
+    predicate: (query) => query.queryKey[0] !== SESSION_KEY[0],
+    refetchType: "none",
+  });
+}
+
 /** Record who is signed in. The data of anyone else is dropped. */
 function recordDataOwner(queryClient: QueryClient, session: SessionResponse): void {
   if (queryClient.getQueryData<string>(DATA_OWNER_KEY) !== session.userId) {
@@ -49,6 +57,8 @@ export function useLogin() {
     mutationFn: (body: LoginRequest) => apiRequest<SessionResponse>("POST", "/session", body),
     onSuccess: (session) => {
       recordDataOwner(queryClient, session);
+      // A form that waited behind the sign-in can come back hours later.
+      markUserDataOutOfDate(queryClient);
       queryClient.setQueryData(SESSION_KEY, session);
     },
   });

@@ -441,7 +441,7 @@ class GoogleConnections:
     ) -> str:
         """Get a new access token from Google. The caller holds the account's lock.
 
-        The db is closed while Google is asked.
+        No transaction is open while Google is asked.
         """
         self._get_working_connection(owner_id, connection_id)
         with connect() as conn:

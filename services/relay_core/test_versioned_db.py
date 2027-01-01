@@ -1,17 +1,22 @@
 """Unit tests for SQLite files that carry a schema version."""
 
+import contextlib
 import sqlite3
 import stat
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from pathlib import Path
+from typing import Any
 
 from relay_core.versioned_db import (
     DeletedContentError,
     SchemaVersionError,
+    VersionedDbConnections,
     open_versioned_db,
     remove_deleted_content,
+    write_transaction,
 )
 
 _DESCRIPTION = "The test db"
@@ -144,6 +149,178 @@ class TestRemoveDeletedContent(_TempDirTestCase):
         with self.assertRaisesRegex(DeletedContentError, _DESCRIPTION) as ctx:
             remove_deleted_content(writer, file_description=_DESCRIPTION)
         self.assertNotIn(str(self.dir), str(ctx.exception))
+
+
+class TestVersionedDbConnections(_TempDirTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.opened: list[sqlite3.Connection] = []
+        self.connections = VersionedDbConnections(self._open_and_keep, lambda: str(self.path))
+
+    def _open_and_keep(self, path: str) -> sqlite3.Connection:
+        conn = open_versioned_db(
+            Path(path), schema_version=3, create_schema=_create_schema,
+            file_description=_DESCRIPTION,
+        )
+        self.opened.append(conn)
+        return conn
+
+    def _names(self) -> list[str]:
+        with contextlib.closing(sqlite3.connect(str(self.path))) as conn:
+            return [name for (name,) in conn.execute("SELECT name FROM things ORDER BY name")]
+
+    def _assert_closed(self, conn: sqlite3.Connection) -> None:
+        with self.assertRaises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+
+    def test_each_block_has_its_own_connection(self) -> None:
+        with self.connections.connect() as first, self.connections.connect() as second:
+            self.assertIsNot(first, second)
+        for conn in (first, second):
+            self._assert_closed(conn)
+
+    def test_blocks_of_a_sharing_use_one_connection_closed_at_its_end(self) -> None:
+        with self.connections.share_in_thread():
+            with self.connections.connect() as first, self.connections.connect() as nested:
+                self.assertIs(nested, first)
+            with self.connections.connect() as second:
+                self.assertIs(second, first)
+        self._assert_closed(first)
+        with self.connections.connect() as after:
+            self.assertIsNot(after, first)
+
+    def test_sharing_that_needs_no_database_opens_none(self) -> None:
+        with self.connections.share_in_thread():
+            pass
+        self.assertEqual(self.opened, [])
+        self.assertFalse(self.path.exists())
+
+    def test_sharing_inside_another_goes_on_after_it(self) -> None:
+        with self.connections.share_in_thread():
+            with self.connections.share_in_thread(), self.connections.connect():
+                pass
+            with self.connections.connect() as conn:
+                conn.execute("SELECT 1")
+        self.assertEqual(len(self.opened), 1)
+
+    def test_what_a_block_did_not_commit_is_rolled_back(self) -> None:
+        with self.connections.share_in_thread():
+            with self.connections.connect() as conn:
+                conn.execute("INSERT INTO things VALUES ('left open')")
+            with self.connections.connect() as conn:
+                self.assertFalse(conn.in_transaction)
+                conn.execute("INSERT INTO things VALUES ('committed')")
+                conn.commit()
+        self.assertEqual(self._names(), ["committed"])
+
+    def test_block_inside_a_transaction_has_its_own_connection(self) -> None:
+        """Lent the same one, it could commit what the outer block did not finish."""
+        with self.connections.share_in_thread(), self.connections.connect() as outer:
+            outer.execute("BEGIN IMMEDIATE")
+            outer.execute("INSERT INTO things VALUES ('unfinished')")
+            with self.connections.connect() as inner:
+                self.assertIsNot(inner, outer)
+                self.assertEqual(inner.execute("SELECT name FROM things").fetchall(), [])
+            self.assertTrue(outer.in_transaction)
+            outer.rollback()
+
+    def test_another_file_has_its_own_connection(self) -> None:
+        with self.connections.share_in_thread(), self.connections.connect() as conn:
+            other_path = str(self.dir / "other.sqlite")
+            with self.connections.connect(other_path) as other:
+                self.assertIsNot(other, conn)
+            self._assert_closed(other)
+
+    def test_another_thread_never_gets_the_connection(self) -> None:
+        in_thread: list[sqlite3.Connection] = []
+
+        def use_in_thread() -> None:
+            with self.connections.connect() as conn:
+                conn.execute("SELECT 1")
+                in_thread.append(conn)
+
+        with self.connections.share_in_thread(), self.connections.connect() as conn:
+            thread = threading.Thread(target=use_in_thread)
+            thread.start()
+            thread.join(5)
+        self.assertEqual(len(in_thread), 1)
+        self.assertIsNot(in_thread[0], conn)
+
+    def test_block_sees_what_another_connection_committed_meanwhile(self) -> None:
+        with self.connections.share_in_thread():
+            with self.connections.connect() as conn:
+                self.assertEqual(conn.execute("SELECT name FROM things").fetchall(), [])
+            with contextlib.closing(sqlite3.connect(str(self.path))) as other:
+                other.execute("INSERT INTO things VALUES ('a')")
+                other.commit()
+            with self.connections.connect() as conn:
+                self.assertEqual(conn.execute("SELECT name FROM things").fetchall(), [("a",)])
+
+    def test_file_that_could_not_be_opened_is_tried_by_the_next_block(self) -> None:
+        with self.connections.share_in_thread():
+            with unittest.mock.patch(
+                "sqlite3.connect", side_effect=sqlite3.OperationalError("unable to open"),
+            ), self.assertRaises(sqlite3.OperationalError), self.connections.connect():
+                pass
+            with self.connections.connect() as conn:
+                conn.execute("SELECT 1")
+
+    def test_connection_that_cannot_be_rolled_back_is_closed_and_replaced(self) -> None:
+        class _NoRollback(sqlite3.Connection):
+            def rollback(self) -> None:
+                raise sqlite3.OperationalError("disk I/O error")
+
+        def connect_without_rollback(path: str, **options: Any) -> sqlite3.Connection:
+            return _REAL_CONNECT(path, factory=_NoRollback, **options)
+
+        self._open().close()
+        with self.connections.share_in_thread():
+            with unittest.mock.patch("sqlite3.connect", connect_without_rollback), \
+                 self.assertLogs("versioned_db", level="ERROR"), \
+                 self.connections.connect() as damaged:
+                damaged.execute("BEGIN IMMEDIATE")
+            self._assert_closed(damaged)
+            # The write lock of the one that was closed is free.
+            with self.connections.connect() as conn, write_transaction(conn):
+                conn.execute("INSERT INTO things VALUES ('a')")
+        self.assertEqual(self._names(), ["a"])
+
+
+class TestWriteTransaction(_TempDirTestCase):
+    def test_commits_at_its_end(self) -> None:
+        conn = self._open()
+        with write_transaction(conn):
+            conn.execute("INSERT INTO things VALUES ('a')")
+        self.assertFalse(conn.in_transaction)
+        self.assertEqual(self._open().execute("SELECT name FROM things").fetchall(), [("a",)])
+
+    def test_failure_leaves_nothing_open(self) -> None:
+        conn = self._open()
+        with self.assertRaises(ValueError), write_transaction(conn):
+            conn.execute("INSERT INTO things VALUES ('a')")
+            raise ValueError
+        self.assertFalse(conn.in_transaction)
+        self.assertEqual(conn.execute("SELECT name FROM things").fetchall(), [])
+
+    def test_commit_that_fails_leaves_nothing_that_a_later_write_would_commit(self) -> None:
+        class _FailsToCommitOnce(sqlite3.Connection):
+            must_fail = False
+
+            def commit(self) -> None:
+                if self.must_fail:
+                    self.must_fail = False
+                    raise sqlite3.OperationalError("disk is full")
+                super().commit()
+
+        self._open().close()
+        conn = sqlite3.connect(str(self.path), factory=_FailsToCommitOnce)
+        self.addCleanup(conn.close)
+        conn.must_fail = True
+        with self.assertRaises(sqlite3.OperationalError), write_transaction(conn):
+            conn.execute("INSERT INTO things VALUES ('lost')")
+        with write_transaction(conn):
+            conn.execute("INSERT INTO things VALUES ('kept')")
+        self.assertEqual(conn.execute("SELECT name FROM things").fetchall(), [("kept",)])
 
 
 if __name__ == "__main__":

@@ -693,9 +693,9 @@ Eight files outside the three database packages (`console_db/`, the deliveries s
 
 **Why no abstraction layer now.**
 
-- The easy part is small and can be done at any time: closing those leaks (callers get a store, not a connection, and catch a store error), and the SQL dialect. The SQLite-only constructs are few: `INSERT OR IGNORE` and `INSERT OR REPLACE` (14 uses), `BEGIN IMMEDIATE` (6), ordering by `rowid`, a prefix `LIKE` in dedup, and two aggregate shortcuts in the delivery summary.
+- The easy part is small and can be done at any time: closing those leaks (callers get a store, not a connection, and catch a store error), and the SQL dialect. The SQLite-only constructs are few: `INSERT OR IGNORE` and `INSERT OR REPLACE` (14 uses), `BEGIN IMMEDIATE` (6), ordering by `rowid`, a prefix `LIKE` in dedup, and index names in some statements (`INDEXED BY`).
 - The hard part is not SQL, and no layer written today would hide it:
-  - **Connections.** Every operation opens its own connection inside a worker thread, which costs nothing with a local file. Postgres needs a pool.
+  - **Connections.** An operation opens its own connection inside a worker thread, or shares one with the other steps of the same dispatch or turn of the queue, which costs little with a local file. Postgres needs a pool.
   - **Failure in the delivery path.** Mark-after-notify assumes the mark almost never fails. With a database over the network, a timeout between the send and the mark is a normal event, and each one is a duplicate webhook. That changes engine logic, not only the store.
   - **Locking.** `BEGIN IMMEDIATE` takes one writer lock for the whole file. The admin's creation, the env import and a key change rely on it.
   - **Schema versions.** `versioned_db.py` is built on a SQLite feature, `PRAGMA user_version`.

@@ -29,6 +29,7 @@ from relay_core.deliveries.trade_queue.test_support import (
     RecordingQueuedNotifier,
     make_trade,
     make_trades,
+    record_database_work,
     send_failure,
 )
 from relay_core.deliveries.trade_queue.worker import (
@@ -692,6 +693,34 @@ class TestCommitThatFails(_WorkerTestCase):
         with patch.object(OwnedTradeQueue, "end_send", fail_first):
             self.worker.work_once()
         self.assertEqual(self.parts(key)[0]["unanswered_send_count"], 0)
+
+    def test_commit_is_repeated_on_a_new_connection_each_time(self) -> None:
+        self.queue(self.notifier, make_trades(2))
+        used: list[sqlite3.Connection] = []
+        real = OwnedTradeQueue.record_part_written
+
+        def fail_twice(
+            own: OwnedTradeQueue, key: DeliveryKey, part_number: int, *, now: int,
+        ) -> bool:
+            used.append(own._conn)
+            if len(used) < 3:
+                raise sqlite3.OperationalError("disk I/O error")
+            return real(own, key, part_number, now=now)
+
+        with patch.object(OwnedTradeQueue, "record_part_written", fail_twice), \
+             record_database_work() as work:
+            self.worker.work_once()
+        self.assertEqual(len({id(conn) for conn in used}), 3)
+        self.assertEqual(work.opened_files, ["deliveries.sqlite"] * 3)
+        self.assertEqual(self.count_rows("trade_queue_parts"), 0)
+
+    def test_notifier_is_held_back_on_another_connection_than_the_one_that_failed(self) -> None:
+        self.queue(self.notifier, make_trades(2))
+        with patch.object(
+            OwnedTradeQueue, "list_due_deliveries", side_effect=sqlite3.DatabaseError("damaged"),
+        ), record_database_work() as work:
+            self.worker.work_once()
+        self.assertEqual(work.opened_files, ["deliveries.sqlite"] * 2)
 
     def test_turn_that_fails_unexpectedly_does_not_spin(self) -> None:
         key = self.queue(self.notifier, make_trades(2))

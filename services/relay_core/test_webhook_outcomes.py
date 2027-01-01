@@ -49,6 +49,7 @@ from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.records import build_notifier, record_from_row, row_from_record
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
+from relay_core.tls_context import get_tls_context
 from shared import BuySell, Fill, Trade
 
 _IBKR = RelayId("ibkr")
@@ -267,6 +268,7 @@ class TestRequest(_OutcomeTestCase):
                 "X-Custom": "header-value",
             },
             "timeout": httpx.Timeout(10.0, read=30.0),
+            "verify": get_tls_context(),
         })
         self.assertEqual(json.loads(body)["data"][0]["volume"], -2.0)
 

@@ -1,3 +1,4 @@
+import type { Query } from "@tanstack/react-query";
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 
 import { isApiError } from "../client";
@@ -5,6 +6,24 @@ import { SESSION_KEY } from "./session";
 
 /** How often the dashboard re-reads its data while nothing is being edited. */
 export const REFRESH_INTERVAL_MS = 20_000;
+
+/**
+ * When a list of the dashboard is read again by itself: every *intervalMs*,
+ * when the tab is shown, and when a component that uses it mounts. TanStack
+ * Query skips the interval while the tab is hidden.
+ *
+ * *paused*: a form is open. Nothing is read again under it, its opening
+ * included, so that a refresh cannot change what the operator is editing.
+ * What was never read is loaded all the same (a link to a form), and so is
+ * what was invalidated while nothing showed it (a new sign-in).
+ */
+export function refreshOptions({ paused, intervalMs }: { paused: boolean; intervalMs: number }) {
+  return {
+    refetchInterval: paused ? (false as const) : intervalMs,
+    refetchOnWindowFocus: !paused,
+    refetchOnMount: (query: Pick<Query, "state">) => !paused || query.state.isInvalidated,
+  };
+}
 
 /**
  * Build the app's query client.

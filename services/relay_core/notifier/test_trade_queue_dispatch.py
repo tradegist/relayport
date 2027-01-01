@@ -35,6 +35,7 @@ from relay_core.deliveries.trade_queue.test_support import (
     make_payload,
     make_trade,
     make_trades,
+    record_database_work,
     send_failure,
 )
 from relay_core.notifier import (
@@ -294,10 +295,78 @@ class TestCommitThatFails(_DispatchTestCase):
         self.assertEqual(self.count_rows("trade_queue_parts"), 0)
 
 
+class TestSharedConnection(_DispatchTestCase):
+    """The recorder, the queue and a direct send of one dispatch use one connection."""
+
+    def _add_failure(self, event: str, condition: str = "1") -> None:
+        """Have SQLite refuse the writes that *event* and *condition* describe."""
+        with connect() as conn:
+            conn.execute(
+                f"CREATE TRIGGER fail {event} WHEN {condition}"
+                " BEGIN SELECT RAISE(ABORT, 'ZZ-ERROR-MESSAGE'); END"
+            )
+            conn.commit()
+
+    def test_payload_opens_one(self) -> None:
+        zero_days = RecordingQueuedNotifier("q0", keep_unsent_days=0)
+        paused = [PausedNotifier(id="p1", name="Paused")]
+        cases: dict[str, list[BaseNotifier]] = {
+            "webhook": [self.webhook],
+            "queue": [self.queued],
+            "direct send": [zero_days],
+            "all": [self.webhook, self.queued, zero_days],
+        }
+        for case, notifiers in cases.items():
+            with self.subTest(case), record_database_work() as work:
+                self._notify(
+                    notifiers, make_payload(make_trade(exec_ids=[case])), paused=paused,
+                )
+                self.assertEqual(work.opened_files, ["deliveries.sqlite"])
+
+    def test_queue_opens_its_own_when_the_recorder_has_none(self) -> None:
+        with patch(
+            "relay_core.deliveries.recorder.connect",
+            side_effect=sqlite3.OperationalError("unable to open"),
+        ), record_database_work() as work:
+            self._notify([self.queued])
+        self.assertEqual(work.opened_files, ["deliveries.sqlite"])
+        self.assertEqual(self._states(), {"q1": "waiting"})
+
+    def test_record_that_fails_does_not_spoil_the_commit_to_the_queue(self) -> None:
+        for case, event, condition in (
+            ("delivered", "AFTER INSERT ON deliveries", "NEW.state = 'delivered'"),
+            ("skipped", "AFTER INSERT ON deliveries", "NEW.state = 'skipped'"),
+        ):
+            with self.subTest(case):
+                self._add_failure(event, condition)
+                self._notify(
+                    [self.webhook, self.queued], make_payload(make_trade(exec_ids=[case])),
+                    paused=[PausedNotifier(id="p1", name="Paused")],
+                )
+                with connect() as conn:
+                    conn.execute("DROP TRIGGER fail")
+                    states = dict(conn.execute("SELECT notifier_id, state FROM deliveries"))
+                    conn.execute("DELETE FROM deliveries")
+                    conn.commit()
+                expected = {"w1": "delivered", "p1": "skipped", "q1": "waiting"}
+                del expected[{"delivered": "w1", "skipped": "p1"}[case]]
+                self.assertEqual(states, expected)
+
+    def test_queue_write_that_fails_halfway_is_not_committed_by_the_record_after_it(self) -> None:
+        """The failed webhook is recorded after it, on the same connection."""
+        self._add_failure("AFTER INSERT ON trade_queue_parts")
+        self.webhook.errors = [rejected_with(503)]
+        with self.assertRaises(TradesNotQueuedError):
+            self._notify([self.webhook, self.queued])
+        self.assertEqual(self._states(), {"w1": "failed"})
+        for table in ("trade_queue_parts", "trade_queue_seen_trades"):
+            self.assertEqual(self.count_rows(table), 0)
+
+
 class TestQueueThatCannotBeRead(_DispatchTestCase):
     def test_deliveries_db_that_cannot_be_opened(self) -> None:
         with patch(
-            "relay_core.deliveries.trade_queue.queueing.init_db",
+            "relay_core.deliveries.trade_queue.queueing.connect",
             side_effect=sqlite3.OperationalError("unable to open /a/path"),
         ), self.assertRaises(TradesNotQueuedError) as raised:
             self._notify([self.queued, self.webhook])
