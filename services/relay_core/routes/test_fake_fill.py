@@ -329,7 +329,7 @@ class TestFakeFillOutsideDebugMode(_FakeFillTestCase):
 
 
 class TestFakeFillRouteOfTheServer(unittest.IsolatedAsyncioTestCase):
-    async def _has_route(self, start: Callable[[], Awaitable[None]]) -> bool:
+    async def _has_route(self, start: Callable[[], Awaitable[web.Application]]) -> bool:
         with patch.dict(os.environ, {"WEB_CONSOLE_ENABLED": "false"}), \
              patch("relay_core.routes.web.AppRunner") as runner, \
              patch("relay_core.routes.web.TCPSite") as site:

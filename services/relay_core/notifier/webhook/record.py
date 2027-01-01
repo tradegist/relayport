@@ -37,6 +37,8 @@ def webhook_record_from_row(row: NotifierRow) -> WebhookRecord:
         secrets=WebhookSecrets.model_validate_json(row.secrets_json),
         created_at=row.created_at,
         updated_at=row.updated_at,
+        turned_on_at=row.turned_on_at,
+        relayport_pause=row.relayport_pause,
     )
 
 

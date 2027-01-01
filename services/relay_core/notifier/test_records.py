@@ -40,6 +40,7 @@ def _record(**overrides: Any) -> WebhookRecord:
         secrets=WebhookSecrets(secret=_LONG_SECRET),
         created_at=_NOW,
         updated_at=_NOW,
+        turned_on_at=None, relayport_pause=None,
     )
     return dataclasses.replace(base, **overrides)
 
@@ -89,6 +90,7 @@ class TestRowConversion(unittest.TestCase):
             settings_json=WebhookSettings(url=_URL).model_dump_json(),
             secrets_json=WebhookSecrets(secret="s").model_dump_json(),
             created_at=_NOW, updated_at=_NOW,
+            turned_on_at=None, relayport_pause=None,
         )
         self.assertEqual(record_from_row(row).relays, ["ibkr", "not-running"])
 

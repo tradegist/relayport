@@ -88,9 +88,12 @@ export function makeGoogleSheetNotifier(
       sandboxCode: "return [[trade.symbol]];",
       keepUnsentDays: 30,
     },
+    turnedOnAt: "2026-01-01T00:00:00Z",
     lastProblem: null,
     waitingTradeCount: 0,
     limitWait: null,
+    pausedByRelayPort: null,
+    pausesAt: null,
     createdAt: "2026-01-01T00:00:00Z",
     updatedAt: "2026-01-01T00:00:00Z",
     ...overrides,
@@ -193,7 +196,7 @@ export class FakeApi {
    * answer shows it. Nothing by default: the try shows no outcome in time.
    */
   outcomeOfTry: Partial<
-    Pick<GoogleSheetNotifier, "lastProblem" | "waitingTradeCount" | "limitWait">
+    Pick<GoogleSheetNotifier, "lastProblem" | "waitingTradeCount" | "limitWait" | "pausesAt">
   > = {};
   readonly calls: Call[] = [];
   private readonly canned = new Map<string, Canned>();
@@ -541,7 +544,18 @@ export class FakeApi {
         patch.type === "google_sheet" && patch.settings !== undefined
           ? this.toSheetSettings(patch.settings as GoogleSheetNotifier["settings"])
           : existing.settings;
-      return { ...existing, ...shared, settings };
+      // Only turning it on ends a pause by RelayPort, the time of one to come and the
+      // problem from before.
+      const isTurnedOn = shared.enabled && !existing.enabled;
+      return {
+        ...existing,
+        ...shared,
+        settings,
+        turnedOnAt: isTurnedOn ? shared.updatedAt : existing.turnedOnAt,
+        lastProblem: isTurnedOn ? null : existing.lastProblem,
+        pausedByRelayPort: isTurnedOn ? null : existing.pausedByRelayPort,
+        pausesAt: shared.enabled && !isTurnedOn ? existing.pausesAt : null,
+      };
     }
     if (patch.type !== "webhook") throw new Error("The type of a notifier never changes");
     const secrets = { ...existing.secrets };

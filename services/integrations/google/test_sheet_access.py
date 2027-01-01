@@ -102,6 +102,8 @@ class _Failure:
     can_retry_now: bool = False
     # The host was told by ``GoogleConnections``.
     is_reported: bool = False
+    # Its owner can do something about it.
+    counts_towards_pause: bool = True
 
 
 def _google_answers(
@@ -149,13 +151,16 @@ _UNAVAILABLE = "Google did not answer as expected"
 
 _FAILURES_BEFORE_THE_WRITE = [
     _Failure("no Google client is set", _lose_the_client,
-             "not_sent", "server", "Google is not set up", "Google is not set up"),
+             "not_sent", "server", "Google is not set up", "Google is not set up",
+             counts_towards_pause=False),
     _Failure("Google refuses the client", _google_answers("refresh", _CLIENT_REFUSED),
              "not_sent", "server", "refuses this RelayPort",
-             "Google: HTTP 401 invalid_client", is_reported=True),
+             "Google: HTTP 401 invalid_client", is_reported=True,
+             counts_towards_pause=False),
     _Failure("the API is off", _google_answers("file", drive_error(403, "accessNotConfigured")),
              "not_sent", "server", "refuses this RelayPort",
-             "Google: HTTP 403 accessNotConfigured", is_reported=True),
+             "Google: HTTP 403 accessNotConfigured", is_reported=True,
+             counts_towards_pause=False),
     _Failure("the access ended", lambda test: test.google.end_access(test.account),
              "not_sent", "destination", "Reconnect it", "Google access ended", is_reported=True),
     _Failure("the account was disconnected",
@@ -163,17 +168,22 @@ _FAILURES_BEFORE_THE_WRITE = [
              "not_sent", "destination", "Choose the Google Sheet again",
              "Google account disconnected"),
     _Failure("the token has no answer", _google_answers("refresh", httpx.ReadTimeout("ZZ-URL")),
-             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ReadTimeout)"),
+             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ReadTimeout)",
+             counts_towards_pause=False),
     _Failure("the token is refused for now", _google_answers("refresh", httpx.Response(503)),
-             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 503 from the token endpoint"),
+             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 503 from the token endpoint",
+             counts_towards_pause=False),
     _Failure("Drive is not reached", _google_answers("file", httpx.ConnectError("ZZ-URL")),
-             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ConnectError)"),
+             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ConnectError)",
+             counts_towards_pause=False),
     _Failure("Drive fails", _google_answers("file", drive_error(500, "internalError")),
-             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 500"),
+             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 500",
+             counts_towards_pause=False),
     _Failure("Drive refuses each new token",
              _google_answers("file", drive_error(401, "authError")),
              "not_sent", "destination", _UNAVAILABLE,
-             "Google: a new access token is refused (HTTP 401 authError)"),
+             "Google: a new access token is refused (HTTP 401 authError)",
+             counts_towards_pause=False),
     _Failure("the file is gone", lambda test: test.account.files.clear(),
              "not_sent", "destination", "cannot open this file", "The Google Sheet cannot be used"),
     _Failure("the file was never chosen", lambda test: test.account.picked.clear(),
@@ -187,9 +197,11 @@ _FAILURES_BEFORE_THE_WRITE = [
     _Failure("the sheet is protected", _file_becomes(sheets=_PROTECTED_SHEET),
              "not_sent", "destination", "This sheet is protected", "The sheet cannot be used"),
     _Failure("Sheets fails", _google_answers("sheets", sheets_error(500, "INTERNAL")),
-             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 500"),
+             "not_sent", "destination", _UNAVAILABLE, "Google: HTTP 500",
+             counts_towards_pause=False),
     _Failure("Sheets gives no answer", _google_answers("sheets", httpx.ReadTimeout("ZZ-URL")),
-             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ReadTimeout)"),
+             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ReadTimeout)",
+             counts_towards_pause=False),
 ]
 
 _FAILURES_OF_THE_WRITE = [
@@ -214,16 +226,20 @@ _FAILURES_OF_THE_WRITE = [
              _just_before_the_write(lambda test: test.account.files.clear()),
              "refused", "destination", "cannot open this file", "The Google Sheet cannot be used"),
     _Failure("a failure of Sheets", _google_answers("append", sheets_error(500, "INTERNAL")),
-             "refused", "destination", _UNAVAILABLE, "Google: HTTP 500"),
+             "refused", "destination", _UNAVAILABLE, "Google: HTTP 500",
+             counts_towards_pause=False),
     _Failure("the API went off",
              _google_answers("append", drive_error(403, "accessNotConfigured")),
              "refused", "server", "refuses this RelayPort",
-             "Google: HTTP 403 accessNotConfigured"),
+             "Google: HTTP 403 accessNotConfigured",
+             counts_towards_pause=False),
     _Failure("the token ended",
              _just_before_the_write(lambda test: test.google.access_tokens.clear()),
-             "refused", "destination", _UNAVAILABLE, "Google: HTTP 401", can_retry_now=True),
+             "refused", "destination", _UNAVAILABLE, "Google: HTTP 401", can_retry_now=True,
+             counts_towards_pause=False),
     _Failure("Sheets is not reached", _google_answers("append", httpx.ConnectError("ZZ-URL")),
-             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ConnectError)"),
+             "not_sent", "destination", _UNAVAILABLE, "Google: no answer (ConnectError)",
+             counts_towards_pause=False),
     _Failure("no answer", _google_answers("append", httpx.ReadTimeout("ZZ-URL")),
              "no_answer", "destination", "The rows may be in", "Google: no answer (ReadTimeout)"),
     *(
@@ -237,9 +253,10 @@ _FAILURES_OF_THE_WRITE = [
 class TestFailures(_SheetAccessTestCase):
     def _assert_failure(self, failure: _Failure, error: QueuedSendError) -> None:
         self.assertEqual(
-            (error.outcome, error.cause, error.reason, error.can_retry_now, error.is_reported),
+            (error.outcome, error.cause, error.reason, error.can_retry_now, error.is_reported,
+             error.counts_towards_pause),
             (failure.outcome, failure.cause, failure.reason, failure.can_retry_now,
-             failure.is_reported),
+             failure.is_reported, failure.counts_towards_pause),
         )
         self.assertIn(failure.owner_reads, error.owner_detail)
         for text in (str(error), error.reason):

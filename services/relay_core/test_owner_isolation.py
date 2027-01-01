@@ -31,7 +31,7 @@ from relay_core.console_db.google_connections import (
     SignedInAccount,
     StoredRefreshToken,
 )
-from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers
+from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers, RelayPortPause
 from relay_core.console_db.test_support import insert_user
 from relay_core.console_db.users import UserId
 from relay_core.context import _reset, get_relay, init_relays
@@ -61,6 +61,7 @@ _ROW = NotifierRow(
     id="n1", owner_id=_OWNER, type="webhook", name="Prod hook", enabled=True, relays=None,
     settings_json='{"url":"https://example.com/hook"}', secrets_json='{"secret":"s"}',
     created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+    turned_on_at=None, relayport_pause=None,
 )
 _KEY = DeliveryKey(relay_id=_IBKR, delivery_id="d1", notifier_id="n1")
 
@@ -118,6 +119,9 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 "insert_without_commit": insert_without_commit,
                 "list_notifiers": notifiers.list_notifiers,
                 "get_notifier": lambda: notifiers.get_notifier("n1"),
+                "pause_without_commit": lambda: notifiers.pause_without_commit(
+                    "n1", RelayPortPause(paused_at="2026-01-08T00:00:00Z", after_days=7),
+                ),
                 "update_notifier": lambda: notifiers.update_notifier(_ROW),
                 "delete_notifier": lambda: notifiers.delete_notifier("n1"),
                 "insert_notifier": lambda: notifiers.insert_notifier(_ROW),
@@ -210,6 +214,11 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
 
         with connect_deliveries_db(str(tmp_path / "deliveries.sqlite")) as conn:
             queue = OwnedTradeQueue(conn, _OWNER)
+
+            def refuse_begun_attempts() -> None:
+                queue.refuse_begun_attempts_without_commit("q1")
+                conn.commit()
+
             statements = _record_statements(conn, {
                 "queue_trades": lambda: queue.queue_trades(
                     [entry(waiting), entry(ended), entry(lost)], now=_NOW,
@@ -240,7 +249,7 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 "find_first_part_number": lambda: queue.find_first_part_number(waiting),
                 "read_part": lambda: queue.read_part(waiting, 0),
                 "begin_send": lambda: queue.begin_send(
-                    waiting, 0, seen_unanswered_send_count=0, now=_NOW,
+                    waiting, 0, seen_unanswered_send_count=0, try_round=0, now=_NOW,
                 ),
                 "end_send": lambda: queue.end_send(waiting, 0, "no_answer"),
                 "record_failure": lambda: queue.record_failure(
@@ -283,10 +292,29 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 "try_at_once": lambda: [
                     queue.try_at_once("q1", now=_NOW),
                     queue.try_at_once("q1", now=_NOW, unless_send_unanswered=True),
+                    queue.try_at_once("q1", now=_NOW, is_turned_on=True),
                 ],
+                "record_counted_failure": lambda: queue.record_counted_failure(
+                    "q1", try_round=queue.get_notifier_state("q1").try_round, now=_NOW,
+                ),
+                "set_pause_warning_due_since": lambda: queue.set_pause_warning_due_since(
+                    "q1", _NOW,
+                ),
+                "move_failing_times_back": lambda: queue.move_failing_times_back(
+                    "q1", seconds=60,
+                ),
+                "forget_failures_before": lambda: queue.forget_failures_before("q1", _NOW),
+                "mark_sending_directly": lambda: queue.mark_sending_directly("q1", now=_NOW),
+                "is_send_under_way": lambda: queue.is_send_under_way("q1", begun_after=0),
+                "clear_sending_directly": lambda: queue.clear_sending_directly("q1"),
+                "refuse_begun_attempts_without_commit": refuse_begun_attempts,
+                "record_direct_success": lambda: queue.record_direct_success("q1", now=_NOW),
                 "apply_keep_unsent_days": lambda: queue.apply_keep_unsent_days("q1", 3),
                 "is_email_due": lambda: queue.is_email_due(
                     "q1", "first_failure", interval_s=60, now=_NOW,
+                ),
+                "was_emailed_since": lambda: queue.was_emailed_since(
+                    "q1", "first_failure", _NOW,
                 ),
                 "record_email": lambda: queue.record_email("q1", "first_failure", now=_NOW),
                 "summarise_unreported_losses": lambda: queue.summarise_unreported_losses("q1"),

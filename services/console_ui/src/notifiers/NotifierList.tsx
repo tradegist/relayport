@@ -20,6 +20,7 @@ import { useNow } from "../components/status/Freshness";
 import { DeliveryStatusCell } from "./DeliveryStatusCell";
 import { findDeliveryStatus } from "./deliveryStatus";
 import { destinationLabel, scopeLabel, typeLabel } from "./format";
+import { findComingPause } from "./relayPortPause";
 
 /** Below this width the list is stacked cards instead of a table. */
 const COMPACT_BELOW_PX = 760;
@@ -49,7 +50,7 @@ function RowDeliveryStatus({
   now,
 }: RowProps & { now: number }) {
   const status = findDeliveryStatus(notifier, deliverySummaries, googleAccounts);
-  return <DeliveryStatusCell status={status} now={now} />;
+  return <DeliveryStatusCell status={status} comingPause={findComingPause(notifier)} now={now} />;
 }
 
 function editPath(notifier: Notifier): string {

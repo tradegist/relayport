@@ -72,6 +72,7 @@ _RECORD = WebhookRecord(
     secrets=WebhookSecrets(secret="0123456789abcdef-signing-key"),
     created_at="2026-01-01T00:00:00Z",
     updated_at="2026-01-01T00:00:00Z",
+    turned_on_at=None, relayport_pause=None,
 )
 
 

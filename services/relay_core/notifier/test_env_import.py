@@ -282,6 +282,7 @@ class TestLoadRecordsAtStartup(unittest.TestCase):
                 id="bad", owner_id=_OWNER, type="telegraph", name="x", enabled=True,
                 relays=None, settings_json="{}", secrets_json="{}",
                 created_at=_NOW, updated_at=_NOW,
+                turned_on_at=None, relayport_pause=None,
             ))
         with _env({}), self.assertRaises(SystemExit) as ctx:
             load_records_at_startup(["ibkr"], _OWNER, self.db_path)

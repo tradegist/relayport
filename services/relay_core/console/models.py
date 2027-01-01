@@ -246,6 +246,17 @@ class NotifierLimitWait(BaseModel):
     until: str
 
 
+class NotifierPauseByRelayPort(BaseModel):
+    """RelayPort turned a notifier off because it wrote no trade for days."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # ISO-8601 UTC.
+    at: str
+    # How many days no trade could be written for.
+    afterDays: int
+
+
 class GoogleSheetNotifierCreate(_NotifierCreateBase):
     # No validation error may quote the code or an id.
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
@@ -273,13 +284,22 @@ class GoogleSheetNotifierPatch(_NotifierPatchBase):
 class GoogleSheetNotifierView(_NotifierViewBase):
     type: Literal["google_sheet"]
     settings: GoogleSheetSettings
-    # What last went wrong. Null when nothing did since the last success, and
-    # when the deliveries db cannot be read.
+    # When it was last turned on, ISO-8601 UTC. Null when that is not known: it
+    # never was, or a database changed by hand does not say.
+    turnedOnAt: str | None
+    # What last went wrong. Null when nothing did since the last success or since
+    # it was turned on, and when the deliveries db cannot be read.
     lastProblem: NotifierProblem | None
     # Trades that wait to be written. Null when the deliveries db cannot be read.
     waitingTradeCount: int | None
     # Null when they wait for no limit, and when the deliveries db cannot be read.
     limitWait: NotifierLimitWait | None
+    # Null while the notifier is on, and when its owner turned it off.
+    pausedByRelayPort: NotifierPauseByRelayPort | None
+    # When RelayPort pauses it unless a trade is written. Null until its owner had
+    # to be warned, about a day before, and when the deliveries db cannot be read.
+    # ISO-8601 UTC.
+    pausesAt: str | None
     createdAt: str
     updatedAt: str
 

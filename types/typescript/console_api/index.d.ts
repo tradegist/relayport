@@ -30,6 +30,7 @@ export type {
   NotifierLimitWait,
   NotifierListResponse,
   NotifierPatch,
+  NotifierPauseByRelayPort,
   NotifierProblem,
   NotifierTestResult,
   NotifierType,

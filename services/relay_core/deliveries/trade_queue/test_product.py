@@ -61,6 +61,7 @@ class TestQueuedNotifiersOfTheProduct(unittest.TestCase):
             id="q1", owner_id=OWNER, type=RecordingQueuedNotifier.name, name="Sheet",
             enabled=True, relays=None, settings_json="{}", secrets_json="{}",
             created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+            turned_on_at=None, relayport_pause=None,
         )
         with self.assertRaisesRegex(StoreCorruptError, "unknown type"):
             record_from_row(row)
@@ -80,17 +81,17 @@ class TestQueuedNotifiersOfTheProduct(unittest.TestCase):
 class TestWhatImportsWhat(unittest.TestCase):
     def test_what_a_user_request_reaches_does_not_go_through_every_owners_rows(self) -> None:
         importing = find_modules_importing(_TRADE_QUEUE_DIR, "all_owners")
-        self.assertEqual(importing, ["upkeep.py", "worker.py"])
+        self.assertEqual(importing, ["failing_notifiers/pause_job.py", "upkeep.py", "worker.py"])
 
     def test_what_notify_imports_does_not_import_the_notifier_package(self) -> None:
         """``relay_core.notifier`` imports these while it is being imported itself."""
         importing = find_modules_importing(_TRADE_QUEUE_DIR, "relay_core.notifier")
         for module in ("queueing.py", "store.py", "wake.py", "alerts.py", "schema.py",
-                       "limits.py", "trade_ids.py"):
+                       "limits.py", "trade_ids.py", "failing_notifiers/rules.py"):
             self.assertNotIn(module, importing)
 
     def test_queue_names_no_destination(self) -> None:
-        for path in sorted(_TRADE_QUEUE_DIR.glob("*.py")):
+        for path in sorted(_TRADE_QUEUE_DIR.rglob("*.py")):
             if _is_test_file(path):
                 continue
             text = path.read_text().lower()

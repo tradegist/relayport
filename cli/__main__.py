@@ -10,6 +10,7 @@ from cli.core import CORE_MODULES, register_parsers
 _PROJECT_MODULES: dict[str, str] = {
     "check-local-env": "cli.check_local_env",
     "encryption-key": "cli.encryption_key",
+    "fake-failing-days": "cli.fake_failing_days",
     "fake-fill": "cli.fake_fill",
     "poll": "cli.poll",
     "reset-db": "cli.reset_db",
@@ -58,6 +59,16 @@ def main() -> None:
     p.add_argument("--count", type=int, help="How many trades, in one payload (default: 1, at most 100)")
     p.add_argument("--env", default="local", choices=["local", "prod"],
                    help="Stack to send to (default: local; DEFAULT_CLI_ENV is ignored)")
+
+    p = sub.add_parser(
+        "fake-failing-days",
+        help="Have the failing notifiers of a relay look as if they had failed for more "
+             "days, to see the warning and the pause (local stack only)",
+    )
+    p.add_argument("--relay", default="ibkr", help="Relay name (default: ibkr)")
+    p.add_argument("--days", type=int, required=True, help="How many days more (1 to 31)")
+    p.add_argument("--env", default="local", choices=["local"],
+                   help="The local stack is the only one that has this")
 
     p = sub.add_parser("encryption-key",
                        help="Create the key the relay encrypts stored secrets with")

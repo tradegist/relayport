@@ -109,6 +109,7 @@ class TestStoredNames(QueueTestCase):
                 enabled=row.enabled, relays=row.relays,
                 settings_json='{"fileName": "ZZ-FILE-NAME"}', secrets_json=row.secrets_json,
                 created_at=row.created_at, updated_at=row.updated_at,
+                turned_on_at=row.turned_on_at, relayport_pause=row.relayport_pause,
             )
             OwnedNotifiers(conn, OWNER).update_notifier(broken)
         store_names_given_by_google(OWNER, "s1", self.target, _NEW_NAMES)

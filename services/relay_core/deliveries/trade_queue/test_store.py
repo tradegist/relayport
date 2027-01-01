@@ -300,9 +300,11 @@ class TestBeginSend(_StoreTestCase):
         super().setUp()
         self.key = self.queue(self.notifier, make_trades(30))
 
-    def _begin(self, part_number: int = 0, *, seen: int = 0, now: int = NOW) -> bool:
+    def _begin(
+        self, part_number: int = 0, *, seen: int = 0, try_round: int = 0, now: int = NOW,
+    ) -> bool:
         return self.queue_store.begin_send(
-            self.key, part_number, seen_unanswered_send_count=seen, now=now,
+            self.key, part_number, seen_unanswered_send_count=seen, try_round=try_round, now=now,
         )
 
     def test_counts_the_send_before_it_happens(self) -> None:
@@ -337,9 +339,19 @@ class TestBeginSend(_StoreTestCase):
 
     def test_refused_for_another_owners_part(self) -> None:
         self.assertFalse(self.others_queue.begin_send(
-            self.key, 0, seen_unanswered_send_count=0, now=NOW,
+            self.key, 0, seen_unanswered_send_count=0, try_round=0, now=NOW,
         ))
         self.assertEqual(self.parts(self.key)[0]["unanswered_send_count"], 0)
+
+
+    def test_refused_once_the_notifier_was_saved_or_paused_meanwhile(self) -> None:
+        self.queue_store.try_at_once("q1", now=NOW)
+        self.assertFalse(self._begin(try_round=0))
+        self.assertTrue(self._begin(try_round=1))
+        self.queue_store.refuse_begun_attempts_without_commit("q1")
+        self.conn.commit()
+        self.assertFalse(self._begin(1, try_round=1))
+        self.assertTrue(self._begin(1, try_round=2))
 
 
 class TestEndSend(_StoreTestCase):
@@ -347,7 +359,9 @@ class TestEndSend(_StoreTestCase):
         super().setUp()
         self.key = self.queue(self.notifier, make_trades(3))
         for seen in range(2):
-            self.queue_store.begin_send(self.key, 0, seen_unanswered_send_count=seen, now=NOW)
+            self.queue_store.begin_send(
+                self.key, 0, seen_unanswered_send_count=seen, try_round=0, now=NOW,
+            )
 
     def test_an_answer_ends_the_run_of_unanswered_sends(self) -> None:
         self.assertEqual(self.queue_store.end_send(self.key, 0, "refused"), 0)
@@ -553,7 +567,7 @@ class TestFailuresAndTries(_StoreTestCase):
             "q1", hold_cause="destination", try_round=0, now=NOW,
         )
         self.assertTrue(self.queue_store.begin_send(
-            self.key, 0, seen_unanswered_send_count=0, now=NOW,
+            self.key, 0, seen_unanswered_send_count=0, try_round=0, now=NOW,
         ))
         self.queue_store.end_send(self.key, 0, "no_answer")
         self.assertIsNone(
@@ -568,7 +582,7 @@ class TestFailuresAndTries(_StoreTestCase):
     def test_try_that_minds_unanswered_sends_goes_on_when_every_send_was_answered(self) -> None:
         self._fail(next_attempt_at=NOW + 3600)
         self.assertTrue(self.queue_store.begin_send(
-            self.key, 0, seen_unanswered_send_count=0, now=NOW,
+            self.key, 0, seen_unanswered_send_count=0, try_round=0, now=NOW,
         ))
         self.queue_store.end_send(self.key, 0, "refused")
         # Another owner's part without an answer, and another notifier's, do not count.
@@ -1165,3 +1179,71 @@ class TestWaits(_StoreTestCase):
         self.assertIsNone(self.queue_store.find_limit_wait("q1", now=NOW))
         self.queue_store.record_notifier_failure("q2", hold_cause="code", try_round=0, now=NOW)
         self.assertIsNone(self.queue_store.find_limit_wait("q2", now=NOW))
+
+
+class TestFailingTowardsAPause(_StoreTestCase):
+    def _times(self) -> tuple[int | None, int | None, int | None]:
+        state = self.queue_store.get_notifier_state("q1")
+        return (
+            state.failing_since, state.last_counted_failure_at, state.pause_warning_due_since,
+        )
+
+    def _fail(self, now: int = NOW, *, try_round: int = 0) -> None:
+        self.queue_store.record_counted_failure("q1", try_round=try_round, now=now)
+
+    def test_first_and_last_failure_are_kept(self) -> None:
+        for now in (NOW, NOW + 60, NOW + 7200):
+            self._fail(now)
+        self.assertEqual(self._times(), (NOW, NOW + 7200, None))
+        # The schedule of the queue is another matter.
+        state = self.queue_store.get_notifier_state("q1")
+        self.assertEqual((state.held_until, state.hold_failure_count), (None, 0))
+        self.assertIsNone(self.others_queue.get_notifier_state("q1").failing_since)
+
+    def test_failure_of_an_attempt_that_began_before_a_save_does_not_count(self) -> None:
+        self.queue_store.try_at_once("q1", now=NOW)
+        self._fail(try_round=0)
+        self.assertEqual(self._times(), (None, None, None))
+        self._fail(try_round=1)
+        self.assertEqual(self._times(), (NOW, NOW, None))
+
+    def test_save_forgets_the_last_failure_only_and_a_request_nothing(self) -> None:
+        self._fail()
+        self.queue_store.set_pause_warning_due_since("q1", NOW + 5)
+        self.queue_store.try_at_once("q1", now=NOW, unless_send_unanswered=True)
+        self.assertEqual(self._times(), (NOW, NOW, NOW + 5))
+        self.queue_store.try_at_once("q1", now=NOW)
+        self.assertEqual(self._times(), (NOW, None, NOW + 5))
+
+    def test_turning_it_on_forgets_all_and_its_next_failure_is_a_first_one(self) -> None:
+        self._fail()
+        self.queue_store.record_notifier_failure(
+            "q1", hold_cause=None, try_round=0, now=NOW,
+        )
+        self.queue_store.try_at_once("q1", now=NOW, is_turned_on=True)
+        self.assertEqual(self._times(), (None, None, None))
+        recorded = self.queue_store.record_notifier_failure(
+            "q1", hold_cause=None, try_round=1, now=NOW,
+        )
+        self.assertTrue(recorded is not None and recorded.is_first_failure)
+
+    def test_written_part_forgets_all_unless_it_went_to_the_debug_inbox(self) -> None:
+        for has_debug_override, expected in ((True, (NOW, NOW, None)), (False, (None, None, None))):
+            self._fail()
+            key = self.queue(
+                self.notifier, [make_trade(1 + int(has_debug_override))],
+                delivery_id=f"debug-{has_debug_override}", has_debug_override=has_debug_override,
+            )
+            self.queue_store.record_part_written(key, 0, now=NOW)
+            self.assertEqual(self._times(), expected)
+
+    def test_lost_part_forgets_nothing(self) -> None:
+        self._fail()
+        key = self.queue(self.notifier, [make_trade(1)])
+        self.queue_store.record_part_lost(key, 0, error="No answer", now=NOW)
+        self.assertEqual(self._times(), (NOW, NOW, None))
+
+    def test_no_warning_is_stored_for_one_that_does_not_fail(self) -> None:
+        self.queue_store.try_at_once("q1", now=NOW)
+        self.queue_store.set_pause_warning_due_since("q1", NOW)
+        self.assertEqual(self._times(), (None, None, None))

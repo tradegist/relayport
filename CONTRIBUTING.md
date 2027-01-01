@@ -133,7 +133,8 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 │                         until when it is kept                  │
 │ trade_queue_parts       the trades, encrypted, 25 per row      │
 │ trade_queue_seen_trades a hash per trade that was queued       │
-│ trade_queue_notifiers   held until when, failures in a row     │
+│ trade_queue_notifiers   held until when, failures in a row,    │
+│                         failing since when                     │
 │ trade_queue_direct_sends  direct sends without an answer       │
 │ trade_queue_row_counts  rows per user and minute, for the      │
 │                         limit of an hour                       │
@@ -160,6 +161,8 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 | Deliveries db | SQLite, on the `relay-config` volume          | The only thing the layers share. Every step that matters is one commit in it, so a crash leaves a state the next start understands |
 | Worker        | Four threads of its own, not those of the API | Writes the trades. One user with a backlog, slow code or a slow destination holds up one thread for one part                       |
 | Upkeep        | One thread of its own                         | Deletes a trade when its time is up, whatever the worker is doing, and sends the emails                                            |
+
+A fourth part works next to these. Every minute, a job on the event loop (`failing_notifiers/pause_job.py`) looks for notifiers that wrote no trade for 7 days, or for as long as they keep unsent trades. It warns their owner a day before, then pauses them. A pause changes the console db and the running relays, so it takes the same lock as a change made in the web console, and the worker's threads never make one.
 
 **The path of a part**, from the queue to the destination:
 
@@ -212,6 +215,7 @@ All operations are available via `make` or the Python CLI directly. Run `make he
   make poll              Trigger an immediate poll (RELAY=ibkr IDX=1 V=1 REPLAY=N)
   make encryption-key    Create the key that encrypts the web console's stored secrets [CHANGE=1 | FINISH=1] [ENV=local]
   make fake-fill         Send a made-up fill, or COUNT of them, to a relay's notifiers, at their real destinations unless DEBUG_WEBHOOK_PATH is set (local stack unless ENV=prod, which needs that variable)
+  make fake-failing-days Have the failing notifiers of a relay look as if they had failed for DAYS more days, to see the warning and the pause (local stack only) [DAYS=6 RELAY=ibkr]
   make watermark-reset   Reset the timestamp from which fills are polled [RELAY=ibkr] [ENV=local]
   make sanity-check-deployment  Check the droplet's containers and logs with the claude CLI
   make reset-db          Drop dedup and metadata tables (fresh state) [ENV=local Y=1]

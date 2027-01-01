@@ -146,7 +146,9 @@ class TestExpiry(_AllOwnersTestCase):
     def test_part_that_is_being_sent_is_left_for_the_next_pass(self) -> None:
         key = self.queue(self.notifier, make_trades(30))
         expiry = NOW + 7 * DAY_S
-        self.queue_store.begin_send(key, 0, seen_unanswered_send_count=0, now=expiry - 10)
+        self.queue_store.begin_send(
+            key, 0, seen_unanswered_send_count=0, try_round=0, now=expiry - 10,
+        )
         self.assertEqual(self._expire(expiry), 0)
         self.assertEqual(self.delivery(key)["state"], "waiting")
         self.assertEqual(self._expire(expiry - 10 + SENDING_GRACE_S - 1), 0)
@@ -159,7 +161,9 @@ class TestExpiry(_AllOwnersTestCase):
     def test_send_that_never_ended_holds_expiry_back_for_two_minutes_only(self) -> None:
         key = self.queue(self.notifier, make_trades(2))
         expiry = NOW + 7 * DAY_S
-        self.queue_store.begin_send(key, 0, seen_unanswered_send_count=0, now=expiry - 10)
+        self.queue_store.begin_send(
+            key, 0, seen_unanswered_send_count=0, try_round=0, now=expiry - 10,
+        )
         self.assertEqual(self._expire(expiry - 10 + SENDING_GRACE_S), 1)
 
     def test_delivery_given_more_days_while_expiry_runs_is_kept(self) -> None:
@@ -197,7 +201,7 @@ class TestExpiry(_AllOwnersTestCase):
     def test_no_new_send_begins_for_an_expired_delivery(self) -> None:
         key = self.queue(self.notifier, make_trades(2))
         self.assertFalse(self.queue_store.begin_send(
-            key, 0, seen_unanswered_send_count=0, now=NOW + 7 * DAY_S,
+            key, 0, seen_unanswered_send_count=0, try_round=0, now=NOW + 7 * DAY_S,
         ))
 
     def test_other_deliveries_are_untouched(self) -> None:

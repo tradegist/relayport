@@ -154,6 +154,62 @@ class TradeQueueDispatch:
         except sqlite3.Error as exc:
             raise self._not_queued("write the trade queue", exc) from exc
 
+    @contextlib.contextmanager
+    def direct_send_under_way(self, notifier_id: str) -> Iterator[int]:
+        """Say that a direct send goes on for the length of the block.
+
+        A notifier is not paused meanwhile. Yields its ``try_round``, for
+        ``record_counted_failure``.
+
+        Raises:
+            TradesNotQueuedError: It could not be committed. Nothing may be sent.
+        """
+        if self._queue is None:
+            raise self._not_queued("write the trade queue", None)
+        try:
+            try_round = self._queue.mark_sending_directly(notifier_id, now=int(self._clock()))
+        except sqlite3.Error as exc:
+            raise self._not_queued("write the trade queue", exc) from exc
+        try:
+            yield try_round
+        finally:
+            try:
+                self._queue.clear_sending_directly(notifier_id)
+            except sqlite3.Error as exc:
+                log.error(
+                    "Notifier %s: the end of a direct send could not be recorded (%s)",
+                    notifier_id, type(exc).__name__,
+                )
+
+    def record_direct_success(self, notifier_id: str) -> None:
+        """Record that a direct send, a replay included, wrote a part. Logs when it cannot."""
+        if self._queue is None:
+            return
+        try:
+            self._queue.record_direct_success(notifier_id, now=int(self._clock()))
+        except sqlite3.Error as exc:
+            log.error(
+                "Notifier %s: a direct send succeeded, but that could not be recorded (%s)",
+                notifier_id, type(exc).__name__,
+            )
+
+    def record_counted_failure(self, notifier_id: str, *, try_round: int) -> None:
+        """Record that a direct send failed in a way that counts towards a pause.
+
+        Logs when it cannot.
+        """
+        if self._queue is None:
+            return
+        try:
+            self._queue.record_counted_failure(
+                notifier_id, try_round=try_round, now=int(self._clock()),
+            )
+        except sqlite3.Error as exc:
+            log.error(
+                "Notifier %s: the failure of a direct send could not be recorded (%s)",
+                notifier_id, type(exc).__name__,
+            )
+
     def begin_direct_send(self, notifier_id: str, trades: Sequence[Trade]) -> None:
         """Commit that *trades* are about to be sent directly.
 

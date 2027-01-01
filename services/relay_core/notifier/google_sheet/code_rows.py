@@ -63,6 +63,7 @@ def build_rows(
             "The user's code failed", reason=_FAILURE_REASONS[exc.failure],
             outcome="not_sent", cause="code",
             owner_detail=_describe_code_error(_FAILURE_REASONS[exc.failure], str(exc), exc.line),
+            counts_towards_pause=True,
         ) from None
     except UserCodeRequestError:
         # The code was checked when it was saved, so the trades are too large.
@@ -88,6 +89,7 @@ def build_rows(
                     f"{queued.trade.timestamp}",
                     result.message, result.line,
                 ),
+                counts_towards_pause=True,
             )
         rows.append(result.cells)
     if len(rows) != len(trades):

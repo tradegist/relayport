@@ -1,6 +1,7 @@
 /** What the console says while a notifier's trades wait for a limit on writes. */
 
 import type { GoogleSheetNotifier } from "../api/types";
+import { formatTime } from "./format";
 
 export type LimitWait = NonNullable<GoogleSheetNotifier["limitWait"]>;
 
@@ -9,11 +10,6 @@ const MAX_ROWS_PER_HOUR = 1_000;
 
 function formatCount(count: number): string {
   return count.toLocaleString("en-US");
-}
-
-/** The time of day in the user's own time zone. A wait lasts an hour at most. */
-function formatTime(at: string): string {
-  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 /** How many trades wait, and why. *waitingTradeCount* is null when it could not be read. */

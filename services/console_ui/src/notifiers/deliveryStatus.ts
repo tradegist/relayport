@@ -1,17 +1,22 @@
 import type { GoogleAccount, Notifier, NotifierListResponse } from "../api/types";
 import { describeLimitWait, type LimitWait } from "./limitWait";
+import { describeRelayPortPause, type RelayPortPause } from "./relayPortPause";
 
 /**
  * What the notifiers list says about a notifier's deliveries.
  *
  * - `unknown`: the delivery records could not be read. Never shown as "no
  *   deliveries": that would claim something the console does not know.
- * - `paused`: the notifier is off; trades received meanwhile are skipped.
+ * - `paused`: its user turned it off; trades received meanwhile are skipped.
+ * - `pausedByRelayPort`: RelayPort turned it off, because it wrote no trade for
+ *   days. Trades received meanwhile are skipped too.
  * - `accountNotConnected`: the Google account it writes with is not among the
  *   user's accounts, so nothing can be written until a sheet is chosen again.
  * - `accountAccessEnded`: Google ended the access of that account, so nothing
  *   can be written until it is reconnected.
  * - `noDeliveries`: nothing was ever sent to it (within the retention period).
+ * - `noDeliveriesSinceTurnedOn`: its most recent delivery failed before it was
+ *   last turned on, which says nothing about the next one.
  * - `retrying`: at least one delivery failed and is waiting for its next retry.
  * - `failing`: its most recent delivery failed and is not being retried.
  * - `waiting`: its trades wait for a limit on writes. Nothing is wrong.
@@ -20,9 +25,11 @@ import { describeLimitWait, type LimitWait } from "./limitWait";
 export type DeliveryStatus =
   | { kind: "unknown" }
   | { kind: "paused" }
+  | { kind: "pausedByRelayPort"; pause: RelayPortPause }
   | { kind: "accountNotConnected"; notDeliveredLast24hCount: number }
   | { kind: "accountAccessEnded"; notDeliveredLast24hCount: number }
   | { kind: "noDeliveries" }
+  | { kind: "noDeliveriesSinceTurnedOn"; notDeliveredLast24hCount: number }
   | { kind: "retrying"; retryingCount: number; notDeliveredLast24hCount: number }
   | { kind: "failing"; lastAt: string; notDeliveredLast24hCount: number }
   | {
@@ -67,6 +74,12 @@ function findWaitingStatus(
   return { kind: "waiting", limitWait, waitingTradeCount, notDeliveredLast24hCount };
 }
 
+/** Whether a Google Sheet notifier was turned on after *at*. False when that is not known. */
+function wasTurnedOnAfter(notifier: Notifier, at: string): boolean {
+  if (notifier.type !== "google_sheet" || notifier.turnedOnAt === null) return false;
+  return Date.parse(at) < Date.parse(notifier.turnedOnAt);
+}
+
 export function findDeliveryStatus(
   notifier: Notifier,
   deliverySummaries: NotifierListResponse["deliverySummaries"],
@@ -74,7 +87,10 @@ export function findDeliveryStatus(
   googleAccounts: readonly GoogleAccount[] | null,
 ): DeliveryStatus {
   // Paused comes first: it is true whatever the records say.
-  if (!notifier.enabled) return { kind: "paused" };
+  if (!notifier.enabled) {
+    const pause = notifier.type === "google_sheet" ? notifier.pausedByRelayPort : null;
+    return pause === null ? { kind: "paused" } : { kind: "pausedByRelayPort", pause };
+  }
   // Then the account: its last delivery says nothing about the next one.
   const accountStatus = findAccountStatus(notifier, deliverySummaries, googleAccounts);
   if (accountStatus !== null) return accountStatus;
@@ -85,11 +101,17 @@ export function findDeliveryStatus(
 
   const { notDeliveredLast24hCount, retryingCount, lastState, lastAt } = summary;
   if (retryingCount > 0) return { kind: "retrying", retryingCount, notDeliveredLast24hCount };
+  const hasOldFailure =
+    lastState === "failed" && lastAt !== null && wasTurnedOnAfter(notifier, lastAt);
   // Only after the failures: a wait must not hide that something is wrong.
   const waitingStatus = findWaitingStatus(notifier, notDeliveredLast24hCount);
-  if (waitingStatus !== null && lastState !== "failed" && lastState !== "retrying") {
+  if (
+    waitingStatus !== null &&
+    (hasOldFailure || (lastState !== "failed" && lastState !== "retrying"))
+  ) {
     return waitingStatus;
   }
+  if (hasOldFailure) return { kind: "noDeliveriesSinceTurnedOn", notDeliveredLast24hCount };
   // Only skipped deliveries on record: nothing was ever sent.
   if (lastState === null || lastAt === null) return { kind: "noDeliveries" };
   // Every state is listed, so a new one fails the typecheck here instead of
@@ -109,9 +131,11 @@ export function findDeliveryStatus(
 const STATUS_LABELS: Record<DeliveryStatusKind, string> = {
   unknown: "Unknown",
   paused: "Paused",
+  pausedByRelayPort: "Paused",
   accountNotConnected: "Not connected",
   accountAccessEnded: "Access ended",
   noDeliveries: "No deliveries yet",
+  noDeliveriesSinceTurnedOn: "No deliveries yet",
   retrying: "Retrying",
   failing: "Failing",
   waiting: "Waiting",
@@ -136,12 +160,16 @@ export function describeDeliveryStatus(status: DeliveryStatus, lastAgo: string):
       return "Delivery records could not be read";
     case "paused":
       return "Trades received while paused are not sent later";
+    case "pausedByRelayPort":
+      return describeRelayPortPause(status.pause);
     case "accountNotConnected":
       return "Its Google account was disconnected. Choose the Google Sheet again";
     case "accountAccessEnded":
       return "Google ended the access of its account. Reconnect it under Google accounts";
     case "noDeliveries":
       return "Nothing has been sent to it yet";
+    case "noDeliveriesSinceTurnedOn":
+      return "No delivery since it was turned on";
     case "retrying":
       return `${plural(status.retryingCount, "delivery", "deliveries")} waiting for a retry`;
     case "failing":

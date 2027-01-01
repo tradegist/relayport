@@ -351,6 +351,16 @@
         "settings": {
           "$ref": "#/$defs/GoogleSheetSettings"
         },
+        "turnedOnAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "lastProblem": {
           "anyOf": [
             {
@@ -381,6 +391,26 @@
             }
           ]
         },
+        "pausedByRelayPort": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NotifierPauseByRelayPort"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pausesAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "createdAt": {
           "type": "string"
         },
@@ -395,9 +425,12 @@
         "enabled",
         "relays",
         "settings",
+        "turnedOnAt",
         "lastProblem",
         "waitingTradeCount",
         "limitWait",
+        "pausedByRelayPort",
+        "pausesAt",
         "createdAt",
         "updatedAt"
       ],
@@ -466,6 +499,24 @@
         "until"
       ],
       "title": "NotifierLimitWait",
+      "type": "object"
+    },
+    "NotifierPauseByRelayPort": {
+      "additionalProperties": false,
+      "description": "RelayPort turned a notifier off because it wrote no trade for days.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "afterDays": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at",
+        "afterDays"
+      ],
+      "title": "NotifierPauseByRelayPort",
       "type": "object"
     },
     "NotifierProblem": {

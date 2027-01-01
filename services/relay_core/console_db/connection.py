@@ -33,7 +33,7 @@ from .sessions import create_sessions_table
 from .settings import get_console_db_path
 from .users import create_users_table
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 FILE_DESCRIPTION = "The console db"
 

@@ -604,7 +604,7 @@ class TestNotifierThatChanged(_WorkerTestCase):
             ) -> list[QueuedTrade]:
                 with connect() as conn:
                     OwnedTradeQueue(conn, OWNER).begin_send(
-                        key, 0, seen_unanswered_send_count=0, now=NOW,
+                        key, 0, seen_unanswered_send_count=0, try_round=0, now=NOW,
                     )
                 return super().prepare_part(trades, place=place, limit_s=limit_s)
 
@@ -1158,3 +1158,115 @@ class TestLimits(_WorkerTestCase):
             sum("stay counted for an hour (OperationalError)" in line for line in self.log_lines),
             2,
         )
+
+
+class TestWhatCountsTowardsAPause(_WorkerTestCase):
+    def _failing_since(self, notifier_id: str = "q1") -> int | None:
+        with connect() as conn:
+            return OwnedTradeQueue(conn, OWNER).get_notifier_state(notifier_id).failing_since
+
+    def _work_once_with(
+        self, notifier: RecordingQueuedNotifier, *, has_debug_override: bool = False,
+    ) -> None:
+        self.stored.save(notifier)
+        self.queue(
+            notifier, make_trades(2), delivery_id=notifier.instance_label,
+            has_debug_override=has_debug_override,
+        )
+        self.assertTrue(self.worker.work_once())
+
+    def test_what_the_notifier_says_counts_whatever_step_failed(self) -> None:
+        for number, counts in enumerate((True, False)):
+            for cause in ("trade", "code", "destination"):
+                for step in ("place", "prepare", "write"):
+                    notifier = RecordingQueuedNotifier(f"n-{number}-{cause}-{step}")
+                    error = send_failure("refused", cause, counts_towards_pause=counts)
+                    {"place": notifier.place_errors, "prepare": notifier.prepare_errors,
+                     "write": notifier.write_errors}[step].append(error)
+                    with self.subTest(cause=cause, step=step, counts=counts):
+                        self._work_once_with(notifier)
+                        self.assertEqual(
+                            self._failing_since(notifier.instance_label), NOW if counts else None,
+                        )
+
+    def test_a_limit_a_turn_and_a_server_failure_do_not(self) -> None:
+        errors: list[Exception] = [
+            PartMustWaitError(5, reached_limit="writes_per_minute"), PartMustWaitError(5),
+            send_failure("not_sent", "server", counts_towards_pause=True), RuntimeError("a bug"),
+        ]
+        for number, error in enumerate(errors):
+            with self.subTest(type(error).__name__):
+                self._work_once_with(RecordingQueuedNotifier(f"n{number}", prepare_errors=[error]))
+                self.assertIsNone(self._failing_since(f"n{number}"))
+
+    def test_error_after_the_write_began_does_but_not_for_the_debug_inbox(self) -> None:
+        self._work_once_with(RecordingQueuedNotifier("n1", write_errors=[RuntimeError("a bug")]))
+        self.assertEqual(self._failing_since("n1"), NOW)
+        with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"}):
+            self._work_once_with(
+                RecordingQueuedNotifier("n2", write_errors=[RuntimeError("a bug")]),
+                has_debug_override=True,
+            )
+        self.assertIsNone(self._failing_since("n2"))
+
+    def test_what_the_notifier_says_does_not_count_for_the_debug_inbox(self) -> None:
+        for step in ("place", "prepare", "write"):
+            notifier = RecordingQueuedNotifier(f"n-{step}")
+            {"place": notifier.place_errors, "prepare": notifier.prepare_errors,
+             "write": notifier.write_errors}[step].append(
+                send_failure("refused", "code", counts_towards_pause=True),
+            )
+            with self.subTest(step=step), patch.dict(
+                os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"},
+            ):
+                self._work_once_with(notifier, has_debug_override=True)
+                self.assertEqual(notifier.place_request_count, 1)
+                self.assertIsNone(self._failing_since(notifier.instance_label))
+
+    def test_last_send_of_a_part_that_is_given_up_does_not_for_the_debug_inbox(self) -> None:
+        self.notifier.write_errors = [
+            send_failure("no_answer", "destination", counts_towards_pause=True)
+            for _ in range(MAX_UNANSWERED_SENDS)
+        ]
+        key = self.queue(self.notifier, make_trades(2), has_debug_override=True)
+        with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "local-dev"}):
+            for _ in range(MAX_UNANSWERED_SENDS):
+                self.worker.work_once()
+                self.clock.advance(DAY_S / 4)
+        self.assertEqual(self.delivery(key)["state"], "failed")
+        with connect() as conn:
+            state = OwnedTradeQueue(conn, OWNER).get_notifier_state("q1")
+        self.assertEqual((state.failing_since, state.last_counted_failure_at), (None, None))
+
+    def test_last_send_of_a_part_that_is_given_up_does(self) -> None:
+        self.notifier.write_errors = [
+            send_failure("no_answer", "destination", counts_towards_pause=True)
+            for _ in range(MAX_UNANSWERED_SENDS)
+        ]
+        self.queue(self.notifier, make_trades(2))
+        for _ in range(MAX_UNANSWERED_SENDS):
+            self.worker.work_once()
+            self.clock.advance(DAY_S / 4)
+        with connect() as conn:
+            state = OwnedTradeQueue(conn, OWNER).get_notifier_state("q1")
+        self.assertEqual(
+            (state.failing_since, state.last_counted_failure_at), (NOW, NOW + DAY_S // 2),
+        )
+
+    def test_a_written_part_ends_it(self) -> None:
+        self.notifier.prepare_errors = [
+            send_failure("not_sent", "destination", counts_towards_pause=True),
+        ]
+        self.queue(self.notifier, make_trades(2))
+        self.worker.work_once()
+        self.assertEqual(self._failing_since(), NOW)
+        self.clock.advance(60)
+        self.worker.work_once()
+        self.assertIsNone(self._failing_since())
+
+    def test_first_failure_email_says_after_how_many_days_it_is_paused(self) -> None:
+        notifier = RecordingQueuedNotifier(
+            "n1", keep_unsent_days=30, prepare_errors=[send_failure("not_sent", "destination")],
+        )
+        self._work_once_with(notifier)
+        self.assertIn("written for 30 days, RelayPort pauses the notifier.", self.emails[0][1])

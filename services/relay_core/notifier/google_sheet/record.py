@@ -37,6 +37,8 @@ def google_sheet_record_from_row(row: NotifierRow) -> GoogleSheetRecord:
         secrets=NoSecrets.model_validate_json(row.secrets_json),
         created_at=row.created_at,
         updated_at=row.updated_at,
+        turned_on_at=row.turned_on_at,
+        relayport_pause=row.relayport_pause,
     )
 
 

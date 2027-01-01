@@ -66,9 +66,25 @@ MAX_CODE_RUNS_PER_OWNER = 10_000
 # one can count for up to a minute longer.
 MAX_ROWS_PER_HOUR = 1_000
 
+# RelayPort pauses a notifier that wrote no trade for this many days, or for as
+# many as it keeps unsent trades when that is more.
+PAUSE_AFTER_DAYS = 7
+# Its owner is warned this long before.
+PAUSE_WARNING_S = 24 * 3600
+# And only if a try failed this recently: tries come every 6 hours, and a notifier
+# without a trade to write is left alone.
+PAUSE_RECENT_FAILURE_S = 24 * 3600
+PAUSE_EMAIL_INTERVAL_S = 3600
+PAUSE_LOOK_INTERVAL_S = 60.0
+
 # How long a stop of the relay waits for the writes that are going on.
 # Docker kills the process 10 s after its stop signal.
 STOP_WAIT_S = 8.0
+
+
+def pause_after_days(keep_unsent_days: int) -> int:
+    """Days a notifier that keeps unsent trades for *keep_unsent_days* may fail."""
+    return max(PAUSE_AFTER_DAYS, keep_unsent_days)
 
 
 def retry_delay_s(failure_count: int) -> int:

@@ -5,6 +5,7 @@ import { renderBetweenKeyListeners } from "../test/browserKeys";
 import { envRelay, installFakeApi, makeGoogleSheetNotifier, makeNotifier } from "../test/fakeApi";
 import { makeGoogleAccount } from "../test/fakeGoogle";
 import { renderConsole } from "../test/render";
+import { formatTime } from "./format";
 
 const prod = makeNotifier();
 const backup = makeNotifier({
@@ -97,6 +98,38 @@ describe("notifier list", () => {
       screen.getByText("40 trades wait. Too many rows were sent in the last minute."),
     ).toBeInTheDocument();
     expect(screen.getByText("They are written shortly")).toBeInTheDocument();
+  });
+
+  it("says when RelayPort will pause a notifier, next to its status", async () => {
+    const pausesAt = "2026-06-02T12:00:00Z";
+    const api = installFakeApi({ notifiers: [makeGoogleSheetNotifier({ pausesAt })] });
+    api.google.accounts = [makeGoogleAccount()];
+    renderConsole("/");
+
+    const warning = `Will be paused after 2 Jun, ${formatTime(pausesAt)} if no trade can be written`;
+    expect(await screen.findByText(warning)).toBeInTheDocument();
+    expect(screen.getByText("No deliveries yet")).toBeInTheDocument();
+  });
+
+  it("says that RelayPort paused a notifier until it is turned on", async () => {
+    const paused = makeGoogleSheetNotifier({
+      enabled: false,
+      pausedByRelayPort: { at: "2026-06-01T12:00:00Z", afterDays: 7 },
+    });
+    const api = installFakeApi({ notifiers: [paused] });
+    api.google.accounts = [makeGoogleAccount()];
+    const { user } = renderConsole("/");
+
+    const reason = "RelayPort paused it on 1 Jun: no trade could be written for 7 days";
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(screen.queryByText(/are not sent later/)).not.toBeInTheDocument();
+    // As after a pause by hand: nothing sends the relay's trades any more.
+    expect(screen.getByText("No trades are being sent")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("switch", { name: "Journal enabled" }));
+    await waitFor(() => {
+      expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    });
   });
 
   it("says the delivery status is unknown when the records cannot be read", async () => {

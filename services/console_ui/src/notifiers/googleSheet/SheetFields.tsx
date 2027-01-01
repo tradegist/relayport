@@ -5,13 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { useEffect, useId, useState } from "react";
 
-import { isApiError } from "../../api/client";
-import {
-  GOOGLE_FILE_SHEETS_KEY,
-  useGoogleAccounts,
-  useGoogleFiles,
-  useGoogleFileSheets,
-} from "../../api/queries/googleAccounts";
+import { GOOGLE_FILE_SHEETS_KEY, useGoogleFiles } from "../../api/queries/googleAccounts";
 import { NOTIFIERS_KEY } from "../../api/queries/notifiers";
 import type { GoogleAccount, GoogleSignInRequest, GoogleSignInResult } from "../../api/types";
 import { FormSectionTitle } from "../../components/form/FormSectionTitle";
@@ -26,6 +20,7 @@ import { FileSelect } from "./FileSelect";
 import type { GoogleSheetFormValues } from "./googleSheetValues";
 import classes from "./SheetFields.module.css";
 import { SheetSelect } from "./SheetSelect";
+import { useSheetAccess } from "./useSheetAccess";
 
 /** What the sign-in under way is for. */
 interface StartedSignIn {
@@ -55,24 +50,14 @@ export function SheetFields({ form, test, queueNotes }: SheetFieldsProps) {
   const { connectionId, fileId, fileName, sheetId, sheetName } = form.values;
   const hasFile = fileId !== "";
 
-  const accounts = useGoogleAccounts({ paused: true });
-  // While they are read again, a new or a repaired account is not known yet.
-  const areAccountsKnown = accounts.data !== undefined && !accounts.isFetching;
-  const account = accounts.data?.connections.find((item) => item.id === connectionId);
-  const hasEnded = areAccountsKnown && account !== undefined && account.endedAt !== null;
-  const isDisconnected = hasFile && areAccountsKnown && account === undefined;
+  const { accounts, account, endedAccount, isDisconnected, sheets, needsOtherFile, isUsable } =
+    useSheetAccess({ connectionId, fileId });
 
   const connections = accounts.data?.connections ?? [];
   const endedAccounts = connections.filter((item) => item.endedAt !== null);
   const files = useGoogleFiles({
     isEnabled: accounts.isError || connections.length > endedAccounts.length,
   });
-  const sheets = useGoogleFileSheets(
-    { connectionId, fileId },
-    {
-      isEnabled: hasFile && !hasEnded && !isDisconnected && (areAccountsKnown || accounts.isError),
-    },
-  );
 
   // The chosen sheet can be gone or protected by now: there is then nothing to test.
   const chosenSheet = sheets.data?.sheets.find((item) => item.id === sheetId);
@@ -137,18 +122,12 @@ export function SheetFields({ form, test, queueNotes }: SheetFieldsProps) {
     });
   };
 
-  // Another file is what helps when this one is gone, in the bin or read only.
-  const needsOtherFile = isApiError(sheets.error) && sheets.error.status === 400;
   const accountError = form.errors.connectionId;
   const fileError = form.errors.fileId;
 
-  // The file was read just now, or Google could not be asked about it.
-  const isFileCheckOver = sheets.data !== undefined || (sheets.isError && !needsOtherFile);
-  const showsQueueNotes = !isDisconnected && !hasEnded && isFileCheckOver;
-
   return (
     <>
-      {showsQueueNotes && queueNotes}
+      {isUsable && queueNotes}
       <FormSectionTitle>Google Sheet</FormSectionTitle>
       <Stack gap="sm">
         <Text size="sm">
@@ -195,7 +174,7 @@ export function SheetFields({ form, test, queueNotes }: SheetFieldsProps) {
           </Alert>
         )}
 
-        {hasEnded && (
+        {endedAccount !== null && (
           <Alert color="red" icon={<IconAlertTriangle />} role="alert">
             <Stack gap="xs">
               <Text size="sm">RelayPort no longer has access to this Google account.</Text>
@@ -203,8 +182,8 @@ export function SheetFields({ form, test, queueNotes }: SheetFieldsProps) {
                 <RepairButtons
                   onRepair={(purpose) => {
                     startSignIn({
-                      request: { purpose, connectionId: account.id },
-                      repairs: account,
+                      request: { purpose, connectionId: endedAccount.id },
+                      repairs: endedAccount,
                     });
                   }}
                 />
@@ -213,7 +192,7 @@ export function SheetFields({ form, test, queueNotes }: SheetFieldsProps) {
           </Alert>
         )}
 
-        {hasFile && !hasEnded && !isDisconnected && (
+        {hasFile && endedAccount === null && !isDisconnected && (
           <div className={classes.sheetAndTest}>
             <SheetSelect
               sheets={sheets}

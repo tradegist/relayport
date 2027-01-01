@@ -181,6 +181,7 @@ class _FilledTestCase(_StartTestCase):
                 relays=None, settings_json='{"url":"https://example.com/hook"}',
                 secrets_json=f'{{"secret":"{_SECRET}"}}',
                 created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+                turned_on_at=None, relayport_pause=None,
             ))
             OwnedGoogleConnections(conn, self.admin).save_connection(
                 SignedInAccount("permission-1", _GOOGLE_EMAIL, _GOOGLE_TOKEN),

@@ -94,6 +94,12 @@ class QueuedSendError(NotifierSendError):
     emailed by the notifier, so nobody else has to. ``reached_limit``: a
     direct send or a test row was not sent because of a limit, which is not a
     failure of the notifier.
+
+    ``counts_towards_pause``: only the owner can end it, so a notifier that
+    keeps failing this way is paused after some days. Say it where the error is
+    raised, and only for a failure that its owner can do something about: not
+    for a destination that is down, a limit, or a problem on the server. A write
+    without an answer counts too.
     """
 
     def __init__(
@@ -107,6 +113,7 @@ class QueuedSendError(NotifierSendError):
         can_retry_now: bool = False,
         is_reported: bool = False,
         reached_limit: WriteLimit | None = None,
+        counts_towards_pause: bool = False,
     ) -> None:
         super().__init__(
             message,
@@ -122,6 +129,7 @@ class QueuedSendError(NotifierSendError):
         self.owner_detail = owner_detail
         self.is_reported = is_reported
         self.reached_limit: WriteLimit | None = reached_limit
+        self.counts_towards_pause = counts_towards_pause
 
 
 class PartMustWaitError(Exception):

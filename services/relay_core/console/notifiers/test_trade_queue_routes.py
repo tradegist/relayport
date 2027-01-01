@@ -297,7 +297,7 @@ class TestTryingWaitingTradesOnRequest(_WaitingTradesTestCase):
         with connect_deliveries_db() as conn:
             queue = OwnedTradeQueue(conn, self.admin_owner_id)
             self.assertTrue(queue.begin_send(
-                key, 0, seen_unanswered_send_count=0, now=int(time.time()),
+                key, 0, seen_unanswered_send_count=0, try_round=0, now=int(time.time()),
             ))
             # The answer is the same while the send is going on.
             await self._assert_not_tried(auth, notifier_id)

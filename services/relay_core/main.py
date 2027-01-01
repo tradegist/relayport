@@ -19,12 +19,14 @@ from integrations.google.integration import build_google_integration
 from . import BrokerRelay, StartupContext
 from .alerter import send_alert
 from .console.settings import is_web_console_enabled
+from .console.state import CONSOLE_STATE_KEY
 from .console_dbs import delete_latest_trades_of_relays_not_loaded, prepare_console_dbs
 from .context import init_relays
 from .dedup import get_retention_days
 from .deliveries.latest_trade_recorder import start_latest_trade_recorder
 from .deliveries.recorder import RetryNotQueuedError
 from .deliveries.retries import run_delivery_retries, validate_delivery_settings
+from .deliveries.trade_queue.failing_notifiers.pause_job import FailingNotifierPauseJob
 from .deliveries.trade_queue.limits import STOP_WAIT_S
 from .deliveries.trade_queue.queueing import TradesNotQueuedError
 from .deliveries.trade_queue.running import RunningTradeQueue, start_trade_queue
@@ -220,7 +222,7 @@ async def amain(*, is_local_stack: bool) -> None:
         trade_queue = start_trade_queue()
         log.info("Trade queue started")
 
-    await start_api_server(relays, integrations, is_local_stack=is_local_stack)
+    app = await start_api_server(relays, integrations, is_local_stack=is_local_stack)
 
     # Held for the life of the process so the task is not garbage-collected.
     background_tasks: set[asyncio.Task[None]] = set()
@@ -229,6 +231,13 @@ async def amain(*, is_local_stack: bool) -> None:
         background_tasks.add(retries_task)
         retries_task.add_done_callback(background_tasks.discard)
         log.info("Deliveries db enabled — retry worker started")
+
+        console = app[CONSOLE_STATE_KEY]
+        pause_task = asyncio.get_running_loop().create_task(
+            FailingNotifierPauseJob(console.relays, console.mutation_lock).run_forever(),
+        )
+        background_tasks.add(pause_task)
+        pause_task.add_done_callback(background_tasks.discard)
 
     for integration in integrations:
         for job in integration.background_jobs:

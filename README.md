@@ -942,7 +942,7 @@ Sign in with the user name `admin` (or `CONSOLE_USER`, if set) and `CONSOLE_PASS
 - **Stored secrets are never shown.** The signing secret reads "Set · ends in a3f9"; **Replace** is the only way to change it. Leaving it alone keeps it.
 - **Send test** delivers one signed request built from the values in the form, saved or not, and shows the real outcome (status and time taken). It saves nothing.
 - **The console warns before delivery stops** — when pausing or deleting a notifier would leave a relay with no enabled notifier — and shows a banner while that is the case.
-- **Last delivery** shows each notifier's state: **Healthy** (its last delivery went through), **Retrying** (a delivery is waiting for its next retry), **Failing** (its last delivery failed and is not retried), **Waiting** (trades wait for a [limit](#limits-of-the-google-sheet-notifiers) of a Google Sheet notifier: nothing is wrong), **No deliveries yet**, **Paused**, or **Unknown** when the delivery records cannot be read. A Google Sheet notifier reads **Not connected** once its Google account is disconnected, and **Access ended** when Google ended the access to it, whatever was delivered before: nothing can be written until the sheet is chosen again or the account is reconnected. A line under it counts the deliveries the relay gave up on in the last 24 hours.
+- **Last delivery** shows each notifier's state: **Healthy** (its last delivery went through), **Retrying** (a delivery is waiting for its next retry), **Failing** (its last delivery failed and is not retried), **Waiting** (trades wait for a [limit](#limits-of-the-google-sheet-notifiers) of a Google Sheet notifier: nothing is wrong), **No deliveries yet** (also for a Google Sheet notifier that was turned on again after its last delivery failed), **Paused** (in red with the reason when [RelayPort paused it](#when-relayport-pauses-a-google-sheet-notifier)), or **Unknown** when the delivery records cannot be read. A Google Sheet notifier reads **Not connected** once its Google account is disconnected, and **Access ended** when Google ended the access to it, whatever was delivered before: nothing can be written until the sheet is chosen again or the account is reconnected. A line under it counts the deliveries the relay gave up on in the last 24 hours.
 - **Google accounts** lists the accounts you [connected](#google-accounts), once there is one: whether RelayPort still has access, which notifiers use each, **Disconnect**, and how to repair an access that ended.
 - The page refreshes every 20 seconds, except while a form is open.
 
@@ -1066,7 +1066,7 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 - **A limit makes trades wait, and is not a failure.** Before each part, the relay checks the [limits](#limits-of-the-google-sheet-notifiers) on writes and rows. Over one, all trades of that notifier wait until there is room, and are then written. The user's code is not run and the destination is not asked meanwhile. Nobody is emailed, and the time a trade is kept does not get longer.
 - **On a stop, the relay lets the writes that are going on finish**, for up to 8 seconds, and begins no new one. This applies with the console enabled; without it the relay stops as before.
 
-**Emails.** The owner of a notifier is told when it fails for the first time, when trades were not delivered (one email per notifier and day, covering everything since the previous one), when 4,000 trades wait, and when Google ended the access to a [connected account](#google-accounts). Such a notifier writes trades only, so it cannot carry the errors found while reading the broker's data: when every enabled notifier of a relay is one, the relay's owner gets one email per relay and day with the number of errors, never their text. Until users have an email address of their own, these go to `ALERT_REPORT_EMAIL_TO` when the owner is the admin, and are only logged otherwise. The host is told when the queue cannot be written, when writes fail because of a problem on the server (such as a user code sandbox that does not answer), and when a trade that is due has waited 15 minutes for its turn. No email holds a trade, the user's code or the text of an error.
+**Emails.** The owner of a notifier is told when it fails for the first time, a day before RelayPort [pauses it](#when-relayport-pauses-a-google-sheet-notifier) and when it is paused, when trades were not delivered (one email per notifier and day, covering everything since the previous one), when 4,000 trades wait, and when Google ended the access to a [connected account](#google-accounts). Such a notifier writes trades only, so it cannot carry the errors found while reading the broker's data: when every enabled notifier of a relay is one, the relay's owner gets one email per relay and day with the number of errors, never their text. Until users have an email address of their own, these go to `ALERT_REPORT_EMAIL_TO` when the owner is the admin, and are only logged otherwise. The host is told when the queue cannot be written, when writes fail because of a problem on the server (such as a user code sandbox that does not answer), and when a trade that is due has waited 15 minutes for its turn. No email holds a trade, the user's code or the text of an error.
 
 **Numbers.** For each run of a user's code for a delivery, the relay records the number of trades, the size, the time it waited and ran, and how it ended, for 30 days. They are in the deliveries db (`user_code_runs`) and not shown in the console yet.
 
@@ -1202,7 +1202,8 @@ What to know:
 - **It writes trades only**, through the [trade queue](#the-trade-queue). Preliminary fills and errors are not written. `make poll REPLAY=N` adds the rows again.
 - **A file in the bin, or that you can only view, gets no rows.** The trades wait, and are written once it is restored, for as long as the notifier keeps them.
 - **`limitWait`** in its API view says which limit the trades wait for (`writes_per_minute` or `rows_per_hour`) and until when they wait at least, or is `null`.
-- **`lastProblem`** says what keeps the trades from being written, or is `null`. **`waitingTradeCount`** says how many trades wait, or is `null` when that could not be read.
+- **`lastProblem`** says what keeps the trades from being written, or is `null`. A problem from before the notifier was last turned on (**`turnedOnAt`**) is left out. **`waitingTradeCount`** says how many trades wait, or is `null` when that could not be read.
+- **`pausedByRelayPort`** says when and after how many days without a written trade [RelayPort paused it](#when-relayport-pauses-a-google-sheet-notifier), or is `null`. **`pausesAt`** says from when it can be paused, during the day before, or is `null`.
 - **After a disconnect** the notifier has no account: choose the sheet again in its form. Its trades wait meanwhile.
 - **A test** adds one real row, with a text in the first cell. It does not run the code.
 - **While `DEBUG_WEBHOOK_PATH` is set**, the code runs, the rows go to the debug inbox and Google is not contacted.
@@ -1228,6 +1229,34 @@ Google allows a project 300 writes and 300 reads a minute, and 60 of each per Go
 - **The host gets an email when all 250 writes or all 40 other reads of a minute were used**, at most once a day for each, if [alert emails](#operational-alerts) are set up. It gets none when only one user or one Google account reached its own limit. A second email, at most one per `ALERT_COOLDOWN_MINUTES`, says that Google itself refused requests, of a trade or of the web console. The refusal can come from the Sheets API or from the Drive API, which has its own quota and whose requests RelayPort does not count.
 
 **To raise the limits**, ask Google for a larger quota: in the Google Cloud console, open **Quotas & System Limits**, choose the Google Sheets API, and raise **Read requests per minute** and **Write requests per minute**, both by the same amount. Then change the constants at the top of [`services/integrations/google/request_limits.py`](services/integrations/google/request_limits.py) and deploy: RelayPort does not read Google's quota.
+
+#### When RelayPort pauses a Google Sheet notifier
+
+A notifier that keeps failing is paused: **no trade was written for 7 days**, or for as many days as it keeps unsent trades if that is more, and a try failed within the last 24 hours. A notifier without trades is left alone. Webhooks are never paused this way.
+
+| Counts as a failure                                                     | Does not                                                                         |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Google ended the access, or the account was disconnected                | A [limit](#limits-of-the-google-sheet-notifiers), or trades that wait their turn |
+| The file or the sheet is gone, in the bin, protected, view only or full | Google does not answer, or cannot be reached                                     |
+| Your code fails, for one trade or for all                               | A problem on the server, such as the user code sandbox or its Google settings    |
+| A write that got no answer                                              | Anything while `DEBUG_WEBHOOK_PATH` sends the rows to the debug inbox            |
+
+- **You are warned a day before**, by email, in the list and in the form. One written trade ends it. A test row does not count.
+- **Saving the notifier, or reconnecting its account, gives it another try**: it is not paused before a later try fails too.
+- **When it is paused**, you get an email, the list shows **Paused** in red with the reason, and the form shows what to fix. As in any pause, trades that arrive meanwhile are not written later. Trades that already wait are kept until their time is up.
+- **To start again**, fix the problem and turn the notifier on. The count starts again, the old problem is no longer shown, and the trades that still wait are tried at once. With **Save the trade and try again** turned off none wait, so the next trade is the first one it tries. Reconnecting the Google account does not turn it on.
+- **For a relay's only notifier with Save the trade and try again turned off**, the pause also ends the relay's own attempts: until then it sends the same trades again and again, and from then on they are marked as processed.
+- A relay that was stopped during that day warns first and pauses a day later. An email that cannot be sent is tried every minute, and puts the pause off by a day at most.
+
+To see the warning and the pause on the [local stack](#envlocal--local-stack-never-pushed) without waiting for 7 days, break a notifier, for example by deleting its sheet, then:
+
+```bash
+make fake-fill                    # wait until the notifier's form shows the problem
+make fake-failing-days            # as if it had failed for 6 days: the warning comes within a minute
+make fake-failing-days DAYS=1     # one day more: the pause comes within a minute
+```
+
+`make fake-failing-days` exists on the local stack only, whatever `DEBUG_WEBHOOK_PATH` says. It needs a try that failed within the last 24 hours.
 
 #### Where the rows go
 

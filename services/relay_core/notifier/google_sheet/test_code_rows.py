@@ -89,6 +89,7 @@ class TestBuildRows(QueueTestCase):
                 (failure.outcome, failure.cause, failure.reason, failure.owner_detail),
                 ("not_sent", cause, reason, owner_detail),
             )
+            self.assertEqual(failure.counts_towards_pause, cause == "code")
             self.assertNotIn("ZZ", f"{failure} {failure.reason}")
 
     def test_code_that_fails_for_one_trade(self) -> None:
@@ -99,6 +100,7 @@ class TestBuildRows(QueueTestCase):
             self._build(3)
         failure = raised.exception
         self.assertEqual((failure.outcome, failure.cause), ("not_sent", "trade"))
+        self.assertTrue(failure.counts_towards_pause)
         self.assertEqual(failure.reason, "The code failed for a trade")
         self.assertIn("ZZSYMBOL", failure.owner_detail)
         self.assertIn("line 2: ZZ x", failure.owner_detail)

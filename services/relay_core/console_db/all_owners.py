@@ -158,6 +158,20 @@ def list_quiet_google_connections_of_all_owners(
     ]
 
 
+def list_notifiers_paused_by_relayport_of_all_owners(
+    conn: sqlite3.Connection,
+) -> list[tuple[OwnerId, str]]:
+    """Return ``(owner, notifier id)`` of every notifier that RelayPort paused."""
+    return [
+        (OwnerId(owner_id), notifier_id)
+        for owner_id, notifier_id in conn.execute(
+            f"SELECT owner_id, id FROM {_NOTIFIERS_TABLE}"
+            " WHERE enabled = 0 AND paused_by_relayport_at IS NOT NULL"
+            " ORDER BY paused_by_relayport_at",
+        )
+    ]
+
+
 def list_owners_with_enabled_notifier(
     conn: sqlite3.Connection, notifier_type: str,
 ) -> frozenset[OwnerId]:
