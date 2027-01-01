@@ -28,6 +28,14 @@ export function PlainCodeBox({
         textarea.setSelectionRange(from + inserted.length, from + inserted.length);
       });
     },
+    showLine: (line) => {
+      const textarea = textareaRef.current;
+      if (textarea === null) return;
+      const linesBefore = value.split("\n").slice(0, line - 1);
+      const start = linesBefore.reduce((length, text) => length + text.length + 1, 0);
+      textarea.focus();
+      textarea.setSelectionRange(start, start);
+    },
   }));
   return (
     <Stack gap={4}>

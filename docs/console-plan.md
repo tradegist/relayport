@@ -1,6 +1,6 @@
 # Web console — implementation plan
 
-Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first four of its eight pull requests are merged**: room for a second type of notifier, with nothing visible changed (#85), the container that runs the user's code (#86), and Google accounts, on the API only (#92). The fourth, the latest trade and the preview, is merged (#94): its preview is the first thing that uses that container. **The fifth, the queue of trades to write, is merged** (#95). The sixth, the notifier, is split into three (6a, 6b, 6c); **6a, writing to Google, is merged** (#99); **6b, the notifier itself, is merged** (#100); **6c, reconnecting and disconnecting an account, is merged** (#101). The seventh, the screens, is split into two (7a, 7b): **7a, the accounts and what the API lacked, is merged** (#102); **7b, the form, is merged** (#103). **The first review of the whole notifier was done on 2026-12-31**, before a real account is connected on the deployed relay: what it changed is merged (#105). The eighth, limits and stops, is split into two (8a, 8b): **8a, the limits, is merged** (#108); **8b, the hard stop, is merged** (#109). After it, the saved code error was asked for and is built on the branch `save-last-code-error`, not merged. They are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
+Status: **phases 0 and 1 implemented** (backend foundations, then the console shell and notifiers UI, all behind `WEB_CONSOLE_ENABLED`), and **the first part of phase 2 implemented** (the per-notifier delivery records and their retries; merged in #74, not deployed yet). Phases 3–5 are not started. The multi-tenant design was agreed on 2026-12-24 and reviewed and amended on 2026-12-25. The **tenancy foundation is merged**, in three parts: users and sessions (#76), the relay id (#78), ownership and the store (#80). **Encryption of secrets is merged** (#84). None of the four is deployed. The next step is part 2 of phase 2, the **Google Sheet notifier: designed on 2026-12-26**. **The first four of its eight pull requests are merged**: room for a second type of notifier, with nothing visible changed (#85), the container that runs the user's code (#86), and Google accounts, on the API only (#92). The fourth, the latest trade and the preview, is merged (#94): its preview is the first thing that uses that container. **The fifth, the queue of trades to write, is merged** (#95). The sixth, the notifier, is split into three (6a, 6b, 6c); **6a, writing to Google, is merged** (#99); **6b, the notifier itself, is merged** (#100); **6c, reconnecting and disconnecting an account, is merged** (#101). The seventh, the screens, is split into two (7a, 7b): **7a, the accounts and what the API lacked, is merged** (#102); **7b, the form, is merged** (#103). **The first review of the whole notifier was done on 2026-12-31**, before a real account is connected on the deployed relay: what it changed is merged (#105). The eighth, limits and stops, is split into two (8a, 8b): **8a, the limits, is merged** (#108); **8b, the hard stop, is merged** (#109). After it, the saved code error was asked for, and is merged (#110). The line that failed is marked in the code: built on the branch `mark-code-error-line`, not merged. They are listed under "Phase 2". Plan agreed 2026-12-20. This document is a self-contained handoff for whoever implements a phase. It records what was decided and what is still open, so none of it has to be re-derived.
 
 ## Goal
 
@@ -671,6 +671,8 @@ Asked for by the project owner on 2027-01-01, while testing the hard stop: "The 
 | When it is deleted             | When a trade is written and no trade that failed still waits. When the notifier is turned on or deleted, when the setting is turned off, and after `DELIVERY_RETENTION_DAYS`                                                                                                                                                                                                                 |
 | Why not at every written trade | Code can fail for one trade and work for the next. The owner still needs the error of the one that waits                                                                                                                                                                                                                                                                                     |
 | One place                      | The error is no longer stored with each failed delivery as well. With two places, turning it off would have to clean both, and the note would show a text that the setting says is not kept                                                                                                                                                                                                  |
+| The line in the code           | Marked while it is still the same. Asked for by the project owner on 2027-01-01, with the way to know it: the text of the lines that the error names is saved with it and compared with the code in the form. Not with the time of the last save: a new name would end the mark, and a repaired line would keep it until the save                                                            |
+| When the line moved            | Found by its text, unless several lines have that text. Once any line that the error names was changed or removed, nothing is marked                                                                                                                                                                                                                                                         |
 | Another type of notifier       | It is stored by the trade queue for each notifier, and nothing there names Google Sheet. The same holds for the pause of a failing notifier. In the console, the notes, the setting for days and the error are in `notifiers/tradeQueue/` and `notifiers/sandboxCode/`, which know no type: a new one brings its own words. Webhooks run no code, have their own retries, and are not paused |
 
 ### Database: SQLite, its limits, and a move to Postgres
@@ -1747,7 +1749,7 @@ What was not checked:
 - **Safari, Firefox and a real phone.**
 - Deploying it.
 
-**The saved code error: built on 2027-01-01**, on the branch `save-last-code-error`, not merged, not deployed. What was decided is under "The saved code error" in "Decisions".
+**The saved code error: built on 2027-01-01**, merged (#110), not deployed. What was decided is under "The saved code error" in "Decisions".
 
 What was built:
 
@@ -1777,6 +1779,32 @@ What was checked:
 What was not checked:
 
 - **With the real Google**, and with a broker's real trades.
+- **Safari, Firefox and a real phone.**
+- Deploying it.
+
+**The line that failed, marked in the code: built on 2027-01-01**, on the branch `mark-code-error-line`, not merged, not deployed. What was decided is under "The saved code error" in "Decisions".
+
+What was built:
+
+- **The text of the lines that an error names is saved with it** (`codeLines` of `lastCodeError`), taken by the relay from the code it sent. They are lines of one code of at most 10 KB, each kept once, so they are not cut.
+- **The code editor marks lines that failed**, for any notifier with code: the last error of a real trade, and the errors of a preview. A note under the code says it in words.
+- **The dialog of the error shows the code of each line**, and "Show in the code" goes to the line that failed.
+- **No new version of a database file, and no new dependency.** An error that was saved without its lines is shown without them, and nothing is marked for it.
+
+What to know:
+
+- **The cause can be on another line.** The line that failed then stays marked after the repair, until a trade is written. The note therefore says where the error came from, not that the line is wrong.
+- **The plain box that stands in for the editor marks nothing.** The note and "Show in the code" work there.
+
+What was checked:
+
+- `make lint`, `make typecheck` and `make test` pass: 3,304 Python tests, 516 UI tests and 116 sandbox tests. The types were broken on purpose twice, once in Python and once in the console.
+- **21 protections were removed one at a time**, and a test fails for each. One was missed at first and got a test: the text of a line that stays out of a `repr`.
+- **In a real browser** (Chromium), at 1,280 and 375 pixels, in light and dark, against the relay's own code with the fake Google of the tests: the mark, the button from both notes, typing above the line and in it, and the errors of a preview, whose answer was made up because that relay had no sandbox. The mark first hid the selection on its line.
+
+What was not checked:
+
+- **With the real Google and the real sandbox**, in a browser.
 - **Safari, Firefox and a real phone.**
 - Deploying it.
 

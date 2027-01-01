@@ -90,7 +90,7 @@ class TestReadQueueStatuses(QueueTestCase):
         with connect() as conn:
             queue = OwnedTradeQueue(conn, owner_id)
             queue.record_code_error("q1", CodeErrorDetail(
-                what_failed="The code failed", message="TypeError", line=3, stack=(),
+                what_failed="The code failed", message="TypeError", line=3, stack=(), code_lines=(),
             ), try_round=0, now=NOW)
 
     def _fail_for_days(self, days: int) -> None:

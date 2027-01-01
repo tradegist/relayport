@@ -3,7 +3,7 @@
 import json
 from unittest.mock import patch
 
-from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail, CodeLine
 from relay_core.deliveries.trade_queue.code_turns import DELIVERY_CODE_TURNS
 from relay_core.deliveries.trade_queue.test_support import (
     IBKR,
@@ -50,9 +50,10 @@ class TestBuildRows(QueueTestCase):
 
     def _build(
         self, count: int = 1, *, limit_s: float | None = None, saves_last_code_error: bool = True,
+        code: str = CODE,
     ) -> list[list[Cell]]:
         return build_rows(
-            CODE,
+            code,
             [QueuedTrade(trade=trade, broker="ibkr", relay_id=IBKR) for trade in make_trades(count)],
             owner_id=OWNER, notifier_id="s1", limit_s=limit_s,
             saves_last_code_error=saves_last_code_error,
@@ -75,12 +76,12 @@ class TestBuildRows(QueueTestCase):
 
     def test_what_each_failure_means(self) -> None:
         cases: list[tuple[Exception, FailureCause, str, str | CodeErrorDetail]] = [
-            (UserCodeError("ZZ x", 3, "syntax_error"), "code", "The code does not parse",
-             CodeErrorDetail("The code does not parse", "ZZ x", 3, ())),
+            (UserCodeError("ZZ x", 1, "syntax_error"), "code", "The code does not parse",
+             CodeErrorDetail("The code does not parse", "ZZ x", 1, (), (CodeLine(1, CODE),))),
             (UserCodeError("ZZ x", None, "timed_out"), "code", "The code ran out of time",
-             CodeErrorDetail("The code ran out of time", "ZZ x", None, ())),
+             CodeErrorDetail("The code ran out of time", "ZZ x", None, (), ())),
             (UserCodeError("ZZ x", None, "crashed"), "code", "The code crashed",
-             CodeErrorDetail("The code crashed", "ZZ x", None, ())),
+             CodeErrorDetail("The code crashed", "ZZ x", None, (), ())),
             (UserCodeRequestError("ZZ x"), "trade", "The trade is too large",
              "This trade is too large for the code to read"),
             (SandboxUnreachableError("down"), "server",
@@ -108,11 +109,12 @@ class TestBuildRows(QueueTestCase):
             self.assertNotIn("ZZ", f"{failure} {failure.reason}")
 
     def test_code_that_fails_for_one_trade(self) -> None:
-        self.code_runs.cells_by_code[CODE] = lambda run: (
+        code = "\n".join(f"// ZZ line {number}" for number in range(1, 10))
+        self.code_runs.cells_by_code[code] = lambda run: (
             SheetRowError("ZZ x", 2, _STACK) if run.trade.orderId == "ORD2" else ["fine"]
         )
         with self.assertRaises(QueuedSendError) as raised:
-            self._build(3)
+            self._build(3, code=code)
         failure = raised.exception
         self.assertEqual((failure.outcome, failure.cause), ("not_sent", "trade"))
         self.assertTrue(failure.counts_towards_pause)
@@ -121,6 +123,9 @@ class TestBuildRows(QueueTestCase):
         assert detail is not None
         self.assertRegex(detail.what_failed, "^The code failed for the trade of ZZSYMBOL at 2025")
         self.assertEqual((detail.message, detail.line, detail.stack), ("ZZ x", 2, _STACK))
+        self.assertEqual(detail.code_lines, (
+            CodeLine(2, "// ZZ line 2"), CodeLine(7, "// ZZ line 7"),
+        ))
         # A repr can end up in a log.
         self.assertNotIn("ZZ", f"{failure} {failure.reason} {failure.owner_detail} {detail!r}")
 

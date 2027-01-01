@@ -500,7 +500,7 @@ class TestWhatCountsTowardsAPause(_DirectSendTestCase):
 class TestErrorOfTheCode(_DirectSendTestCase):
     """A direct send stores no trade, but the last error of the code when its owner wants it."""
 
-    _ERROR = CodeErrorDetail("The code failed for the trade of ZZSYMBOL", "ZZ-CODE-ERROR-TEXT", 1, ())
+    _ERROR = CodeErrorDetail("The code failed for the trade of ZZSYMBOL", "ZZ-CODE-ERROR-TEXT", 1, (), ())
 
     def _saved_message(self) -> str | None:
         with connect() as conn:

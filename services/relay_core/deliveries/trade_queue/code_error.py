@@ -3,9 +3,11 @@
 One per notifier, so that its owner can see why a trade was not written. It
 names a trade, and its message can quote anything the code read, so it is stored
 encrypted and never logged or emailed. No type of notifier is named here: each
-one that runs its owner's code gives its failures a ``CodeErrorDetail``.
+one that runs its owner's code gives its failures a ``CodeErrorDetail``, made
+by ``build_code_error``.
 """
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Annotated
 
@@ -21,6 +23,13 @@ class _StoredStackFrame(BaseModel):
     line: int
 
 
+class _StoredCodeLine(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    line: int
+    text: str
+
+
 class _StoredCodeError(BaseModel):
     """The JSON that is encrypted."""
 
@@ -30,6 +39,16 @@ class _StoredCodeError(BaseModel):
     message: str
     line: int | None
     stack: Annotated[list[_StoredStackFrame], Field(repr=False)]
+    # An error can be stored without them: it is then shown without its lines.
+    code_lines: Annotated[list[_StoredCodeLine], Field(default_factory=list, repr=False)]
+
+
+@dataclass(frozen=True, slots=True)
+class CodeLine:
+    """A line of the code that ran, so that it can be told whether it changed since."""
+
+    line: int
+    text: str = field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +63,8 @@ class CodeErrorDetail:
     line: int | None
     # The calls in the user's code that led to it, the innermost one first.
     stack: tuple[CodeStackFrame, ...] = field(repr=False)
+    # The lines that ``line`` and ``stack`` name, each once, in the order of the code.
+    code_lines: tuple[CodeLine, ...] = field(repr=False)
 
     def to_json(self) -> str:
         return _StoredCodeError(
@@ -52,7 +73,36 @@ class CodeErrorDetail:
                 _StoredStackFrame(function_name=frame.function_name, line=frame.line)
                 for frame in self.stack
             ],
+            code_lines=[
+                _StoredCodeLine(line=code_line.line, text=code_line.text)
+                for code_line in self.code_lines
+            ],
         ).model_dump_json()
+
+
+def build_code_error(
+    code: str,
+    *,
+    what_failed: str,
+    message: str,
+    line: int | None,
+    stack: Sequence[CodeStackFrame] = (),
+) -> CodeErrorDetail:
+    """Describe an error of *code*, with the lines of it that the error names.
+
+    Their text is taken from *code*, never from the sandbox's reply. A line
+    that *code* does not have is left out.
+    """
+    # Counted as the sandbox counts them.
+    lines = code.split("\n")
+    named = {frame.line for frame in stack} | ({line} if line is not None else set())
+    return CodeErrorDetail(
+        what_failed=what_failed, message=message, line=line, stack=tuple(stack),
+        code_lines=tuple(
+            CodeLine(number, lines[number - 1].removesuffix("\r"))
+            for number in sorted(named) if 1 <= number <= len(lines)
+        ),
+    )
 
 
 def code_error_detail_from_json(stored_json: str) -> CodeErrorDetail:
@@ -63,6 +113,9 @@ def code_error_detail_from_json(stored_json: str) -> CodeErrorDetail:
         stack=tuple(
             CodeStackFrame(function_name=frame.function_name, line=frame.line)
             for frame in stored.stack
+        ),
+        code_lines=tuple(
+            CodeLine(code_line.line, code_line.text) for code_line in stored.code_lines
         ),
     )
 

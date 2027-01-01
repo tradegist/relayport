@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
+from relay_core.deliveries.trade_queue.code_error import build_code_error
 from relay_core.deliveries.trade_queue.code_runs import run_code_for_delivery
 from relay_core.deliveries.trade_queue.code_turns import CodeTurnNotTakenError
 from relay_core.owner_id import OwnerId
@@ -67,9 +67,8 @@ def build_rows(
         raise QueuedSendError(
             "The user's code failed", reason=_FAILURE_REASONS[exc.failure],
             outcome="not_sent", cause="code",
-            code_error=CodeErrorDetail(
-                what_failed=_FAILURE_REASONS[exc.failure], message=str(exc), line=exc.line,
-                stack=(),
+            code_error=build_code_error(
+                code, what_failed=_FAILURE_REASONS[exc.failure], message=str(exc), line=exc.line,
             ) if saves_last_code_error else None,
             counts_towards_pause=True,
         ) from None
@@ -92,7 +91,8 @@ def build_rows(
             raise QueuedSendError(
                 "The user's code failed for a trade", reason="The code failed for a trade",
                 outcome="not_sent", cause="trade",
-                code_error=CodeErrorDetail(
+                code_error=build_code_error(
+                    code,
                     what_failed=(
                         f"The code failed for the trade of {queued.trade.symbol} at "
                         f"{queued.trade.timestamp}"

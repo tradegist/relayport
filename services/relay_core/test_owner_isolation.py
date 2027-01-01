@@ -219,7 +219,7 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
 
             def forget_code_error() -> None:
                 queue.record_code_error(
-                    "q1", CodeErrorDetail("The code crashed", "x", 1, ()), try_round=0, now=_NOW,
+                    "q1", CodeErrorDetail("The code crashed", "x", 1, (), ()), try_round=0, now=_NOW,
                 )
                 queue.forget_code_error("q1")
 
@@ -268,7 +268,7 @@ class TestEveryStatementOfAnOwnedStoreNamesTheOwner:
                 ),
                 "get_error_detail": lambda: queue.get_error_detail(waiting),
                 "record_code_error": lambda: queue.record_code_error(
-                    "q1", CodeErrorDetail("The code crashed", "x", 1, ()), try_round=0, now=_NOW,
+                    "q1", CodeErrorDetail("The code crashed", "x", 1, (), ()), try_round=0, now=_NOW,
                 ),
                 "find_code_error": lambda: queue.find_code_error("q1"),
                 "get_notifier_state_and_code_error": (

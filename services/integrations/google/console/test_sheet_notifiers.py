@@ -41,7 +41,7 @@ from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import NotifierRow, OwnedNotifiers, RelayPortPause
 from relay_core.deliveries.store import DeliveryKey
 from relay_core.deliveries.store import connect as connect_deliveries_db
-from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
+from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail, CodeLine
 from relay_core.deliveries.trade_queue.failing_notifiers.rules import to_epoch
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
 from relay_core.deliveries.trade_queue.test_support import make_trades, record_database_work
@@ -1152,6 +1152,7 @@ class TestLastCodeError(_SheetRoutesTestCase):
     _DETAIL = CodeErrorDetail(
         "The code failed for the trade of ACME", "TypeError: ZZ-TEXT", 3,
         (CodeStackFrame("toPrice", 3), CodeStackFrame(None, 9)),
+        (CodeLine(3, "  return ZZ.price;"),),
     )
 
     def _store(self, notifier_id: str, *, owner_id: OwnerId | None = None, now: int | None = None) -> None:
@@ -1176,6 +1177,7 @@ class TestLastCodeError(_SheetRoutesTestCase):
             "whatFailed": "The code failed for the trade of ACME", "message": "TypeError: ZZ-TEXT",
             "line": 3, "at": "2027-01-15T08:00:00Z",
             "stack": [{"functionName": "toPrice", "line": 3}, {"functionName": None, "line": 9}],
+            "codeLines": [{"line": 3, "text": "  return ZZ.price;"}],
         })
 
     async def test_error_of_another_user_is_not_shown(self) -> None:

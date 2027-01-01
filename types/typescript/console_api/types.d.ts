@@ -198,6 +198,7 @@ export interface NotifierCodeError {
   message: string;
   line: number | null;
   stack: NotifierCodeStackFrame[];
+  codeLines: NotifierCodeLine[];
   at: string;
 }
 /**
@@ -206,6 +207,13 @@ export interface NotifierCodeError {
 export interface NotifierCodeStackFrame {
   functionName: string | null;
   line: number;
+}
+/**
+ * A line of the user's code, as it was when the code ran.
+ */
+export interface NotifierCodeLine {
+  line: number;
+  text: string;
 }
 /**
  * The limit that a notifier's trades wait for. Nothing is wrong.

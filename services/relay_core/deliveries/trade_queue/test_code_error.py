@@ -1,5 +1,6 @@
 """Unit tests for the last error of a notifier's code: kept, replaced and deleted."""
 
+import unittest
 from unittest.mock import patch
 
 from relay_core.deliveries.store import connect
@@ -9,7 +10,13 @@ from relay_core.deliveries.trade_queue.all_owners import (
     prune_trade_queue_of_all_owners,
     truncate_write_ahead_file,
 )
-from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail, SavedCodeError
+from relay_core.deliveries.trade_queue.code_error import (
+    CodeErrorDetail,
+    CodeLine,
+    SavedCodeError,
+    build_code_error,
+    code_error_detail_from_json,
+)
 from relay_core.deliveries.trade_queue.notifier_changes import (
     end_waiting_trades_of_deleted_notifier,
     try_waiting_trades_at_once,
@@ -43,7 +50,35 @@ def _detail(message: str = "ZZ-CODE-ERROR-TEXT") -> CodeErrorDetail:
     return CodeErrorDetail(
         what_failed="The code failed for the trade of ZZSYMBOL", message=message, line=3,
         stack=(CodeStackFrame("toPrice", 3), CodeStackFrame(None, 9)),
+        code_lines=(CodeLine(3, "  return zzPrice(trade);"), CodeLine(9, "return [toPrice()];")),
     )
+
+
+class TestBuildCodeError(unittest.TestCase):
+    _CODE = "const a = 1;\r\nconst b = 2;\n  fail(b);\nreturn [a];"
+
+    def _lines(
+        self, line: int | None, *stack_lines: int, code: str = _CODE,
+    ) -> tuple[CodeLine, ...]:
+        return build_code_error(
+            code, what_failed="It failed", message="x", line=line,
+            stack=[CodeStackFrame(None, number) for number in stack_lines],
+        ).code_lines
+
+    def test_has_each_line_that_it_names_once_and_as_written(self) -> None:
+        self.assertEqual(self._lines(3, 3, 1, 3), (
+            CodeLine(1, "const a = 1;"), CodeLine(3, "  fail(b);"),
+        ))
+        self.assertEqual(self._lines(4), (CodeLine(4, "return [a];"),))
+        self.assertEqual(self._lines(None), ())
+
+    def test_line_that_the_code_does_not_have_is_left_out(self) -> None:
+        self.assertEqual(self._lines(5, 4, 99_999), (CodeLine(4, "return [a];"),))
+        self.assertEqual(self._lines(0, -1), ())
+
+    def test_only_a_line_break_that_the_sandbox_counts_ends_a_line(self) -> None:
+        code = "const a = '\u2028';\x0b\nfail();"
+        self.assertEqual(self._lines(2, code=code), (CodeLine(2, "fail();"),))
 
 
 class _CodeErrorTestCase(QueueTestCase):
@@ -87,7 +122,7 @@ class TestStored(_CodeErrorTestCase):
         self.save()
         with connect() as conn:
             (stored,) = conn.execute("SELECT code_error FROM trade_queue_notifiers").fetchone()
-        for text in ("ZZ-CODE-ERROR-TEXT", "ZZSYMBOL", "toPrice"):
+        for text in ("ZZ-CODE-ERROR-TEXT", "ZZSYMBOL", "toPrice", "zzPrice"):
             self.assertNotIn(text, stored)
         self.save("q2")
         self.save("q1", owner_id=OTHER_OWNER)
@@ -96,6 +131,14 @@ class TestStored(_CodeErrorTestCase):
         for notifier_id, owner_id in (("q2", OWNER), ("q1", OTHER_OWNER)):
             with self.subTest(notifier_id), self.assertRaises(StoredValueError):
                 self.find(notifier_id, owner_id)
+
+    def test_error_stored_without_its_lines_is_read_back(self) -> None:
+        self.assertEqual(
+            code_error_detail_from_json(
+                '{"what_failed": "x", "message": "y", "line": 3, "stack": []}',
+            ),
+            CodeErrorDetail("x", "y", 3, (), ()),
+        )
 
     def test_stored_json_that_is_not_one_is_refused_without_quoting_it(self) -> None:
         self.save()
@@ -109,6 +152,7 @@ class TestStored(_CodeErrorTestCase):
 
     def test_repr_quotes_nothing(self) -> None:
         self.assertNotIn("ZZ", repr(SavedCodeError(_detail(), at=NOW)))
+        self.assertNotIn("ZZ", repr(CodeLine(3, "return ZZ;")))
 
 
 class TestDeletedByAWrite(_CodeErrorTestCase):

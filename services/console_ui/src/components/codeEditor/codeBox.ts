@@ -13,6 +13,16 @@ export const CODE_BOX_MIN_HEIGHT = `calc(${VISIBLE_CODE_LINES} * 1.4 * var(--man
 export interface CodeBoxHandle {
   /** Put the code of a path where the cursor is, and go back to the code. */
   insertPath: (pathCode: string) => void;
+  /** Scroll to a line, counted from 1, and put the cursor there. */
+  showLine: (line: number) => void;
+}
+
+/** A line of the code that is known to have failed. */
+export interface FailedLine {
+  /** Counted from 1. */
+  line: number;
+  /** What is known about it, in words: the mark alone is not enough. */
+  note: string;
 }
 
 /** The same for the editor and for the plain box that stands in for it. */
@@ -28,6 +38,8 @@ export interface CodeBoxProps {
   isInvalid: boolean;
   /** The trades whose `raw` fields are suggested. */
   seenContexts: readonly SeenContext[];
+  /** The lines to mark, counted from 1. Only the editor marks them. */
+  failedLines: readonly number[];
 }
 
 /** Where the cursor starts: in the last list of the code, after its last value. */

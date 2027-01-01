@@ -1233,7 +1233,9 @@ Google allows a project 300 writes and 300 reads a minute, and 60 of each per Go
 
 #### The last error of your code
 
-When your code fails for a trade, the notifier's form says so, and **See the last error of the code** opens the error: the trade, what the code threw, and the lines of your code that led to it, with the names of their functions.
+When your code fails for a trade, the notifier's form says so, and **See the last error of the code** opens the error: the trade, what the code threw, and the lines of your code that led to it, as they were when it ran, with the names of their functions.
+
+The line it came from is marked in the code, and **Show in the code** goes to it. The mark goes once you change that line, or one of the calls that led to it. It stays while you repair the cause on another line, until a trade is written. A preview marks the lines it failed on too, until you change the code.
 
 - **An error can quote values from a trade**, such as a price or an account id, and it names the trade's symbol and time. It is stored encrypted, and only the notifier's owner can read it. It is never in an email or a log.
 - **Only the last one is kept**, for each notifier. It is deleted when a trade is written and no trade that failed still waits, when the notifier is turned on or deleted, and after `DELIVERY_RETENTION_DAYS` (30).
