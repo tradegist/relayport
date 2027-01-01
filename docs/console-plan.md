@@ -1755,6 +1755,7 @@ What was built:
 - **The setting** `saveLastCodeError` of a Google Sheet notifier, and `lastCodeError` in its API view.
 - **In the form**: the setting under the days, and a link in both notes that opens the error in a dialog.
 - **The console's shared parts got folders of their own**: `notifiers/tradeQueue/` and `notifiers/sandboxCode/`. They were in the Google Sheet folder, and know no type of notifier now. ESLint refuses an import of a type's folder there.
+- **The API's queue status got a module of its own**, `console/notifiers/queue_status.py`. It asks the notifier itself (`QueuedNotifier`) for its days and whether it saves the error, and names no type: another type that uses the queue only has to put the status into its view.
 - **Console db version 5 and deliveries db version 8**, without an upgrade step: files of the versions before must be deleted, or changed by hand. No change to Compose, the Caddyfiles, env or `cli/core`.
 
 What to know:
@@ -1766,9 +1767,9 @@ What to know:
 
 What was checked:
 
-- `make lint`, `make typecheck` and `make test` pass: 3,214 Python tests, 484 UI tests and 116 sandbox tests. The E2E suite passes (84 passed, 2 listener tests skipped as usual), with two new attack tests: the calls of an ordinary error, and a stack written by the code.
-- **42 protections were removed one at a time**, and a test fails for each: the owner filters, an attempt from before a save, when the error is deleted and when it stays, the key check and the key change, the setting at each place that applies it, the limits on both sides of the sandbox, and Escape and the focus of the dialog. Two were missed at first and got a test of their own: a write of one user that deletes only their error, and a function name that is never cut within a character.
-- Type safety was checked by breaking it six times, four in Python and two in the console.
+- `make lint`, `make typecheck` and `make test` pass: 3,223 Python tests, 484 UI tests and 116 sandbox tests. The E2E suite passes (84 passed, 2 listener tests skipped as usual), with two new attack tests: the calls of an ordinary error, and a stack written by the code.
+- **53 protections were removed one at a time**, and a test fails for each: the owner filters, an attempt from before a save, when the error is deleted and when it stays, the key check and the key change, the setting at each place that applies it, the limits on both sides of the sandbox, and Escape and the focus of the dialog. Two were missed at first and got a test of their own: a write of one user that deletes only their error, and a function name that is never cut within a character.
+- Type safety was checked by breaking it seven times, five in Python and two in the console.
 - **In a real browser** (Chromium), at 1,280 and 375 pixels, in light and dark, against the relay's own code with the fake Google of the tests: the link in the three notes, the dialog with a long error, the setting, and an error that is gone once it is turned off. Escape closes the dialog and leaves the form open: at first it closed both.
 
 What was not checked:

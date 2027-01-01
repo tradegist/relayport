@@ -21,32 +21,9 @@ from ..models import (
     GoogleSheetNotifierCreate,
     GoogleSheetNotifierPatch,
     GoogleSheetNotifierView,
-    NotifierCodeError,
-    NotifierLimitWait,
-    NotifierPauseByRelayPort,
-    NotifierProblem,
 )
 from .enabled_change import change_enabled
-
-
-@dataclass(frozen=True, slots=True)
-class TradeQueueStatus:
-    """What the trade queue knows about a notifier, for its owner."""
-
-    last_problem: NotifierProblem | None
-    # None when it cannot be read.
-    waiting_trade_count: int | None
-    # The limit that they wait for. None when there is none, and when it cannot be read.
-    limit_wait: NotifierLimitWait | None = None
-    # None when none is kept, and when it cannot be read.
-    last_code_error: NotifierCodeError | None = None
-    # When RelayPort pauses the notifier unless a trade is written, once its
-    # owner had to be warned. None too when it cannot be read.
-    pauses_at: str | None = None
-
-
-UNKNOWN_QUEUE_STATUS = TradeQueueStatus(last_problem=None, waiting_trade_count=None)
-NEW_NOTIFIER_QUEUE_STATUS = TradeQueueStatus(last_problem=None, waiting_trade_count=0)
+from .queue_status import TradeQueueStatus, to_notifier_pause
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +112,6 @@ def apply_google_sheet_patch(
 def to_google_sheet_view(
     record: GoogleSheetRecord, queue_status: TradeQueueStatus,
 ) -> GoogleSheetNotifierView:
-    pause = record.relayport_pause
     return GoogleSheetNotifierView(
         id=record.id,
         type=record.type,
@@ -148,9 +124,7 @@ def to_google_sheet_view(
         lastCodeError=queue_status.last_code_error,
         waitingTradeCount=queue_status.waiting_trade_count,
         limitWait=queue_status.limit_wait,
-        pausedByRelayPort=None if pause is None else NotifierPauseByRelayPort(
-            at=pause.paused_at, afterDays=pause.after_days,
-        ),
+        pausedByRelayPort=to_notifier_pause(record.relayport_pause),
         pausesAt=queue_status.pauses_at,
         createdAt=record.created_at,
         updatedAt=record.updated_at,

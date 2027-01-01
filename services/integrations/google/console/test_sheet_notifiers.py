@@ -28,7 +28,7 @@ from integrations.google.sheet_access import GoogleSheetAccess
 from integrations.google.test_support import drive_error, sheets_error
 from integrations.google.user_messages import FILE_NOT_CHECKED
 from relay_core.console.google_calls import MAX_CALLS_PER_OWNER, MAX_FILE_CHECKS_PER_MINUTE
-from relay_core.console.notifiers import routes as notifier_routes
+from relay_core.console.notifiers import queue_status
 from relay_core.console.notifiers.google_sheet_checks import MAX_SHEET_CHANGES_PER_MINUTE
 from relay_core.console.sandbox_code.code_runs import MAX_CONCURRENT_CODE_RUNS
 from relay_core.console.state import CONSOLE_STATE_KEY
@@ -841,7 +841,7 @@ class TestNamesOfARenamedFile(_SheetRoutesTestCase):
 class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
     """The answer to "try now" says what became of the try, when the queue shows it in time."""
 
-    _ROUTES = "relay_core.console.notifiers.routes"
+    _QUEUE_STATUS = "relay_core.console.notifiers.queue_status"
 
     async def asyncSetUp(self) -> None:
         await super().asyncSetUp()
@@ -883,7 +883,7 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
         self, *, worker_does: Any = None, at_look: int = 2, wait_s: float = 30.0,
     ) -> dict[str, Any]:
         """Ask for a try. *worker_does* runs just before the queue is read for the *at_look*-th time."""
-        read_statuses = notifier_routes._read_queue_statuses_sync
+        read_statuses = queue_status.read_queue_statuses_sync
 
         def read_after_the_worker(*args: Any, **options: Any) -> Any:
             self.looks += 1
@@ -892,9 +892,9 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
             return read_statuses(*args, **options)
 
         with unittest.mock.patch(
-            f"{self._ROUTES}._read_queue_statuses_sync", read_after_the_worker,
-        ), unittest.mock.patch(f"{self._ROUTES}._TRY_OUTCOME_WAIT_S", wait_s), unittest.mock.patch(
-            f"{self._ROUTES}._TRY_OUTCOME_LOOK_INTERVAL_S", 0.01,
+            f"{self._QUEUE_STATUS}.read_queue_statuses_sync", read_after_the_worker,
+        ), unittest.mock.patch(f"{self._QUEUE_STATUS}._TRY_OUTCOME_WAIT_S", wait_s), unittest.mock.patch(
+            f"{self._QUEUE_STATUS}._TRY_OUTCOME_LOOK_INTERVAL_S", 0.01,
         ):
             resp = await self.client.post(
                 f"{NOTIFIERS_PATH}/{self.notifier_id}/try-waiting-trades", headers=self.auth,
@@ -991,7 +991,7 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
     async def test_queue_that_cannot_be_read_is_not_waited_for(self) -> None:
         self._queue_trades_that_failed()
         with unittest.mock.patch(
-            f"{self._ROUTES}.connect_deliveries_db",
+            f"{self._QUEUE_STATUS}.connect_deliveries_db",
             side_effect=sqlite3.OperationalError("locked"),
         ):
             view = await self._try_now()
@@ -1066,7 +1066,7 @@ class TestLastProblem(_SheetRoutesTestCase):
     async def test_notifiers_still_load_when_the_deliveries_db_cannot_be_read(self) -> None:
         created = await self.create_sheet()
         with unittest.mock.patch(
-            "relay_core.console.notifiers.routes.connect_deliveries_db",
+            "relay_core.console.notifiers.queue_status.connect_deliveries_db",
             side_effect=sqlite3.OperationalError("locked"),
         ):
             self.assertIsNone(await self._problem(created["id"]))
@@ -1152,7 +1152,7 @@ class TestWaitingTradeCount(_SheetRoutesTestCase):
     async def test_unknown_when_the_deliveries_db_cannot_be_read(self) -> None:
         created = await self.create_sheet()
         with unittest.mock.patch(
-            "relay_core.console.notifiers.routes.connect_deliveries_db",
+            "relay_core.console.notifiers.queue_status.connect_deliveries_db",
             side_effect=sqlite3.OperationalError("locked"),
         ):
             self.assertIsNone(await self._count(created["id"]))
