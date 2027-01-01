@@ -139,6 +139,7 @@ def to_google_sheet_view(
         enabled=record.enabled,
         relays=record.relays,
         settings=record.settings,
+        turnedOnAt=record.turned_on_at,
         lastProblem=queue_status.last_problem,
         waitingTradeCount=queue_status.waiting_trade_count,
         limitWait=queue_status.limit_wait,

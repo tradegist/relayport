@@ -351,6 +351,16 @@
         "settings": {
           "$ref": "#/$defs/GoogleSheetSettings"
         },
+        "turnedOnAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "lastProblem": {
           "anyOf": [
             {
@@ -415,6 +425,7 @@
         "enabled",
         "relays",
         "settings",
+        "turnedOnAt",
         "lastProblem",
         "waitingTradeCount",
         "limitWait",

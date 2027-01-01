@@ -284,8 +284,11 @@ class GoogleSheetNotifierPatch(_NotifierPatchBase):
 class GoogleSheetNotifierView(_NotifierViewBase):
     type: Literal["google_sheet"]
     settings: GoogleSheetSettings
-    # What last went wrong. Null when nothing did since the last success, and
-    # when the deliveries db cannot be read.
+    # When it was last turned on, ISO-8601 UTC. Null when that is not known: it
+    # never was, or a database changed by hand does not say.
+    turnedOnAt: str | None
+    # What last went wrong. Null when nothing did since the last success or since
+    # it was turned on, and when the deliveries db cannot be read.
     lastProblem: NotifierProblem | None
     # Trades that wait to be written. Null when the deliveries db cannot be read.
     waitingTradeCount: int | None

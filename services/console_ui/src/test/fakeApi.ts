@@ -88,6 +88,7 @@ export function makeGoogleSheetNotifier(
       sandboxCode: "return [[trade.symbol]];",
       keepUnsentDays: 30,
     },
+    turnedOnAt: "2026-01-01T00:00:00Z",
     lastProblem: null,
     waitingTradeCount: 0,
     limitWait: null,
@@ -543,12 +544,15 @@ export class FakeApi {
         patch.type === "google_sheet" && patch.settings !== undefined
           ? this.toSheetSettings(patch.settings as GoogleSheetNotifier["settings"])
           : existing.settings;
-      // Only turning it on ends a pause by RelayPort, and the time of one to come.
+      // Only turning it on ends a pause by RelayPort, the time of one to come and the
+      // problem from before.
       const isTurnedOn = shared.enabled && !existing.enabled;
       return {
         ...existing,
         ...shared,
         settings,
+        turnedOnAt: isTurnedOn ? shared.updatedAt : existing.turnedOnAt,
+        lastProblem: isTurnedOn ? null : existing.lastProblem,
         pausedByRelayPort: isTurnedOn ? null : existing.pausedByRelayPort,
         pausesAt: shared.enabled && !isTurnedOn ? existing.pausesAt : null,
       };

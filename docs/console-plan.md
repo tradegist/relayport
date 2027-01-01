@@ -1711,13 +1711,14 @@ What was built:
 What to know:
 
 - **The note about the pause is under "Enabled", and holds the last problem and "Try again now".** At first the last problem was a second callout below it; the owner asked for one on 2027-01-01, after testing by hand. Alone, the last problem is hidden while the account or the file is refused, because the form then says it there; the reason of the pause stays, without the button.
+- **Turning a notifier on hides what went wrong before** (`turnedOnAt` of the API): the last problem in the form, and "Failing" in the list, which then says "No delivery since it was turned on". Found by the owner by hand on 2027-01-01 with a notifier that keeps no trades: nothing waits for it, so nothing is tried again, and the old failure stayed until the next trade. Webhooks show their last delivery as before.
 - **A direct send that is already going on when the pause is made still finishes.** The job waits for one it can see, for 2 minutes at most.
 - **A crash between an email and the record of it sends that email twice.**
 - **A pause whose record in the deliveries db fails is still made**: a part that was ready at that moment can then be written once more, which is one more trade in the sheet and none lost.
 
 What was checked:
 
-- `make lint`, `make typecheck` and `make test` pass: 3,161 Python tests, 469 UI tests, and the sandbox tests. The E2E suite passes (82 passed, 2 listener tests skipped as usual).
+- `make lint`, `make typecheck` and `make test` pass: 3,163 Python tests, 478 UI tests, and the sandbox tests. The E2E suite passes (82 passed, 2 listener tests skipped as usual).
 - With an injected clock and real database files: 7 days, and 30 when trades are kept for 30; each failure that counts and each that does not; a success just before the pause; a save, a reconnection, a deletion, a pause by hand and a write at the same moment; a crash between the two files and between the pause and its email; each email sent once; a notifier turned on again; and one user's counts, pauses and emails next to another's.
 - **49 protections were removed one at a time**, and a test fails for each. Three were missed at first and got a test of their own: which relays the email names, and that no pause is announced for a notifier that is off or that now keeps its trades for longer.
 - Type safety was checked by breaking it five times: an unknown kind of email, a pause without its number of days, a send without its `try_round`, a text where the pause goes, and a status without its label in the console.

@@ -106,6 +106,12 @@ class _SheetRoutesTestCase(GoogleRoutesTestCase):
             headers=self.auth,
         )
 
+    def forget_when_they_were_turned_on(self) -> None:
+        """So that a failure counts whatever its time, next to the real clock."""
+        with connect(self.db_path) as conn:
+            conn.execute("UPDATE notifiers SET turned_on_at = NULL")
+            conn.commit()
+
     async def create_sheet(self, **changes: Any) -> dict[str, Any]:
         resp = await self.post(self.body(**changes))
         self.assertEqual(resp.status, 201, await resp.text())
@@ -839,6 +845,7 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
         await super().asyncSetUp()
         self.notifier_id: str = (await self.create_sheet())["id"]
         self.looks = 0
+        self.forget_when_they_were_turned_on()
 
     def _queue_trades_that_failed(self, *, count: int = 1) -> DeliveryKey:
         key = self.queue_trades(self.notifier_id, count=count)
@@ -1002,6 +1009,7 @@ class TestLastProblem(_SheetRoutesTestCase):
         created = await self.create_sheet()
         key = self.queue_trades(created["id"])
         self.assertIsNone(await self._problem(created["id"]))
+        self.forget_when_they_were_turned_on()
         with connect_deliveries_db() as conn:
             OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
                 key, error="HTTP 500", owner_detail="The code crashed, line 3: x",
@@ -1013,11 +1021,45 @@ class TestLastProblem(_SheetRoutesTestCase):
 
     async def test_server_problem_names_no_detail(self) -> None:
         created = await self.create_sheet()
+        self.forget_when_they_were_turned_on()
         with connect_deliveries_db() as conn:
             OwnedTradeQueue(conn, self.admin_owner_id).record_notifier_failure(
                 created["id"], hold_cause="server", try_round=0, now=1_800_000_000,
             )
         self.assertIn("administrator", (await self._problem(created["id"]))["message"])
+
+    def _fail(self, key: DeliveryKey, *, now: int) -> None:
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_failure(
+                key, error="HTTP 500", owner_detail="The code crashed, line 3: x",
+                next_attempt_at=0, try_round=0, now=now,
+            )
+
+    async def test_problem_goes_when_the_notifier_is_turned_on(self) -> None:
+        created = await self.create_sheet()
+        key = self.queue_trades(created["id"])
+        self.forget_when_they_were_turned_on()
+        self._fail(key, now=int(time.time()) - 60)
+        # Off or saved again, it is still what there is to fix.
+        for changes in ({"enabled": False}, {"name": "Renamed"}):
+            await self.patch(created["id"], **changes)
+            self.assertIsNotNone(await self._problem(created["id"]))
+
+        view = await (await self.patch(created["id"], enabled=True)).json()
+        self.assertEqual((view["lastProblem"], view["waitingTradeCount"]), (None, 1))
+        self.assertIsNone(await self._problem(created["id"]))
+
+        # A failure in the very second of that start is a new one.
+        self._fail(key, now=to_epoch(view["turnedOnAt"]))
+        self.assertIsNotNone(await self._problem(created["id"]))
+
+    async def test_server_problem_from_before_goes_too(self) -> None:
+        created = await self.create_sheet()
+        with connect_deliveries_db() as conn:
+            OwnedTradeQueue(conn, self.admin_owner_id).record_notifier_failure(
+                created["id"], hold_cause="server", try_round=0, now=int(time.time()) - 60,
+            )
+        self.assertIsNone(await self._problem(created["id"]))
 
     async def test_notifiers_still_load_when_the_deliveries_db_cannot_be_read(self) -> None:
         created = await self.create_sheet()
@@ -1112,12 +1154,6 @@ class TestPauseByRelayPort(_SheetRoutesTestCase):
             row = OwnedNotifiers(conn, self.admin_owner_id).get_notifier(self.notifier_id)
         return None if row is None else row.turned_on_at
 
-    def forget_when_it_was_turned_on(self) -> None:
-        """So that failures of the days before the test count."""
-        with connect(self.db_path) as conn:
-            conn.execute("UPDATE notifiers SET turned_on_at = NULL")
-            conn.commit()
-
     def pause_by_relayport(self) -> None:
         with connect(self.db_path) as conn:
             OwnedNotifiers(conn, self.admin_owner_id).pause_without_commit(
@@ -1182,7 +1218,7 @@ class TestPauseByRelayPort(_SheetRoutesTestCase):
     async def test_when_it_will_be_paused_is_said_once_it_is_warned_about(self) -> None:
         now = int(time.time())
         since = now - 6 * 86400
-        self.forget_when_it_was_turned_on()
+        self.forget_when_they_were_turned_on()
         self.fail_since(since, warned_at=None)
         self.assertIsNone((await self.view())["pausesAt"])
         self.fail_since(now, warned_at=now)
@@ -1194,7 +1230,7 @@ class TestPauseByRelayPort(_SheetRoutesTestCase):
     async def test_no_pause_is_announced_once_it_keeps_trades_for_longer(self) -> None:
         """The job forgets the warning within a minute, but the save is answered at once."""
         now = int(time.time())
-        self.forget_when_it_was_turned_on()
+        self.forget_when_they_were_turned_on()
         self.fail_since(now - 6 * 86400, warned_at=now)
         self.assertIsNotNone((await self.view())["pausesAt"])
         settings = {**(await self.view())["settings"], "keepUnsentDays": 30}
@@ -1212,7 +1248,7 @@ class TestPauseByRelayPort(_SheetRoutesTestCase):
     async def test_failures_of_another_user_are_not_shown(self) -> None:
         since = int(time.time()) - 10 * 86400
         self.fail_since(since, warned_at=since, owner_id=self.add_user(USER_NAME, USER_PASSWORD))
-        self.forget_when_it_was_turned_on()
+        self.forget_when_they_were_turned_on()
         self.assertIsNone((await self.view())["pausesAt"])
 
 

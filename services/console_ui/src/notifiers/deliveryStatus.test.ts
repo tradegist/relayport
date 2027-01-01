@@ -102,6 +102,36 @@ describe("findDeliveryStatus", () => {
   });
 });
 
+describe("the status of a Google Sheet notifier that was turned on after its last failure", () => {
+  const sheet = makeGoogleSheetNotifier({ id: "n1", turnedOnAt: "2026-06-01T12:00:01Z" });
+  const failed = { n1: summary({ lastState: "failed", notDeliveredLast24hCount: 1 }) };
+
+  it("is not failing any more, and still counts what was lost", () => {
+    const status = findStatus(sheet, failed);
+    expect(status).toEqual({ kind: "noDeliveriesSinceTurnedOn", notDeliveredLast24hCount: 1 });
+    expect(deliveryStatusLabel(status.kind)).toBe("No deliveries yet");
+    expect(describeDeliveryStatus(status, "")).toBe("No delivery since it was turned on");
+    expect(describeNotDelivered(status)).toBe("1 lost delivery in the last 24 h");
+  });
+
+  it("is failing for a failure since then, or when that time is not known", () => {
+    for (const turnedOnAt of [LAST_AT, "2026-05-31T12:00:00Z", null]) {
+      expect(findStatus({ ...sheet, turnedOnAt }, failed).kind).toBe("failing");
+    }
+  });
+
+  it("is waiting while its trades wait for a limit", () => {
+    const limitWait = { limit: "writes_per_minute", until: LAST_AT } as const;
+    expect(findStatus({ ...sheet, limitWait, waitingTradeCount: 2 }, failed).kind).toBe("waiting");
+  });
+
+  it("keeps what went through, and what waits for a retry", () => {
+    expect(findStatus(sheet, { n1: summary() }).kind).toBe("healthy");
+    const retrying = { n1: summary({ lastState: "retrying", retryingCount: 1 }) };
+    expect(findStatus(sheet, retrying).kind).toBe("retrying");
+  });
+});
+
 describe("the status of a notifier that writes with a Google account", () => {
   const sheet = makeGoogleSheetNotifier({ id: "n1" });
   const account = makeGoogleAccount({ id: sheet.settings.connectionId });

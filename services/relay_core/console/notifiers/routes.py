@@ -40,7 +40,10 @@ from relay_core.console_db.connection import connect
 from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries.store import OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
-from relay_core.deliveries.trade_queue.failing_notifiers.rules import find_failing_notifier
+from relay_core.deliveries.trade_queue.failing_notifiers.rules import (
+    find_failing_notifier,
+    to_epoch,
+)
 from relay_core.deliveries.trade_queue.notifier_changes import (
     end_waiting_trades_of_deleted_notifier,
     try_waiting_trades_at_once,
@@ -166,6 +169,11 @@ def _to_notifier_problem(problem: LastProblem) -> NotifierProblem:
     )
 
 
+def _is_before_turning_on(problem: LastProblem, turned_on_at: str | None) -> bool:
+    """Whether *problem* is older than the notifier's last start, and so says nothing of it now."""
+    return turned_on_at is not None and problem.at < to_epoch(turned_on_at)
+
+
 def _to_limit_wait(wait: LimitWait | None) -> NotifierLimitWait | None:
     return None if wait is None else NotifierLimitWait(limit=wait.limit, until=to_iso(wait.until))
 
@@ -193,7 +201,8 @@ def _read_queue_statuses_sync(
     """What the trade queue knows about each Google Sheet notifier, by its id.
 
     Without *includes_server_problem*, the last problem is that of a
-    delivery even while a server problem holds the notifier back.
+    delivery even while a server problem holds the notifier back. One from
+    before the notifier was turned on is left out.
     Empty when the deliveries db cannot be read: the notifiers must still load.
     """
     sheet_records = [record for record in records if isinstance(record, GoogleSheetRecord)]
@@ -210,6 +219,8 @@ def _read_queue_statuses_sync(
                     queue.find_last_problem(notifier_id) if includes_server_problem
                     else queue.find_last_delivery_problem(notifier_id)
                 )
+                if problem is not None and _is_before_turning_on(problem, record.turned_on_at):
+                    problem = None
                 waiting_trade_count = queue.count_waiting_trades(notifier_id)
                 statuses[notifier_id] = TradeQueueStatus(
                     last_problem=None if problem is None else _to_notifier_problem(problem),

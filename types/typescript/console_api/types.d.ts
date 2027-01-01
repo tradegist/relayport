@@ -159,6 +159,7 @@ export interface GoogleSheetNotifierView {
   enabled: boolean;
   relays: string[] | null;
   settings: GoogleSheetSettings;
+  turnedOnAt: string | null;
   lastProblem: NotifierProblem | null;
   waitingTradeCount: number | null;
   limitWait: NotifierLimitWait | null;
