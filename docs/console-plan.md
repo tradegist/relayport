@@ -1718,9 +1718,9 @@ What to know:
 
 What was checked:
 
-- `make lint`, `make typecheck` and `make test` pass: 3,163 Python tests, 478 UI tests, and the sandbox tests. The E2E suite passes (82 passed, 2 listener tests skipped as usual).
+- `make lint`, `make typecheck` and `make test` pass: 3,165 Python tests, 478 UI tests, and the sandbox tests. The E2E suite passes (82 passed, 2 listener tests skipped as usual); it was run before the change that came out of the review, which touches no E2E or infrastructure file.
 - With an injected clock and real database files: 7 days, and 30 when trades are kept for 30; each failure that counts and each that does not; a success just before the pause; a save, a reconnection, a deletion, a pause by hand and a write at the same moment; a crash between the two files and between the pause and its email; each email sent once; a notifier turned on again; and one user's counts, pauses and emails next to another's.
-- **49 protections were removed one at a time**, and a test fails for each. Three were missed at first and got a test of their own: which relays the email names, and that no pause is announced for a notifier that is off or that now keeps its trades for longer.
+- **56 protections were removed one at a time**, and a test fails for each: 49 for the pause itself, 2 for the one note in the form, and 5 for hiding what went wrong before the notifier was turned on. Three were missed at first and got a test of their own: which relays the email names, and that no pause is announced for a notifier that is off or that now keeps its trades for longer.
 - Type safety was checked by breaking it five times: an unknown kind of email, a pause without its number of days, a send without its `try_round`, a text where the pause goes, and a status without its label in the console.
 - **In a real browser** (Chromium), at 1,280 and 375 pixels, in light and dark, against the relay's own code and its real job with the fake Google of the tests: the red and the grey "Paused", the pause to come, both notes in the form, and a paused notifier turned on from the list.
 - **By hand with the real Google**, by the owner on 2027-01-01, with a notifier that keeps no trades (0 days): the warning, the pause, a trade during the pause, and turning it on again.
