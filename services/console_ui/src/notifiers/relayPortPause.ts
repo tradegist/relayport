@@ -38,7 +38,7 @@ export function describeTradesOfRelayPortPause(
     `No trade could be written for ${formatDays(afterDays)}.`,
     "New trades are not added to the sheet, now or later.",
     isProblemShown
-      ? "Fix the problem below, then turn the notifier on."
+      ? "Fix the problem, then turn the notifier on."
       : "Check the Google account, the sheet and your code, then turn the notifier on.",
   ];
   if (waitingTradeCount === 1) {
@@ -72,4 +72,9 @@ export function findComingPause(notifier: Notifier): string | null {
         ? describeComingPause(notifier.pausesAt)
         : null;
   }
+}
+
+/** Whether the form explains a pause by RelayPort, made or to come, with the last problem in it. */
+export function hasRelayPortPauseNote(notifier: GoogleSheetNotifier): boolean {
+  return notifier.pausedByRelayPort !== null || findComingPause(notifier) !== null;
 }

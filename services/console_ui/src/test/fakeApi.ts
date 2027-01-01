@@ -195,7 +195,7 @@ export class FakeApi {
    * answer shows it. Nothing by default: the try shows no outcome in time.
    */
   outcomeOfTry: Partial<
-    Pick<GoogleSheetNotifier, "lastProblem" | "waitingTradeCount" | "limitWait">
+    Pick<GoogleSheetNotifier, "lastProblem" | "waitingTradeCount" | "limitWait" | "pausesAt">
   > = {};
   readonly calls: Call[] = [];
   private readonly canned = new Map<string, Canned>();

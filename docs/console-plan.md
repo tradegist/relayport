@@ -1710,7 +1710,7 @@ What was built:
 
 What to know:
 
-- **The note about the pause is under "Enabled", not directly above the last problem.** The last problem is hidden while the account or the file is refused, because the form then says it there; the reason of the pause must stay.
+- **The note about the pause is under "Enabled", and holds the last problem and "Try again now".** At first the last problem was a second callout below it; the owner asked for one on 2027-01-01, after testing by hand. Alone, the last problem is hidden while the account or the file is refused, because the form then says it there; the reason of the pause stays, without the button.
 - **A direct send that is already going on when the pause is made still finishes.** The job waits for one it can see, for 2 minutes at most.
 - **A crash between an email and the record of it sends that email twice.**
 - **A pause whose record in the deliveries db fails is still made**: a part that was ready at that moment can then be written once more, which is one more trade in the sheet and none lost.
@@ -1722,10 +1722,11 @@ What was checked:
 - **49 protections were removed one at a time**, and a test fails for each. Three were missed at first and got a test of their own: which relays the email names, and that no pause is announced for a notifier that is off or that now keeps its trades for longer.
 - Type safety was checked by breaking it five times: an unknown kind of email, a pause without its number of days, a send without its `try_round`, a text where the pause goes, and a status without its label in the console.
 - **In a real browser** (Chromium), at 1,280 and 375 pixels, in light and dark, against the relay's own code and its real job with the fake Google of the tests: the red and the grey "Paused", the pause to come, both notes in the form, and a paused notifier turned on from the list.
+- **By hand with the real Google**, by the owner on 2027-01-01, with a notifier that keeps no trades (0 days): the warning, the pause, a trade during the pause, and turning it on again.
 
 What was not checked:
 
-- **By hand with the real Google**, and the emails through the real email service.
+- **The emails through the real email service.**
 - **Safari, Firefox and a real phone.**
 - Deploying it.
 

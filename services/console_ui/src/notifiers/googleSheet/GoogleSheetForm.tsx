@@ -49,7 +49,9 @@ export function GoogleSheetForm(props: GoogleSheetFormProps) {
       }}
       toTestedValues={(values) => toTestedSheetValues(original, values)}
       enabledDescription="While off, new trades are not added to the sheet, now or later."
-      pauseNote={notifier !== null && <RelayPortPauseNote notifier={notifier} />}
+      renderPauseNote={(form) =>
+        notifier !== null && <RelayPortPauseNote notifier={notifier} values={form.values} />
+      }
       describeError={errorMessageWithWait}
       onServerError={(error) => {
         // The access can have ended just now: the list of accounts then says so.

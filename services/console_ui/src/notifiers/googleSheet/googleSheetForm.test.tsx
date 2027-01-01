@@ -1475,19 +1475,41 @@ describe("editing a Google Sheet notifier", () => {
       });
     const PAUSED = { name: "RelayPort paused this notifier on 1 June" };
 
-    it("is explained, above the problem to fix", async () => {
-      await openSavedForm(paused());
+    const COMING = { name: /^Will be paused after 2 Jun, / };
+    const aboutToBePaused = (overrides: Partial<GoogleSheetNotifier> = {}) =>
+      paused({
+        enabled: true,
+        pausedByRelayPort: null,
+        pausesAt: "2026-06-02T12:00:00Z",
+        ...overrides,
+      });
+
+    it("is explained in one callout, with the problem to fix", async () => {
+      const { api } = await openSavedForm(paused());
       const note = await screen.findByRole("note", PAUSED);
+      expect(note).toHaveTextContent(/Last problem, .+ ago: You cannot edit this file/);
       expect(note).toHaveTextContent(
-        "No trade could be written for 7 days. New trades are not added to the sheet, now or later. Fix the problem below, then turn the notifier on. The 12 trades that still wait are written if you do so before their time is up.",
+        "No trade could be written for 7 days. New trades are not added to the sheet, now or later. Fix the problem, then turn the notifier on. The 12 trades that still wait are written if you do so before their time is up.",
       );
-      const problem = await screen.findByRole("note", { name: /^Last problem/ });
-      expect(note.compareDocumentPosition(problem)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      // The other callouts come once the file is checked.
+      expect(await sheetField()).toHaveValue("Journal sheet");
+      expect(screen.getAllByText(/You cannot edit this file/)).toHaveLength(1);
+      expect(screen.getAllByRole("note")).toHaveLength(1);
+      expect(screen.queryByRole("button", { name: "Try again now" })).not.toBeInTheDocument();
+      // Google's checks are limited: two parts of the form share this one.
+      expect(api.callsTo(SHEETS)).toHaveLength(1);
     });
 
     it("is explained while the account has no access too", async () => {
       await openSavedForm(paused(), { endedAt: "2026-05-01T00:00:00Z" });
       expect(await screen.findByRole("note", PAUSED)).toBeInTheDocument();
+    });
+
+    it("names what to check when no problem is known", async () => {
+      await openSavedForm(paused({ lastProblem: null }));
+      const note = await screen.findByRole("note", PAUSED);
+      expect(note).toHaveTextContent("Check the Google account, the sheet and your code");
+      expect(note).not.toHaveTextContent("Last problem");
     });
 
     it("ends when the notifier is turned on and saved", async () => {
@@ -1502,11 +1524,50 @@ describe("editing a Google Sheet notifier", () => {
       });
     });
 
-    it("to come is said with what prevents it", async () => {
-      await openSavedForm(makeGoogleSheetNotifier({ pausesAt: "2026-06-02T12:00:00Z" }));
+    it("to come is said in one callout, with the problem and what prevents it", async () => {
+      await openSavedForm(aboutToBePaused());
+      expect(await sheetField()).toHaveValue("Journal sheet");
+      const note = screen.getByRole("note", COMING);
+      expect(note).toHaveTextContent(/Last problem, .+ ago: You cannot edit this file/);
+      expect(note).toHaveTextContent("One written trade is enough to keep it running.");
+      expect(screen.getAllByRole("note")).toHaveLength(1);
+    });
+
+    it("to come ends with a try that writes the trades", async () => {
+      const { user } = await openSavedForm(aboutToBePaused(), {
+        prepare: (fake) => {
+          fake.outcomeOfTry = { lastProblem: null, pausesAt: null, waitingTradeCount: 0 };
+        },
+      });
+      const note = within(await screen.findByRole("note", COMING));
+      await user.click(await note.findByRole("button", { name: "Try again now" }));
+      expect(await screen.findByText("The waiting trades were written.")).toBeInTheDocument();
+      expect(screen.queryByRole("note")).not.toBeInTheDocument();
+    });
+
+    it("to come stays after a try that failed again", async () => {
+      const { user } = await openSavedForm(aboutToBePaused(), {
+        prepare: (fake) => {
+          fake.outcomeOfTry = {
+            lastProblem: { at: new Date().toISOString(), message: "Still no" },
+          };
+        },
+      });
+      const note = within(await screen.findByRole("note", COMING));
+      await user.click(await note.findByRole("button", { name: "Try again now" }));
+      expect(await note.findByRole("status")).toHaveTextContent(
+        "Tried again, and it failed again.",
+      );
+      expect(screen.getByRole("note", COMING)).toHaveTextContent("Still no");
+    });
+
+    it("to come offers no try while the account has no access", async () => {
+      await openSavedForm(aboutToBePaused(), { endedAt: "2026-05-01T00:00:00Z" });
       expect(
-        await screen.findByRole("note", { name: /^Will be paused after 2 Jun, / }),
-      ).toHaveTextContent("One written trade is enough to keep it running.");
+        await screen.findByText("RelayPort no longer has access to this Google account."),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("note", COMING)).toHaveTextContent("You cannot edit this file");
+      expect(screen.queryByRole("button", { name: "Try again now" })).not.toBeInTheDocument();
     });
 
     it("by hand needs no explanation", async () => {

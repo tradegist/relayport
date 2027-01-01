@@ -6,6 +6,7 @@ import {
   describeRelayPortPause,
   describeTradesOfRelayPortPause,
   findComingPause,
+  hasRelayPortPauseNote,
   relayPortPauseTitle,
 } from "./relayPortPause";
 
@@ -39,4 +40,13 @@ it("warns of a pause to come, but not while the notifier is off", () => {
   expect(findComingPause({ ...failing, enabled: false })).toBeNull();
   expect(findComingPause(makeGoogleSheetNotifier())).toBeNull();
   expect(findComingPause(makeNotifier())).toBeNull();
+});
+
+it("has a note in the form for a pause that was made or is to come, and for no other", () => {
+  const pausesAt = "2027-01-07T12:00:00Z";
+  expect(hasRelayPortPauseNote(makeGoogleSheetNotifier({ pausesAt }))).toBe(true);
+  expect(
+    hasRelayPortPauseNote(makeGoogleSheetNotifier({ enabled: false, pausedByRelayPort: pause })),
+  ).toBe(true);
+  expect(hasRelayPortPauseNote(makeGoogleSheetNotifier({ enabled: false }))).toBe(false);
 });
