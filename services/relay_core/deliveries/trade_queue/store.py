@@ -26,7 +26,7 @@ import sqlite3
 import uuid
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
-from typing import Literal, get_args, overload
+from typing import Any, Literal, get_args, overload
 
 from pydantic import ValidationError
 
@@ -231,6 +231,45 @@ class LimitWait:
 
     limit: WriteLimit
     until: int
+
+
+# The columns of ``trade_queue_notifiers`` that make a ``NotifierQueueState``, in the
+# order of ``_to_notifier_state``.
+_NOTIFIER_STATE_COLUMNS = (
+    "try_round, held_until, hold_cause, hold_failure_count, first_failure_at,"
+    " last_failure_at, failing_since, last_counted_failure_at, pause_warning_due_since"
+)
+
+
+def _to_notifier_state(values: Sequence[Any]) -> NotifierQueueState:
+    (
+        try_round, held_until, hold_cause, hold_failure_count, first_failure_at,
+        last_failure_at, failing_since, last_counted_failure_at, pause_warning_due_since,
+    ) = values
+    return NotifierQueueState(
+        try_round=try_round, held_until=held_until, hold_cause=_to_hold_cause(hold_cause),
+        hold_failure_count=hold_failure_count, first_failure_at=first_failure_at,
+        last_failure_at=last_failure_at, failing_since=failing_since,
+        last_counted_failure_at=last_counted_failure_at,
+        pause_warning_due_since=pause_warning_due_since,
+    )
+
+
+def find_server_problem_in(state: NotifierQueueState) -> LastProblem | None:
+    """Return the server problem that holds back every trade of the notifier. None without one."""
+    if state.hold_cause == "server" and state.last_failure_at is not None:
+        return LastProblem(is_server_problem=True, message="", at=state.last_failure_at)
+    return None
+
+
+def find_limit_wait_in(state: NotifierQueueState, *, now: int) -> LimitWait | None:
+    """Return the limit that the notifier waits for at *now*. None when it waits for none."""
+    if state.held_until is None or state.held_until <= now:
+        return None
+    for limit in _WRITE_LIMITS:
+        if state.hold_cause == limit:
+            return LimitWait(limit=limit, until=state.held_until)
+    return None
 
 
 class UnreadablePartError(Exception):
@@ -947,6 +986,9 @@ class OwnedTradeQueue:
         if row is None:
             return None
         stored, failed_at = row
+        return self._to_saved_code_error(notifier_id, stored, failed_at)
+
+    def _to_saved_code_error(self, notifier_id: str, stored: str, failed_at: int) -> SavedCodeError:
         detail_json = decrypt_value(
             stored, code_error_place(self._owner_id, notifier_id), EncryptionKeys(self._key),
         )
@@ -957,7 +999,13 @@ class OwnedTradeQueue:
             raise DamagedValueError("A stored code error is not valid") from None
 
     def forget_code_error(self, notifier_id: str) -> None:
-        """Delete the last error of the notifier's code."""
+        """Delete the last error of the notifier's code. Writes only when one is kept."""
+        if self._conn.execute(
+            "SELECT 1 FROM trade_queue_notifiers"
+            " WHERE owner_id = ? AND notifier_id = ? AND code_error IS NOT NULL",
+            (self._owner_id, notifier_id),
+        ).fetchone() is None:
+            return
         with write_transaction(self._conn):
             self._forget_code_error(notifier_id)
 
@@ -967,6 +1015,26 @@ class OwnedTradeQueue:
             " WHERE owner_id = ? AND notifier_id = ? AND code_error IS NOT NULL",
             (self._owner_id, notifier_id),
         )
+
+    def forget_code_error_before(self, notifier_id: str, turned_on_at: int) -> None:
+        """Delete the last error of the notifier's code when it is from before *turned_on_at*.
+
+        For when ``try_at_once`` could not record that the notifier was turned
+        on, whether it counts as failing or not. Writes only when there is one
+        to delete.
+        """
+        is_from_before = "owner_id = ? AND notifier_id = ? AND code_error_at < ?"
+        values = (self._owner_id, notifier_id, turned_on_at)
+        if self._conn.execute(
+            f"SELECT 1 FROM trade_queue_notifiers WHERE {is_from_before}", values,
+        ).fetchone() is None:
+            return
+        with write_transaction(self._conn):
+            self._conn.execute(
+                "UPDATE trade_queue_notifiers SET code_error = NULL, code_error_at = NULL"
+                f" WHERE {is_from_before}",
+                values,
+            )
 
     def _forget_code_error_once_solved(self, notifier_id: str) -> None:
         """Delete the last error of the code after a write, unless a trade that failed waits.
@@ -1010,9 +1078,9 @@ class OwnedTradeQueue:
         Raises:
             StoredValueError: When what is stored cannot be read.
         """
-        state = self.get_notifier_state(notifier_id)
-        if state.hold_cause == "server" and state.last_failure_at is not None:
-            return LastProblem(is_server_problem=True, message="", at=state.last_failure_at)
+        server_problem = find_server_problem_in(self.get_notifier_state(notifier_id))
+        if server_problem is not None:
+            return server_problem
         return self.find_last_delivery_problem(notifier_id)
 
     def find_last_delivery_problem(self, notifier_id: str) -> LastProblem | None:
@@ -1145,23 +1213,33 @@ class OwnedTradeQueue:
     def get_notifier_state(self, notifier_id: str) -> NotifierQueueState:
         """Return the queue's state of a notifier: a new one when it has none."""
         row = self._conn.execute(
-            "SELECT try_round, held_until, hold_cause, hold_failure_count, first_failure_at,"
-            "  last_failure_at, failing_since, last_counted_failure_at, pause_warning_due_since"
+            f"SELECT {_NOTIFIER_STATE_COLUMNS}"
+            " FROM trade_queue_notifiers WHERE owner_id = ? AND notifier_id = ?",
+            (self._owner_id, notifier_id),
+        ).fetchone()
+        return _NEW_NOTIFIER_STATE if row is None else _to_notifier_state(row)
+
+    def get_notifier_state_and_code_error(
+        self, notifier_id: str,
+    ) -> tuple[NotifierQueueState, SavedCodeError | None]:
+        """Return ``get_notifier_state`` and ``find_code_error`` from one read of the row.
+
+        For what is asked for both again and again, such as the console's list.
+
+        Raises:
+            StoredValueError: When the stored error cannot be read.
+        """
+        row = self._conn.execute(
+            f"SELECT {_NOTIFIER_STATE_COLUMNS}, code_error, code_error_at"
             " FROM trade_queue_notifiers WHERE owner_id = ? AND notifier_id = ?",
             (self._owner_id, notifier_id),
         ).fetchone()
         if row is None:
-            return _NEW_NOTIFIER_STATE
-        (
-            try_round, held_until, hold_cause, hold_failure_count, first_failure_at,
-            last_failure_at, failing_since, last_counted_failure_at, pause_warning_due_since,
-        ) = row
-        return NotifierQueueState(
-            try_round=try_round, held_until=held_until, hold_cause=_to_hold_cause(hold_cause),
-            hold_failure_count=hold_failure_count, first_failure_at=first_failure_at,
-            last_failure_at=last_failure_at, failing_since=failing_since,
-            last_counted_failure_at=last_counted_failure_at,
-            pause_warning_due_since=pause_warning_due_since,
+            return _NEW_NOTIFIER_STATE, None
+        *state_values, stored_code_error, code_error_at = row
+        return _to_notifier_state(state_values), (
+            None if stored_code_error is None
+            else self._to_saved_code_error(notifier_id, stored_code_error, code_error_at)
         )
 
     def _create_notifier_state_if_missing(self, notifier_id: str) -> None:
@@ -1262,13 +1340,7 @@ class OwnedTradeQueue:
 
     def find_limit_wait(self, notifier_id: str, *, now: int) -> LimitWait | None:
         """Return the limit that the notifier waits for now. None when it waits for none."""
-        state = self.get_notifier_state(notifier_id)
-        if state.held_until is None or state.held_until <= now:
-            return None
-        for limit in _WRITE_LIMITS:
-            if state.hold_cause == limit:
-                return LimitWait(limit=limit, until=state.held_until)
-        return None
+        return find_limit_wait_in(self.get_notifier_state(notifier_id), now=now)
 
     # ── The limit on rows ────────────────────────────────────────────
 
@@ -1422,14 +1494,21 @@ class OwnedTradeQueue:
         """Keep the notifier's waiting trades for *days* from when each was queued.
 
         Fewer days and more days both apply to what already waits. Returns
-        how many deliveries changed.
+        how many deliveries changed. Writes only when one has another time:
+        the upkeep asks every minute.
         """
+        is_kept_otherwise = (
+            "owner_id = ? AND notifier_id = ? AND state = 'waiting' AND keep_until != queued_at + ?"
+        )
+        values = (self._owner_id, notifier_id, days * 86400)
+        if self._conn.execute(
+            f"SELECT 1 FROM deliveries WHERE {is_kept_otherwise} LIMIT 1", values,
+        ).fetchone() is None:
+            return 0
         with write_transaction(self._conn):
             return self._conn.execute(
-                "UPDATE deliveries SET keep_until = queued_at + ?"
-                " WHERE owner_id = ? AND notifier_id = ? AND state = 'waiting'"
-                "  AND keep_until != queued_at + ?",
-                (days * 86400, self._owner_id, notifier_id, days * 86400),
+                f"UPDATE deliveries SET keep_until = queued_at + ? WHERE {is_kept_otherwise}",
+                (days * 86400, *values),
             ).rowcount
 
     def forget_notifier(self, notifier_id: str) -> None:

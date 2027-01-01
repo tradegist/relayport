@@ -224,6 +224,19 @@ class OwnedNotifiers:
         )
         return [self._to_row(raw) for raw in cursor]
 
+    def list_notifiers_of_type(self, notifier_type: str) -> list[NotifierRow]:
+        """Return the owner's notifiers of one type, oldest first.
+
+        Those of another type are not read: nothing of them is decrypted, and
+        one that cannot be read back does not fail the call.
+        """
+        cursor = self._conn.execute(
+            f"SELECT {_NOTIFIER_COLUMNS} FROM notifiers WHERE owner_id = ? AND type = ?"
+            " ORDER BY created_at, rowid",
+            (self._owner_id, notifier_type),
+        )
+        return [self._to_row(raw) for raw in cursor]
+
     def get_notifier(self, notifier_id: str) -> NotifierRow | None:
         """Return one of the owner's notifiers, or None.
 

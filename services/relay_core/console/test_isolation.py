@@ -13,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, PropertyMock, patch
 
 import relay_core.console
 from relay_core import BrokerRelay
@@ -36,9 +36,10 @@ from relay_core.console_db.notifiers import OwnedNotifiers
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries
 from relay_core.deliveries.store import connect as connect_deliveries_db
-from relay_core.deliveries.trade_queue.test_support import RecordingQueuedNotifier
 from relay_core.notifier import notify
+from relay_core.notifier.base_record import TradeQueueSettings
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.webhook.record import WebhookRecord
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.test_layers import find_modules_importing
@@ -231,10 +232,11 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         admins_id = await self._create_admins_notifier(admin)
         with patch(
             "relay_core.console.notifiers.routes.try_waiting_trades_on_request",
-        ) as try_on_request, patch(
-            "relay_core.console.notifiers.routes.build_notifier",
-            return_value=RecordingQueuedNotifier(admins_id, owner_id=self.admin_owner_id),
-        ):
+        ) as try_on_request, patch.object(
+            # The stored record says that its type uses the trade queue.
+            WebhookRecord, "trade_queue_settings", new_callable=PropertyMock,
+            return_value=TradeQueueSettings(keep_unsent_days=7, saves_last_code_error=True),
+        ), patch("relay_core.console.notifiers.queue_status._TRY_OUTCOME_WAIT_S", 0.0):
             resp = await self.client.post(
                 f"{NOTIFIERS_PATH}/{admins_id}/try-waiting-trades", headers=user,
             )

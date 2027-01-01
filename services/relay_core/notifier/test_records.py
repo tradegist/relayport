@@ -6,11 +6,15 @@ import json
 import os
 import unittest
 from collections.abc import Iterator
-from typing import Any, cast
+from typing import Any, cast, get_args
 from unittest.mock import patch
 
 from relay_core.console_db.notifiers import NotifierRow, StoreCorruptError
+from relay_core.notifier.base_record import NotifierType, TradeQueueSettings
+from relay_core.notifier.google_sheet.test_support import make_record as make_sheet_record
+from relay_core.notifier.queued_notifier import QueuedNotifier
 from relay_core.notifier.records import (
+    NotifierRecord,
     build_notifier,
     record_from_row,
     row_from_record,
@@ -115,6 +119,26 @@ class TestBuildNotifier(unittest.TestCase):
         with _env({"DEBUG_WEBHOOK_PATH": "abc"}):
             notifier = _webhook(build_notifier(_record()))
         self.assertEqual(notifier._url, "http://debug:9000/debug/webhook/abc")
+
+
+class TestTradeQueueSettings(unittest.TestCase):
+    def test_record_of_every_type_says_what_its_built_notifier_says(self) -> None:
+        """What reads the record instead of building it must get the same answer."""
+        records: dict[NotifierType, NotifierRecord] = {
+            "webhook": _record(),
+            "google_sheet": make_sheet_record(owner_id=_OWNER, keep_unsent_days=3),
+        }
+        self.assertEqual(set(records), set(get_args(NotifierType)))
+        for notifier_type, record in records.items():
+            with self.subTest(notifier_type), _env({}):
+                notifier = build_notifier(record)
+                self.assertEqual(
+                    record.trade_queue_settings,
+                    TradeQueueSettings(
+                        keep_unsent_days=notifier.keep_unsent_days,
+                        saves_last_code_error=notifier.saves_last_code_error,
+                    ) if isinstance(notifier, QueuedNotifier) else None,
+                )
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ const texts: QueuedNotifierTexts = {
   whatToCheck: "Check your settings.",
   tradesNotKept: "",
   tradesKept: "",
+  whatIsNotCovered: "",
 };
 const pause = { at: "2027-01-07T12:00:00Z", afterDays: 7 };
 

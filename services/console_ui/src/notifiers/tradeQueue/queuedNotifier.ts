@@ -21,4 +21,6 @@ export interface QueuedNotifierTexts {
   tradesNotKept: string;
   /** What becomes of a trade that is kept for some days. */
   tradesKept: string;
+  /** What else RelayPort stores, which the choice to keep unsent trades does not cover. */
+  whatIsNotCovered: string;
 }

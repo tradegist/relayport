@@ -15,7 +15,11 @@ from relay_core.deliveries.trade_queue.notifier_changes import (
     try_waiting_trades_at_once,
     try_waiting_trades_on_request,
 )
-from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, code_error_place
+from relay_core.deliveries.trade_queue.store import (
+    NotifierQueueState,
+    OwnedTradeQueue,
+    code_error_place,
+)
 from relay_core.deliveries.trade_queue.test_support import (
     DAY_S,
     NOW,
@@ -25,6 +29,7 @@ from relay_core.deliveries.trade_queue.test_support import (
     RecordingQueuedNotifier,
     make_trade,
     make_trades,
+    record_database_work,
     send_failure,
 )
 from relay_core.encryption.keys import EncryptionKeys
@@ -225,6 +230,68 @@ class TestDeletedByItsOwner(_CodeErrorTestCase):
             self.assertIsNone(queue.find_code_error("q1"))
 
 
+class TestReadWithTheStateOfItsNotifier(_CodeErrorTestCase):
+    """``get_notifier_state_and_code_error``: one read for what the console's list asks for."""
+
+    def _read_both(self, owner_id: OwnerId = OWNER) -> tuple[NotifierQueueState, SavedCodeError | None]:
+        with connect() as conn:
+            return OwnedTradeQueue(conn, owner_id).get_notifier_state_and_code_error("q1")
+
+    def test_same_as_the_two_reads(self) -> None:
+        with connect() as conn:
+            queue = OwnedTradeQueue(conn, OWNER)
+            queue.record_notifier_failure("q1", hold_cause="code", try_round=0, now=NOW)
+            queue.record_counted_failure("q1", try_round=0, now=NOW)
+        self.save()
+        with connect() as conn:
+            queue = OwnedTradeQueue(conn, OWNER)
+            expected = (queue.get_notifier_state("q1"), queue.find_code_error("q1"))
+        self.assertIsNotNone(expected[0].failing_since)
+        self.assertIsNotNone(expected[1])
+        self.assertEqual(self._read_both(), expected)
+
+    def test_state_without_an_error(self) -> None:
+        with connect() as conn:
+            OwnedTradeQueue(conn, OWNER).record_counted_failure("q1", try_round=0, now=NOW)
+        state, error = self._read_both()
+        self.assertEqual((state.failing_since, error), (NOW, None))
+
+    def test_notifier_the_queue_knows_nothing_of(self) -> None:
+        with connect() as conn:
+            new_state = OwnedTradeQueue(conn, OWNER).get_notifier_state("never-seen")
+        self.assertEqual(self._read_both(), (new_state, None))
+
+    def test_another_owners_is_not_read(self) -> None:
+        self.save(owner_id=OTHER_OWNER)
+        self.assertIsNone(self._read_both()[1])
+        self.assertIsNotNone(self._read_both(OTHER_OWNER)[1])
+
+    def test_it_is_one_statement(self) -> None:
+        self.save()
+        with record_database_work() as work:
+            self._read_both()
+        self.assertEqual(len(work.find_statements("trade_queue_notifiers")), 1)
+
+
+class TestForgetting(_CodeErrorTestCase):
+    def test_no_write_lock_is_taken_when_none_is_kept(self) -> None:
+        """The upkeep asks every minute for a notifier whose owner does not want it saved."""
+        self.save(owner_id=OTHER_OWNER)
+        with record_database_work() as work, connect() as conn:
+            OwnedTradeQueue(conn, OWNER).forget_code_error("q1")
+        self.assertEqual(work.write_transaction_count, 0)
+        self.assertIsNotNone(self.find(owner_id=OTHER_OWNER))
+
+    def test_the_one_that_is_kept_is_deleted(self) -> None:
+        self.save()
+        self.save(owner_id=OTHER_OWNER)
+        with record_database_work() as work, connect() as conn:
+            OwnedTradeQueue(conn, OWNER).forget_code_error("q1")
+        self.assertEqual(work.write_transaction_count, 1)
+        self.assertIsNone(self.find())
+        self.assertIsNotNone(self.find(owner_id=OTHER_OWNER))
+
+
 class TestUpkeep(_CodeErrorTestCase):
     """What a save or a deletion could not write is done within a minute, also with 0 days."""
 
@@ -246,6 +313,24 @@ class TestUpkeep(_CodeErrorTestCase):
             RecordingQueuedNotifier("q1", keep_unsent_days=0, saves_last_code_error=False),
         )
         self.assertIsNone(self.find())
+
+    def test_goes_when_its_notifier_was_turned_on_since(self) -> None:
+        """Also for a notifier that does not count as failing, which the pause job leaves out."""
+        with connect() as conn:
+            self.assertIsNone(OwnedTradeQueue(conn, OWNER).get_notifier_state("q1").failing_since)
+        self.save(owner_id=OTHER_OWNER)
+        self.stored.save(RecordingQueuedNotifier("q1", owner_id=OTHER_OWNER))
+        # A second after the error.
+        self.stored.save(RecordingQueuedNotifier("q1"), turned_on_at="2027-01-15T08:00:01Z")
+        self.make_upkeep().run_once()
+        self.assertIsNone(self.find())
+        self.assertIsNotNone(self.find(owner_id=OTHER_OWNER))
+
+    def test_stays_when_it_is_from_after_its_notifier_was_turned_on(self) -> None:
+        # The second of the error.
+        self.stored.save(RecordingQueuedNotifier("q1"), turned_on_at="2027-01-15T08:00:00Z")
+        self.make_upkeep().run_once()
+        self.assertIsNotNone(self.find())
 
     def test_goes_with_its_notifier(self) -> None:
         self._run_with(None)

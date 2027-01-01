@@ -787,6 +787,19 @@ class TestEndingAndKeeping(_StoreTestCase):
         self.assertEqual(self.queue_store.apply_keep_unsent_days("q1", 30), 2)
         self.assertEqual(self.delivery(self.key)["keep_until"], NOW + 30 * DAY_S)
 
+    def test_days_that_are_applied_already_take_no_write_lock(self) -> None:
+        """The upkeep applies them every minute."""
+        statements: list[str] = []
+        self.conn.set_trace_callback(statements.append)
+        self.addCleanup(self.conn.set_trace_callback, None)
+        self.assertEqual(self.queue_store.apply_keep_unsent_days("q1", 7), 0)
+        self.assertEqual(self.queue_store.apply_keep_unsent_days("no-trades", 2), 0)
+        self.assertEqual(
+            [statement for statement in statements if not statement.startswith("SELECT")], [],
+        )
+        self.assertEqual(self.queue_store.apply_keep_unsent_days("q1", 2), 1)
+        self.assertIn("BEGIN IMMEDIATE", statements)
+
     def test_days_do_not_change_a_delivery_that_ended(self) -> None:
         ended = self.queue(self.notifier, [make_trade(100)], delivery_id="ended")
         self.queue_store.end_delivery(ended, error="gone", reports_loss=True, now=NOW)

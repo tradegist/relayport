@@ -1,8 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { openSignInChannel } from "../../googleAccounts/signIn/signInChannel";
 import { MAX_CODE_BYTES } from "../../components/codeEditor/codeSize";
+import { renderBetweenKeyListeners } from "../../test/browserKeys";
 import { findCodeEditor, readCode, writeCode } from "../../test/codeBox";
 import type { GoogleSheetNotifier } from "../../api/types";
 import type { FakeApi } from "../../test/fakeApi";
@@ -1311,6 +1312,12 @@ describe("editing a Google Sheet notifier", () => {
   });
 
   describe("the last error of the code", () => {
+    // Its dialog is over the drawer, and Escape closes the dialog only.
+    beforeEach(renderBetweenKeyListeners);
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
     const AT = "2026-06-01T11:00:00Z";
     const lastCodeError = {
       whatFailed: `The code failed for the trade of ${HTML}`,

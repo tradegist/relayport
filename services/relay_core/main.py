@@ -34,6 +34,7 @@ from .health import OutageAlert, OutageTracker, format_duration
 from .integration import Integration
 from .listener_engine import start_listener
 from .notifier import NotificationError
+from .notifier.debug_inbox import debug_webhook_url
 from .notifier.google_sheet.sheet_access import register_sheet_access
 from .poller_engine import (
     FetchConfigError,
@@ -173,6 +174,9 @@ def register_integrations_with_notifiers(integrations: Sequence[Integration]) ->
 async def amain(*, is_local_stack: bool) -> None:
     """Load all relays, start API server, pollers, and listeners."""
     configure_logging()
+    if debug_webhook_url():
+        # Once, here: the notifiers are built again and again while the relay runs.
+        log.info("DEBUG_WEBHOOK_PATH is set — every notifier sends to the debug inbox")
     env_relays_owner_id = None
     integrations: list[Integration] = []
     if is_web_console_enabled():

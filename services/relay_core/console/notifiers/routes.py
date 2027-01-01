@@ -99,8 +99,9 @@ from .parsing import parse_create, parse_patch
 from .queue_status import (
     NEW_NOTIFIER_QUEUE_STATUS,
     UNKNOWN_QUEUE_STATUS,
+    TradeQueueStatus,
     read_queue_status,
-    read_queue_statuses_sync,
+    read_queue_statuses_from,
     wait_for_outcome_of_try,
 )
 
@@ -114,19 +115,17 @@ def _list_sync(owner_id: OwnerId) -> list[NotifierRecord]:
         return load_records(OwnedNotifiers(conn, owner_id).list_notifiers())
 
 
-def _summarise_deliveries_sync(
-    owner_id: OwnerId, notifier_ids: set[str],
+def _summarise_deliveries(
+    conn: sqlite3.Connection, owner_id: OwnerId, notifier_ids: set[str],
 ) -> dict[str, NotifierDeliverySummary] | None:
     """Summarise the owner's delivery rows for the given notifiers.
 
+    *conn* is a connection to the deliveries db, opened in this thread.
     Returns None when the deliveries db cannot be read: the notifier list must
     still load, with the delivery status shown as unknown.
     """
     try:
-        with connect_deliveries_db() as conn:
-            counts = OwnedDeliveries(conn, owner_id).count_deliveries_by_notifier(
-                int(time.time()),
-            )
+        counts = OwnedDeliveries(conn, owner_id).count_deliveries_by_notifier(int(time.time()))
     except (sqlite3.Error, OSError, SchemaVersionError):
         log.exception("Console: cannot read the deliveries db")
         return None
@@ -140,6 +139,33 @@ def _summarise_deliveries_sync(
         for notifier_id, count in counts.items()
         if notifier_id in notifier_ids
     }
+
+
+def _read_notifier_list_sync(
+    owner_id: OwnerId,
+) -> tuple[
+    list[NotifierRecord], dict[str, NotifierDeliverySummary] | None, dict[str, TradeQueueStatus],
+]:
+    """Read what the list shows: the owner's notifiers, their delivery summaries and queue statuses.
+
+    Blocking (SQLite). An open console asks for it every few seconds, so it is
+    one call in one thread, with one connection to each database. No summaries
+    (None) and no statuses when the deliveries db cannot be opened: the
+    notifiers must still load.
+
+    Raises:
+        sqlite3.Error: When the console db cannot be read.
+        StoreCorruptError: When a stored notifier cannot be read back.
+    """
+    records = _list_sync(owner_id)
+    try:
+        with connect_deliveries_db() as conn:
+            summaries = _summarise_deliveries(conn, owner_id, {record.id for record in records})
+            statuses = read_queue_statuses_from(conn, owner_id, records)
+    except (sqlite3.Error, OSError, SchemaVersionError):
+        log.exception("Console: cannot read the deliveries db")
+        return records, None, {}
+    return records, summaries, statuses
 
 
 async def _to_current_view(record: NotifierRecord) -> NotifierView:
@@ -332,11 +358,7 @@ def _delete_sync(owner_id: OwnerId, notifier_id: str) -> list[NotifierRecord] | 
 async def handle_list_notifiers(request: web.Request) -> web.StreamResponse:
     """GET /notifiers"""
     owner_id = get_signed_in_owner_id(request)
-    records = await asyncio.to_thread(_list_sync, owner_id)
-    summaries = await asyncio.to_thread(
-        _summarise_deliveries_sync, owner_id, {record.id for record in records},
-    )
-    statuses = await asyncio.to_thread(read_queue_statuses_sync, owner_id, records)
+    records, summaries, statuses = await asyncio.to_thread(_read_notifier_list_sync, owner_id)
     return json_response(NotifierListResponse(
         notifiers=[
             to_view(record, statuses.get(record.id, UNKNOWN_QUEUE_STATUS)) for record in records
@@ -513,7 +535,7 @@ async def handle_try_waiting_trades(request: web.Request) -> web.StreamResponse:
     record = await asyncio.to_thread(_get_sync, owner_id, notifier_id)
     if record is None:
         raise ApiError(404, "Notifier not found")
-    if not isinstance(build_notifier(record), QueuedNotifier):
+    if record.trade_queue_settings is None:
         raise ApiError(400, "This type of notifier keeps no trades waiting")
     enforce_change_limit(state, owner_id)
     before = await read_queue_status(record, includes_server_problem=False)

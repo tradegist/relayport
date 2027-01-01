@@ -2,6 +2,9 @@
 
 For every type of notifier that uses the queue (``QueuedNotifier``); none is
 named here. ``conversion.py`` puts the status into the notifier's API view.
+
+An open console keeps asking for it, so no notifier is built to answer: the
+stored record has its settings for the queue (``trade_queue_settings``).
 """
 
 import asyncio
@@ -23,10 +26,12 @@ from relay_core.deliveries.trade_queue.store import (
     LimitWait,
     NotifierQueueState,
     OwnedTradeQueue,
+    find_limit_wait_in,
+    find_server_problem_in,
 )
 from relay_core.encryption.stored_value import StoredValueError
-from relay_core.notifier.queued_notifier import QueuedNotifier
-from relay_core.notifier.records import NotifierRecord, build_notifier
+from relay_core.notifier.base_record import TradeQueueSettings
+from relay_core.notifier.records import NotifierRecord
 from relay_core.owner_id import OwnerId
 from relay_core.versioned_db import SchemaVersionError
 
@@ -126,7 +131,49 @@ def _find_pause_time(
     return to_iso(failing.pauses_at)
 
 
-def read_queue_statuses_sync(
+def _read_queue_status(
+    queue: OwnedTradeQueue,
+    record: NotifierRecord,
+    settings: TradeQueueSettings,
+    *,
+    includes_server_problem: bool,
+    now: int,
+) -> TradeQueueStatus:
+    """Read what the queue knows about one notifier. Its row of the queue is read once.
+
+    Raises:
+        sqlite3.Error: When the deliveries db cannot be read.
+        StoredValueError: When what is stored cannot be read.
+    """
+    notifier_id = record.id
+    if settings.saves_last_code_error:
+        state, code_error = queue.get_notifier_state_and_code_error(notifier_id)
+    else:
+        state, code_error = queue.get_notifier_state(notifier_id), None
+    problem = find_server_problem_in(state) if includes_server_problem else None
+    if problem is None:
+        problem = queue.find_last_delivery_problem(notifier_id)
+    if problem is not None and _is_before_turning_on(problem, record.turned_on_at):
+        problem = None
+    if code_error is not None and _is_before_turning_on(code_error, record.turned_on_at):
+        code_error = None
+    waiting_trade_count = queue.count_waiting_trades(notifier_id)
+    return TradeQueueStatus(
+        last_problem=None if problem is None else _to_notifier_problem(problem),
+        last_code_error=None if code_error is None else _to_notifier_code_error(code_error),
+        waiting_trade_count=waiting_trade_count,
+        # A hold can outlast the trades that waited.
+        limit_wait=None if waiting_trade_count == 0 else _to_limit_wait(
+            find_limit_wait_in(state, now=now),
+        ),
+        pauses_at=_find_pause_time(
+            record, state, keep_unsent_days=settings.keep_unsent_days, now=now,
+        ),
+    )
+
+
+def read_queue_statuses_from(
+    conn: sqlite3.Connection,
     owner_id: OwnerId,
     records: Collection[NotifierRecord],
     *,
@@ -134,57 +181,51 @@ def read_queue_statuses_sync(
 ) -> dict[str, TradeQueueStatus]:
     """What the trade queue knows about each notifier that uses it, by its id.
 
+    *conn* is a connection to the deliveries db, opened in this thread.
+
     Without *includes_server_problem*, the last problem is that of a
     delivery even while a server problem holds the notifier back. A problem and
     an error of the code from before the notifier was turned on are left out.
-    Empty when the deliveries db cannot be read: the notifiers must still load.
+    Those read so far when the deliveries db cannot be read: the notifiers must
+    still load. Never raises for that.
     """
-    queued = [
-        (record, notifier) for record in records
-        if isinstance(notifier := build_notifier(record), QueuedNotifier)
-    ]
-    if not queued:
-        return {}
     now = int(time.time())
     statuses: dict[str, TradeQueueStatus] = {}
     try:
-        with connect_deliveries_db() as conn:
-            queue = OwnedTradeQueue(conn, owner_id)
-            for record, notifier in queued:
-                notifier_id = record.id
-                problem = (
-                    queue.find_last_problem(notifier_id) if includes_server_problem
-                    else queue.find_last_delivery_problem(notifier_id)
-                )
-                if problem is not None and _is_before_turning_on(problem, record.turned_on_at):
-                    problem = None
-                code_error = (
-                    queue.find_code_error(notifier_id)
-                    if notifier.saves_last_code_error else None
-                )
-                if code_error is not None and _is_before_turning_on(
-                    code_error, record.turned_on_at,
-                ):
-                    code_error = None
-                waiting_trade_count = queue.count_waiting_trades(notifier_id)
-                statuses[notifier_id] = TradeQueueStatus(
-                    last_problem=None if problem is None else _to_notifier_problem(problem),
-                    last_code_error=(
-                        None if code_error is None else _to_notifier_code_error(code_error)
-                    ),
-                    waiting_trade_count=waiting_trade_count,
-                    # A hold can outlast the trades that waited.
-                    limit_wait=None if waiting_trade_count == 0 else _to_limit_wait(
-                        queue.find_limit_wait(notifier_id, now=now),
-                    ),
-                    pauses_at=_find_pause_time(
-                        record, queue.get_notifier_state(notifier_id),
-                        keep_unsent_days=notifier.keep_unsent_days, now=now,
-                    ),
+        queue = OwnedTradeQueue(conn, owner_id)
+        for record in records:
+            settings = record.trade_queue_settings
+            if settings is not None:
+                statuses[record.id] = _read_queue_status(
+                    queue, record, settings,
+                    includes_server_problem=includes_server_problem, now=now,
                 )
     except (sqlite3.Error, OSError, SchemaVersionError, StoredValueError):
         log.exception("Console: cannot read the trade queue from the deliveries db")
     return statuses
+
+
+def read_queue_statuses_sync(
+    owner_id: OwnerId,
+    records: Collection[NotifierRecord],
+    *,
+    includes_server_problem: bool = True,
+) -> dict[str, TradeQueueStatus]:
+    """``read_queue_statuses_from`` on a connection of its own. Blocking (SQLite).
+
+    The deliveries db is not opened when no notifier of *records* uses the
+    queue. Empty when it cannot be opened.
+    """
+    if all(record.trade_queue_settings is None for record in records):
+        return {}
+    try:
+        with connect_deliveries_db() as conn:
+            return read_queue_statuses_from(
+                conn, owner_id, records, includes_server_problem=includes_server_problem,
+            )
+    except (sqlite3.Error, OSError, SchemaVersionError):
+        log.exception("Console: cannot read the trade queue from the deliveries db")
+        return {}
 
 
 async def read_queue_status(

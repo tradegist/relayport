@@ -6,10 +6,13 @@ web console does. Everything that blocks runs in a worker thread.
 
 Each pass, every minute:
 
-    1. Since when each owner has to be warned is stored.
-    2. The warnings that were not sent are.
-    3. Each notifier whose time is up is paused, one at a time.
-    4. The pauses that nobody was told about are emailed.
+    1. The notifiers that fail are read, once for the steps 2 to 4, and none
+       is built: its record has its days.
+    2. Since when each owner has to be warned is stored.
+    3. The warnings that were not sent are.
+    4. Each notifier whose time is up is paused, one at a time, after
+       everything about it was read again in the transaction of the pause.
+    5. The pauses that nobody was told about are emailed.
 
 The emails follow from what is stored, not from what this process just did: a
 stop or a crash between a pause and its email delays the email. One between
@@ -31,7 +34,7 @@ import asyncio
 import logging
 import sqlite3
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
@@ -39,13 +42,7 @@ from typing import TYPE_CHECKING
 from relay_core.console_db.all_owners import list_notifiers_paused_by_relayport_of_all_owners
 from relay_core.console_db.connection import connect as connect_console_db
 from relay_core.console_db.notifiers import OwnedNotifiers, RelayPortPause
-from relay_core.notifier.queued_notifier import QueuedNotifier
-from relay_core.notifier.records import (
-    NotifierRecord,
-    build_notifier,
-    load_records,
-    record_from_row,
-)
+from relay_core.notifier.records import NotifierRecord, load_records, record_from_row
 from relay_core.notifier.relay_scope import apply_notifiers
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
@@ -54,7 +51,7 @@ from ...store import connect as connect_deliveries_db
 from ..alerts import alert_owner
 from ..all_owners import list_failing_notifiers_of_all_owners
 from ..limits import PAUSE_EMAIL_INTERVAL_S, PAUSE_LOOK_INTERVAL_S, SENDING_GRACE_S
-from ..store import OwnedTradeQueue, write_transaction
+from ..store import NotifierQueueState, OwnedTradeQueue, write_transaction
 from .emails import (
     NotifierToWarnAbout,
     PausedNotifierToTell,
@@ -86,19 +83,31 @@ def _to_iso(epoch: int) -> str:
 
 
 def _find_candidate(
-    record: NotifierRecord | None, queue: OwnedTradeQueue, notifier_id: str,
+    record: NotifierRecord | None,
+    queue: OwnedTradeQueue,
+    *,
+    state: NotifierQueueState | None = None,
 ) -> _Candidate | None:
-    """Return the notifier if it is on and failing."""
+    """Return the notifier if it is on and failing. Builds none: the record has its days.
+
+    *state* is what *queue* knows about it, when that was just read. Without
+    it, it is read here.
+    """
     if record is None or not record.enabled:
         return None
-    notifier = build_notifier(record)
-    if not isinstance(notifier, QueuedNotifier):
+    settings = record.trade_queue_settings
+    if settings is None:
         return None
     failing = find_failing_notifier(
-        queue.get_notifier_state(notifier_id),
-        turned_on_at=record.turned_on_at, keep_unsent_days=notifier.keep_unsent_days,
+        queue.get_notifier_state(record.id) if state is None else state,
+        turned_on_at=record.turned_on_at, keep_unsent_days=settings.keep_unsent_days,
     )
     return None if failing is None else _Candidate(record, failing)
+
+
+def _with_warning(candidate: _Candidate, due_since: int | None) -> _Candidate:
+    """Return *candidate* as it is once ``set_pause_warning_due_since`` stored *due_since*."""
+    return _Candidate(candidate.record, replace(candidate.failing, warning_due_since=due_since))
 
 
 class FailingNotifierPauseJob:
@@ -126,9 +135,7 @@ class FailingNotifierPauseJob:
     async def run_once(self) -> None:
         """Do one pass. Never raises: a step that fails is logged, and the next pass repeats it."""
         try:
-            await asyncio.to_thread(self._update_warnings)
-            await asyncio.to_thread(self._send_warnings)
-            for owner_id, notifier_id in await asyncio.to_thread(self._list_to_pause):
+            for owner_id, notifier_id in await asyncio.to_thread(self._warn_and_list_to_pause):
                 await self._pause(owner_id, notifier_id)
         except Exception as exc:
             # The type only: a message can hold a path or a stored value.
@@ -150,32 +157,30 @@ class FailingNotifierPauseJob:
 
     # ── What is failing ──────────────────────────────────────────────
 
-    def _iterate_candidates(
-        self, console_conn: sqlite3.Connection, deliveries_conn: sqlite3.Connection,
-    ) -> Iterator[tuple[OwnerId, OwnedTradeQueue, _Candidate]]:
-        """Go through the enabled failing notifiers of every owner.
+    def _warn_and_list_to_pause(self) -> list[tuple[OwnerId, str]]:
+        """Store and send the warnings, and return the notifiers to pause. Blocking.
 
-        One that cannot be read is logged, and hides no other.
+        The failing notifiers are read once, on one connection to each
+        database, both opened in this thread. Each step is given them as the
+        step before left them. What is returned was true when it was read:
+        ``_pause_sync`` reads everything again in its transaction.
         """
-        for owner_id, notifier_id in list_failing_notifiers_of_all_owners(deliveries_conn):
-            queue = OwnedTradeQueue(deliveries_conn, owner_id)
-            try:
-                row = OwnedNotifiers(console_conn, owner_id).get_notifier(notifier_id)
-                record = None if row is None else record_from_row(row)
-                candidate = _find_candidate(record, queue, notifier_id)
-            except Exception as exc:
-                log.error(
-                    "Failing notifier %s could not be checked (%s)",
-                    notifier_id, type(exc).__name__,
-                )
-                continue
-            if candidate is not None:
-                yield owner_id, queue, candidate
+        with connect_console_db() as console_conn, connect_deliveries_db() as deliveries_conn:
+            candidates = self._read_candidates(console_conn, deliveries_conn)
+            candidates = self._update_warnings(deliveries_conn, candidates)
+            candidates = self._send_warnings(deliveries_conn, candidates)
+            return self._list_to_pause(candidates)
 
-    def _correct_stored_failures(
+    def _read_candidates(
         self, console_conn: sqlite3.Connection, deliveries_conn: sqlite3.Connection,
-    ) -> None:
-        """Do what a deletion, or turning a notifier on, could not write to the deliveries db."""
+    ) -> list[_Candidate]:
+        """Return the enabled failing notifiers of every owner, failing longest first.
+
+        Each is read once. Before that, what a deletion or turning it on
+        could not write to the deliveries db is done for it. One that cannot
+        be read is logged, and hides no other.
+        """
+        candidates: list[_Candidate] = []
         for owner_id, notifier_id in list_failing_notifiers_of_all_owners(deliveries_conn):
             queue = OwnedTradeQueue(deliveries_conn, owner_id)
             try:
@@ -189,40 +194,73 @@ class FailingNotifierPauseJob:
                 if queue.count_waiting_trades(notifier_id) == 0:
                     # Else the upkeep of the queue ends its trades and forgets it.
                     queue.forget_notifier(notifier_id)
-            elif row.turned_on_at is not None and is_older_than_turning_on(
-                queue.get_notifier_state(notifier_id), row.turned_on_at,
-            ):
-                queue.forget_failures_before(notifier_id, to_epoch(row.turned_on_at))
+                continue
+            state: NotifierQueueState | None = None
+            if row.turned_on_at is not None:
+                state = queue.get_notifier_state(notifier_id)
+                if is_older_than_turning_on(state, row.turned_on_at):
+                    queue.forget_failures_before(notifier_id, to_epoch(row.turned_on_at))
+                    # It changed: the candidate is found from what is stored now.
+                    state = None
+            try:
+                candidate = _find_candidate(record_from_row(row), queue, state=state)
+            except Exception as exc:
+                log.error(
+                    "Failing notifier %s could not be checked (%s)",
+                    notifier_id, type(exc).__name__,
+                )
+                continue
+            if candidate is not None:
+                candidates.append(candidate)
+        # ``forget_failures_before`` can have moved one: the order is that of what is stored now.
+        return sorted(candidates, key=lambda candidate: candidate.failing.failing_since)
 
     # ── The warning ──────────────────────────────────────────────────
 
-    def _update_warnings(self) -> None:
-        """Store since when each owner has to be warned. Blocking (SQLite)."""
+    def _update_warnings(
+        self, deliveries_conn: sqlite3.Connection, candidates: Sequence[_Candidate],
+    ) -> list[_Candidate]:
+        """Store since when each owner has to be warned. Returns *candidates* with that."""
         now = int(self._clock())
-        with connect_console_db() as console_conn, connect_deliveries_db() as deliveries_conn:
-            self._correct_stored_failures(console_conn, deliveries_conn)
-            for _, queue, candidate in self._iterate_candidates(console_conn, deliveries_conn):
-                notifier_id, failing = candidate.record.id, candidate.failing
-                if failing.is_warning_outdated(now):
-                    queue.set_pause_warning_due_since(notifier_id, None)
-                elif failing.needs_warning(now):
-                    queue.set_pause_warning_due_since(notifier_id, now)
+        updated: list[_Candidate] = []
+        for candidate in candidates:
+            queue = OwnedTradeQueue(deliveries_conn, candidate.record.owner_id)
+            if candidate.failing.is_warning_outdated(now):
+                queue.set_pause_warning_due_since(candidate.record.id, None)
+                candidate = _with_warning(candidate, None)
+            elif candidate.failing.needs_warning(now):
+                queue.set_pause_warning_due_since(candidate.record.id, now)
+                candidate = _with_warning(candidate, now)
+            updated.append(candidate)
+        return updated
 
-    def _send_warnings(self) -> None:
-        """Email each owner once about all of their notifiers that need it. Blocking."""
+    def _send_warnings(
+        self, deliveries_conn: sqlite3.Connection, candidates: Sequence[_Candidate],
+    ) -> list[_Candidate]:
+        """Email each owner once about all of their notifiers that need it.
+
+        Returns *candidates*, those that joined a warning with it.
+        """
         now = int(self._clock())
-        with connect_console_db() as console_conn, connect_deliveries_db() as deliveries_conn:
-            by_owner: dict[OwnerId, tuple[OwnedTradeQueue, list[_Candidate]]] = {}
-            for owner_id, queue, candidate in self._iterate_candidates(
-                console_conn, deliveries_conn,
-            ):
-                by_owner.setdefault(owner_id, (queue, []))[1].append(candidate)
-            for owner_id, (queue, candidates) in by_owner.items():
-                self._warn_owner(owner_id, queue, candidates, now)
+        by_owner: dict[OwnerId, list[_Candidate]] = {}
+        for candidate in candidates:
+            by_owner.setdefault(candidate.record.owner_id, []).append(candidate)
+        joined_ids: set[tuple[OwnerId, str]] = set()
+        for owner_id, of_owner in by_owner.items():
+            joined = self._warn_owner(
+                owner_id, OwnedTradeQueue(deliveries_conn, owner_id), of_owner, now,
+            )
+            joined_ids.update((owner_id, notifier_id) for notifier_id in joined)
+        return [
+            _with_warning(candidate, now)
+            if (candidate.record.owner_id, candidate.record.id) in joined_ids else candidate
+            for candidate in candidates
+        ]
 
     def _warn_owner(
         self, owner_id: OwnerId, queue: OwnedTradeQueue, candidates: Sequence[_Candidate], now: int,
-    ) -> None:
+    ) -> list[str]:
+        """Warn one owner. Returns the ids of the notifiers that joined the warning."""
         unsent = [
             candidate for candidate in candidates
             if candidate.failing.warning_due_since is not None
@@ -231,7 +269,7 @@ class FailingNotifierPauseJob:
             )
         ]
         if not unsent:
-            return
+            return []
         joining = [
             candidate for candidate in candidates if candidate.failing.can_join_warning(now)
         ]
@@ -242,7 +280,7 @@ class FailingNotifierPauseJob:
                 notifier_id=candidate.record.id, name=candidate.record.name,
                 failing_since=candidate.failing.failing_since, pauses_at=pauses_at,
             )
-            for candidate in [*unsent, *(self._with_warning(joined, now) for joined in joining)]
+            for candidate in [*unsent, *(_with_warning(joined, now) for joined in joining)]
             if (pauses_at := candidate.failing.pauses_at) is not None
         ]
         subject, body = pause_warning_email(to_warn_about)
@@ -256,23 +294,16 @@ class FailingNotifierPauseJob:
         if result in ("sent", "not_configured"):
             for notifier in to_warn_about:
                 queue.record_email(notifier.notifier_id, "pause_warning", now=now)
-
-    @staticmethod
-    def _with_warning(candidate: _Candidate, now: int) -> _Candidate:
-        return _Candidate(candidate.record, replace(candidate.failing, warning_due_since=now))
+        return [candidate.record.id for candidate in joining]
 
     # ── The pause ────────────────────────────────────────────────────
 
-    def _list_to_pause(self) -> list[tuple[OwnerId, str]]:
+    def _list_to_pause(self, candidates: Sequence[_Candidate]) -> list[tuple[OwnerId, str]]:
         now = int(self._clock())
-        with connect_console_db() as console_conn, connect_deliveries_db() as deliveries_conn:
-            return [
-                (owner_id, candidate.record.id)
-                for owner_id, _, candidate in self._iterate_candidates(
-                    console_conn, deliveries_conn,
-                )
-                if candidate.failing.must_be_paused(now)
-            ]
+        return [
+            (candidate.record.owner_id, candidate.record.id)
+            for candidate in candidates if candidate.failing.must_be_paused(now)
+        ]
 
     async def _pause(self, owner_id: OwnerId, notifier_id: str) -> None:
         """Pause one notifier if it still must be, and reload its owner's relays."""
@@ -303,7 +334,7 @@ class FailingNotifierPauseJob:
                     notifiers = OwnedNotifiers(console_conn, owner_id)
                     row = notifiers.get_notifier(notifier_id)
                     candidate = _find_candidate(
-                        None if row is None else record_from_row(row), queue, notifier_id,
+                        None if row is None else record_from_row(row), queue,
                     )
                     if (
                         candidate is None

@@ -17,9 +17,11 @@ before the only step with an effect outside the relay:
     release_part — gives back what the first step took, such as the turn of
                    a destination that takes one request at a time.
 
-A notifier that keeps trades for 0 days never uses the queue, and neither
-does one whose owner's queue is full: ``notify()`` then takes the same steps
-in its own thread, within a time limit (``direct_send.py``).
+The queue stores no trade of a notifier that keeps trades for 0 days, nor of
+one whose owner's queue is full: ``notify()`` then takes the same steps in
+its own thread, within a time limit (``direct_send.py``). Such a notifier is
+a ``QueuedNotifier`` all the same, and its stored record has its
+``trade_queue_settings``.
 
 This module names no destination. ``notify()`` and the worker test for the
 class.

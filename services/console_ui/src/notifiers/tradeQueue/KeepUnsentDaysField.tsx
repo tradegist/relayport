@@ -78,12 +78,7 @@ export function KeepUnsentDaysField<Values extends KeepUnsentDaysValues>({
             <Text size="sm">{days === 0 ? texts.tradesNotKept : texts.tradesKept}</Text>
           )}
           <Text size="sm" c="dimmed">
-            This does not cover three other things: the last error of your code (you can turn that
-            off below), the latest trade of each relay and source, kept for the preview (you can
-            turn that off above), and a log of all fills, kept for 30 days. The administrator of
-            this RelayPort can read that log. It holds what RelayPort knows of each fill and trade,
-            such as the symbol, side, volume, price, cost, fee, time, and order and execution
-            numbers, but not the raw data of your broker.
+            {texts.whatIsNotCovered}
           </Text>
         </Stack>
       </SwitchWithText>

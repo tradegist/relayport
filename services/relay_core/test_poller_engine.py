@@ -1,5 +1,6 @@
 """Unit tests for poller_engine — generic poll cycle with mocked fetch/parse."""
 
+import logging
 import sqlite3
 from collections.abc import Generator
 from typing import Any
@@ -447,6 +448,28 @@ class TestPollOnce:
         result = poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
         assert result == []
         mock_notify.assert_not_called()
+
+    @patch("relay_core.poller_engine.notify")
+    def test_fills_seen_before_are_counted_at_info_and_listed_at_debug_only(
+        self, mock_notify: MagicMock,
+        dedup_db: sqlite3.Connection, meta_db: sqlite3.Connection,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A report holds the fills of its whole period, on every cycle."""
+        old = _make_fill(execId="ZZ-OLD-EXEC", timestamp="2025-04-01T10:00:00")
+        new = _make_fill(execId="ZZ-NEW-EXEC", timestamp="2025-04-03T15:00:00")
+        _set_poller(_MockPollerConfig(fetch=lambda: "<xml/>", parse=lambda _: ([old, new], [])))
+        set_last_poll_ts(meta_db, to_epoch("2025-04-02T00:00:00"), _IBKR)
+        with caplog.at_level("DEBUG", logger="poller.ibkr"):
+            poll_once(_IBKR, dedup_conn=dedup_db, meta_conn=meta_db)
+        at_info = [r.getMessage() for r in caplog.records if r.levelno >= logging.INFO]
+        at_debug = [r.getMessage() for r in caplog.records if r.levelno == logging.DEBUG]
+        assert any("Parsed 2 individual fill(s)" in line for line in at_info)
+        assert any("Timestamp pre-filter: 2 -> 1 candidate(s)" in line for line in at_info)
+        assert not any("Fill:" in line or "Filtered out" in line for line in at_info)
+        assert not any("ZZ-OLD-EXEC" in line or "ZZ-NEW-EXEC" in line for line in at_info)
+        assert len([line for line in at_debug if "  Fill:" in line]) == 2
+        assert len([line for line in at_debug if "  Filtered out:" in line]) == 1
 
     @patch("relay_core.poller_engine.notify")
     def test_timestamp_watermark_updated(

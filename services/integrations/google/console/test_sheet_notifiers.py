@@ -44,9 +44,11 @@ from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.deliveries.trade_queue.code_error import CodeErrorDetail
 from relay_core.deliveries.trade_queue.failing_notifiers.rules import to_epoch
 from relay_core.deliveries.trade_queue.store import OwnedTradeQueue, TradesToQueue
-from relay_core.deliveries.trade_queue.test_support import make_trades
+from relay_core.deliveries.trade_queue.test_support import make_trades, record_database_work
+from relay_core.encryption.stored_value import decrypt_value
 from relay_core.integration import Integration
 from relay_core.main import register_integrations_with_notifiers
+from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.google_sheet.sheet_access import register_sheet_access
 from relay_core.notifier.google_sheet.test_support import CODE, FakeCodeRuns, make_record
 from relay_core.notifier.records import row_from_record
@@ -531,9 +533,11 @@ class TestReconnectedAccount(_SheetRoutesTestCase):
         self.assertFalse(second.enabled)
         self.assertIsNotNone(second.relayport_pause)
 
-    async def test_notifier_that_cannot_be_read_leaves_the_account_reconnected(self) -> None:
+    async def test_sheet_notifier_that_cannot_be_read_leaves_the_account_reconnected(
+        self,
+    ) -> None:
         address = await self._start()
-        self._store_notifier_that_cannot_be_read()
+        self._store_sheet_notifier_that_cannot_be_read()
         with self.assertLogs("google.account_notifiers", level="ERROR") as logs:
             result = await self._complete(address, FILE_ID, _OTHER_FILE)
         self.assertIsNone(result["connection"]["endedAt"])
@@ -544,8 +548,10 @@ class TestReconnectedAccount(_SheetRoutesTestCase):
         self.assertIn("(StoreCorruptError) — the connection is stored", line)
         self.assertNotIn("unreadable", line)
 
-    async def test_notifier_that_cannot_be_read_starts_a_reconnection_without_files(self) -> None:
-        self._store_notifier_that_cannot_be_read()
+    async def test_sheet_notifier_that_cannot_be_read_starts_a_reconnection_without_files(
+        self,
+    ) -> None:
+        self._store_sheet_notifier_that_cannot_be_read()
         with self.assertLogs("google.account_notifiers", level="ERROR") as logs:
             address = await self._start()
         parameters = parse_qs(urlsplit(address).query)
@@ -559,9 +565,11 @@ class TestReconnectedAccount(_SheetRoutesTestCase):
         resp = await self.client.get(CONNECTIONS_PATH, headers=self.auth)
         self.assertEqual(resp.status, 500, await resp.text())
 
-    async def test_notifier_that_cannot_be_read_leaves_a_chosen_file_connected(self) -> None:
+    async def test_sheet_notifier_that_cannot_be_read_leaves_a_chosen_file_connected(
+        self,
+    ) -> None:
         back = await self.go_to_google(self.auth)
-        self._store_notifier_that_cannot_be_read()
+        self._store_sheet_notifier_that_cannot_be_read()
         with self.assertLogs("google.account_notifiers", level="ERROR"):
             resp = await self.complete(self.auth, back)
         self.assertEqual(resp.status, 200, await resp.text())
@@ -570,15 +578,76 @@ class TestReconnectedAccount(_SheetRoutesTestCase):
         self.assertEqual(result["spreadsheet"]["id"], FILE_ID)
         self.assertEqual((result["connection"]["notifiers"], result["fileProblems"]), ([], []))
 
-    def _store_notifier_that_cannot_be_read(self) -> None:
+    async def test_webhook_that_cannot_be_read_leaves_the_list_of_accounts_answering(
+        self,
+    ) -> None:
+        self._store_webhook_that_cannot_be_read()
+        (connection,) = await self.list_connections(self.auth)
+        self.assertEqual(connection["notifiers"], [
+            {"id": self.first["id"], "name": "First"},
+            {"id": self.second["id"], "name": "Second"},
+        ])
+
+    async def test_webhook_that_cannot_be_read_leaves_a_reconnection_complete(self) -> None:
+        self.account.picked.clear()
+        self._store_webhook_that_cannot_be_read()
+        with self.assertNoLogs("google.account_notifiers", level="ERROR"):
+            address = await self._start()
+            result = await self._complete(address, FILE_ID, _OTHER_FILE)
+        self.assertEqual(
+            parse_qs(urlsplit(address).query)["file_ids"], [f"{FILE_ID},{_OTHER_FILE}"],
+        )
+        self.assertIsNone(result["connection"]["endedAt"])
+        self.assertEqual(result["fileProblems"], [])
+        self.assertEqual(result["connection"]["notifiers"], [
+            {"id": self.first["id"], "name": "First"},
+            {"id": self.second["id"], "name": "Second"},
+        ])
+        self.assertEqual(self.google.calls["file"], 2)
+
+    async def test_list_of_accounts_decrypts_the_sheet_notifiers_only(self) -> None:
+        """An open console keeps asking for the list: no secret of a webhook is read for it."""
+        with connect(self.db_path) as conn:
+            OwnedNotifiers(conn, self.admin_owner_id).insert_notifier(
+                self._make_webhook_row("webhook"),
+            )
+        with unittest.mock.patch(
+            "relay_core.console_db.notifiers.decrypt_value", wraps=decrypt_value,
+        ) as decrypt:
+            (connection,) = await self.list_connections(self.auth)
+        self.assertEqual(len(connection["notifiers"]), 2)
+        self.assertEqual(
+            sorted(call.args[1].row_key for call in decrypt.call_args_list),
+            sorted([(self.first["id"],), (self.second["id"],)] * 2),
+        )
+
+    def _store_sheet_notifier_that_cannot_be_read(self) -> None:
         with connect(self.db_path) as conn:
             OwnedNotifiers(conn, self.admin_owner_id).insert_notifier(NotifierRow(
-                id="unreadable", owner_id=self.admin_owner_id, type="no_such_type",
+                id="unreadable", owner_id=self.admin_owner_id, type="google_sheet",
                 name="Unreadable", enabled=True, relays=None, settings_json="{}",
                 secrets_json="{}", created_at="2026-01-01T00:00:00Z",
                 updated_at="2026-01-01T00:00:00Z",
                 turned_on_at=None, relayport_pause=None,
             ))
+
+    def _make_webhook_row(self, notifier_id: str) -> NotifierRow:
+        return NotifierRow(
+            id=notifier_id, owner_id=self.admin_owner_id, type="webhook", name="Webhook",
+            enabled=True, relays=None, settings_json='{"url": "https://example.com/hook"}',
+            secrets_json='{"secret": "test-signing-secret-value"}',
+            created_at="2026-01-01T00:00:00Z", updated_at="2026-01-01T00:00:00Z",
+            turned_on_at=None, relayport_pause=None,
+        )
+
+    def _store_webhook_that_cannot_be_read(self) -> None:
+        """Its stored secrets are no longer what was encrypted."""
+        with connect(self.db_path) as conn:
+            OwnedNotifiers(conn, self.admin_owner_id).insert_notifier(
+                self._make_webhook_row("unreadable"),
+            )
+            conn.execute("UPDATE notifiers SET secrets = 'damaged' WHERE id = 'unreadable'")
+            conn.commit()
 
     async def test_nothing_private_is_logged_or_emailed(self) -> None:
         with self.assertLogs(level="DEBUG") as logs:
@@ -903,6 +972,12 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
         view: dict[str, Any] = await resp.json()
         return view
 
+    async def test_no_notifier_is_built_to_know_that_it_uses_the_queue(self) -> None:
+        self._queue_trades_that_failed()
+        with unittest.mock.patch.object(BaseNotifier, "__init__", return_value=None) as build:
+            await self._try_now(wait_s=0.0)
+        build.assert_not_called()
+
     async def test_trades_that_were_written_leave_no_problem(self) -> None:
         key = self._queue_trades_that_failed()
         view = await self._try_now(worker_does=lambda: self._write_part(key))
@@ -1149,11 +1224,44 @@ class TestWaitingTradeCount(_SheetRoutesTestCase):
             OwnedTradeQueue(conn, self.admin_owner_id).record_part_written(key, 0, now=1)
         self.assertEqual(await self._count(created["id"]), 5)
 
-    async def test_unknown_when_the_deliveries_db_cannot_be_read(self) -> None:
+    async def test_no_notifier_is_built_to_list_them_or_to_read_one(self) -> None:
+        """An open console keeps asking for the list."""
         created = await self.create_sheet()
+        self.queue_trades(created["id"], count=2)
+        with unittest.mock.patch.object(BaseNotifier, "__init__", return_value=None) as build:
+            self.assertEqual(await self._count(created["id"]), 2)
+        build.assert_not_called()
+
+    async def test_list_opens_the_deliveries_db_once_and_reads_the_queue_row_of_each_once(
+        self,
+    ) -> None:
+        """An open console keeps asking for the list."""
+        first, second = await self.create_sheet(), await self.create_sheet(name="Second")
+        self.queue_trades(first["id"], count=2)
+        with record_database_work() as work:
+            resp = await self.client.get(NOTIFIERS_PATH, headers=self.auth)
+        self.assertEqual(resp.status, 200, await resp.text())
+        counts = {n["id"]: n["waitingTradeCount"] for n in (await resp.json())["notifiers"]}
+        self.assertEqual(counts, {first["id"]: 2, second["id"]: 0})
+        self.assertEqual(work.count_opened("deliveries.sqlite"), 1)
+        # One for the session, one for the notifiers.
+        self.assertEqual(work.count_opened("console.sqlite"), 2)
+        for notifier_id in counts:
+            self.assertEqual(len([
+                statement for statement in work.find_statements("FROM trade_queue_notifiers")
+                if notifier_id in statement
+            ]), 1)
+
+    async def test_unknown_when_the_deliveries_db_cannot_be_read(self) -> None:
+        """For one notifier, and for the list, which opens the deliveries db itself."""
+        created = await self.create_sheet()
+        cannot_be_opened = sqlite3.OperationalError("locked")
         with unittest.mock.patch(
             "relay_core.console.notifiers.queue_status.connect_deliveries_db",
-            side_effect=sqlite3.OperationalError("locked"),
+            side_effect=cannot_be_opened,
+        ), unittest.mock.patch(
+            "relay_core.console.notifiers.routes.connect_deliveries_db",
+            side_effect=cannot_be_opened,
         ):
             self.assertIsNone(await self._count(created["id"]))
 

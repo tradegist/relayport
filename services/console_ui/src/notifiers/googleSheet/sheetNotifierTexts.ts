@@ -11,6 +11,14 @@ export const SHEET_QUEUE_TEXTS: QueuedNotifierTexts = {
   tradesKept:
     "If a row cannot be written, RelayPort saves the trade and tries again for this long. " +
     "After that, the trade is deleted from the database and is not added to the sheet.",
+  // "Below" and "above" are where the sheet form has these switches.
+  whatIsNotCovered:
+    "This does not cover three other things: the last error of your code (you can turn that " +
+    "off below), the latest trade of each relay and source, kept for the preview (you can " +
+    "turn that off above), and a log of all fills, kept for 30 days. The administrator of " +
+    "this RelayPort can read that log. It holds what RelayPort knows of each fill and trade, " +
+    "such as the symbol, side, volume, price, cost, fee, time, and order and execution " +
+    "numbers, but not the raw data of your broker.",
 };
 
 /** *count* is null when it could not be read. */

@@ -26,19 +26,37 @@ log = logging.getLogger("google.account_notifiers")
 MAX_FILES_OF_A_RECONNECTION = 20
 
 
-def list_notifiers_by_connection(owner_id: OwnerId) -> dict[str, list[GoogleSheetRecord]]:
+def read_notifiers_by_connection(
+    conn: sqlite3.Connection, owner_id: OwnerId,
+) -> dict[str, list[GoogleSheetRecord]]:
     """Return the owner's Google Sheet notifiers by connection id, oldest first.
 
-    A connection that no notifier uses is left out. One that was disconnected
-    is still named by its notifiers.
+    *conn* is a connection to the console db, opened in this thread. A
+    connection that no notifier uses is left out. One that was disconnected is
+    still named by its notifiers.
+
+    Only the Google Sheet notifiers are read: the owner's notifiers of another
+    type are not decrypted, and one of them that cannot be read back changes
+    nothing here.
+
+    Raises:
+        sqlite3.Error: When the console db cannot be read.
+        StoreCorruptError: When a stored Google Sheet notifier of the owner
+            cannot be read back.
     """
-    with connect() as conn:
-        records = load_records(OwnedNotifiers(conn, owner_id).list_notifiers())
+    rows = OwnedNotifiers(conn, owner_id).list_notifiers_of_type(GoogleSheetRecord.type)
+    records = load_records(rows)
     by_connection: dict[str, list[GoogleSheetRecord]] = {}
     for record in records:
         if isinstance(record, GoogleSheetRecord):
             by_connection.setdefault(record.settings.connectionId, []).append(record)
     return by_connection
+
+
+def list_notifiers_by_connection(owner_id: OwnerId) -> dict[str, list[GoogleSheetRecord]]:
+    """``read_notifiers_by_connection`` on a connection of its own."""
+    with connect() as conn:
+        return read_notifiers_by_connection(conn, owner_id)
 
 
 def list_notifiers_of_connection(
@@ -53,7 +71,8 @@ def list_notifiers_of_connection_if_readable(
     """Return the notifiers of a connection, or none when they cannot be read.
 
     For a sign-in, which must not fail because of a notifier. One stored
-    notifier of the owner that cannot be read hides them all. *consequence*
+    Google Sheet notifier of the owner that cannot be read hides them all;
+    one of another type hides none. *consequence*
     ends the log line: what the caller does without them. Never raises.
     """
     try:
