@@ -113,6 +113,23 @@ def post_to_receiver(
         loop.close()
 
 
+def _read_address(url: str) -> httpx.URL:
+    """Return *url* as ``httpx`` reads it.
+
+    Raises:
+        httpx.InvalidURL: With a text of our own. That of ``httpx`` quotes what it
+            could not read: of ``http://user:pass/word@host``, where the ``/``
+            should be ``%2F``, it takes ``pass`` for the port and quotes it.
+    """
+    try:
+        return httpx.URL(url)
+    except httpx.InvalidURL:
+        raise httpx.InvalidURL(
+            "The webhook address is not a valid URL: check its host and its port, and "
+            "write special characters in its user and password as %XX (a slash is %2F)"
+        ) from None
+
+
 def to_request_url(url: str) -> yarl.URL:
     """Return *url* as it is written in the request.
 
@@ -121,7 +138,7 @@ def to_request_url(url: str) -> yarl.URL:
     must get the path and the query byte for byte. Without the user and the
     password: a request holds them in a header (``_basic_authorization``).
     """
-    return yarl.URL(str(httpx.URL(url)), encoded=True).with_user(None)
+    return yarl.URL(str(_read_address(url)), encoded=True).with_user(None)
 
 
 def _basic_authorization(url: str) -> str | None:
@@ -130,7 +147,7 @@ def _basic_authorization(url: str) -> str | None:
     ``None`` when it holds neither. Written here and not by ``aiohttp``, which
     encodes them as Latin-1 and raises for what that cannot hold.
     """
-    address = httpx.URL(url)
+    address = _read_address(url)
     if not (address.username or address.password):
         return None
     credentials = f"{address.username}:{address.password}".encode()

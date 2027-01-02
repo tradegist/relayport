@@ -246,8 +246,8 @@ def short_failure_reason(exc: Exception) -> str:
     """Return a brief, subject-line-friendly reason from an exception.
 
     Safe to store and display: the reason the backend gave (an HTTP status,
-    an error type) or the exception type, never the exception message (a
-    transport error's message embeds the URL).
+    an error type) or the exception type, never the exception message (it
+    can name the destination and hold what the receiver answered).
     """
     if isinstance(exc, NotifierSendError):
         return exc.reason
@@ -257,9 +257,10 @@ def short_failure_reason(exc: Exception) -> str:
 def _describe_failure(notifier: BaseNotifier, exc: Exception) -> str:
     """The failure as logs and alert emails show it.
 
-    The exception's text helps to diagnose, but holds the destination URL.
-    That URL is a value the web console stores encrypted, so for a
-    console-built notifier only the short reason is given.
+    The exception's text helps to diagnose, but names the destination
+    (redacted) and holds what the receiver answered. The web console stores
+    the address encrypted, so for a console-built notifier only the short
+    reason is given.
     """
     return str(exc) if notifier.owner_id is None else short_failure_reason(exc)
 

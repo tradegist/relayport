@@ -20,6 +20,7 @@ import os
 import re
 import sqlite3
 import tempfile
+import traceback
 import unittest
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -63,6 +64,8 @@ from shared import BuySell, Fill, Trade
 _IBKR = RelayId("ibkr")
 _OWNER = OwnerId("a" * 32)
 _URL = "https://example.com/hook/TOKEN"
+# What a log line, an alert email or an exception may show of it.
+_REDACTED_URL = "https://example.com/hook/***"
 _PEER_URL = "https://example.com/peer/PEER"
 _SECRET = "0123456789abcdef-signing-key"
 _NOW = 1_800_000_000
@@ -88,7 +91,7 @@ class _Case:
 
 def _status_text(status_line: str, kind: str, status: int) -> str:
     return (
-        f"{kind} '{status_line}' for url '{_URL}'\n"
+        f"{kind} '{status_line}' for url '{_REDACTED_URL}'\n"
         "For more information check: "
         f"https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/{status}"
         ' — x-request-id=req-1 — body: {"error":"no"}'
@@ -182,9 +185,11 @@ def _stored_notifier(notifier_id: str = "n1", url: str = _URL) -> BaseNotifier:
     return build_notifier(record_from_row(_row(notifier_id, url)))
 
 
-def _env_notifier() -> BaseNotifier:
+def _env_notifier(url: str = _URL, header_value: str = "") -> BaseNotifier:
     with patch.dict(os.environ, {
-        "NOTIFIERS": "webhook", "TARGET_WEBHOOK_URL": _URL, "WEBHOOK_SECRET": _SECRET,
+        "NOTIFIERS": "webhook", "TARGET_WEBHOOK_URL": url, "WEBHOOK_SECRET": _SECRET,
+        **({"WEBHOOK_HEADER_NAME": "X-Custom", "WEBHOOK_HEADER_VALUE": header_value}
+           if header_value else {}),
     }):
         return load_notifiers()[0]
 
@@ -371,7 +376,7 @@ class TestFailureOfTheOnlyNotifier(_OutcomeTestCase):
             "Notifier:    WebhookNotifier\n"
             "Relay:       ibkr\n"
             f"{instance}"
-            "Destination: https://example.com/hook/***\n"
+            f"Destination: {_REDACTED_URL}\n"
             f"Attempts:    {attempts}\n"
             f"Failure:     {shown}\n"
             "Time (UTC):  <now>\n"
@@ -399,6 +404,62 @@ class TestFailureOfTheOnlyNotifier(_OutcomeTestCase):
                     (row["state"], row["last_error"], row["is_resent_by_engine"], row["payload"]),
                     ("failed", case.reason, 1, None),
                 )
+
+
+class TestSecretsOfAnEnvNotifier(_OutcomeTestCase):
+    """The address and the header value of an env notifier, which nothing validates."""
+
+    _SECRETS = ("bob", "PASSWORD", "PATHTOKEN", "QTOKEN", "HEADERTOKEN", _SECRET)
+
+    def _fail(self, url: str) -> tuple[str, str, str]:
+        """Fail a dispatch to *url*. Returns the error with its traceback, the log, the email."""
+        self.mock_alert.reset_mock()
+        with self.assertLogs(level="DEBUG") as logs, \
+             self.assertRaises(NotificationError) as raised:
+            notify(
+                [_env_notifier(url, header_value="HEADERTOKEN")], _payload(),
+                relay_id=_IBKR, retries=1,
+            )
+        [(_, failure)] = raised.exception.failures
+        alert = self.mock_alert.call_args.kwargs
+        formatter = logging.Formatter()
+        return (
+            "".join(traceback.format_exception(failure)),
+            "\n".join(formatter.format(record) for record in logs.records),
+            f"{alert['subject']}\n{alert['body']}",
+        )
+
+    def _check_no_secret(self, text: str) -> None:
+        for secret in self._SECRETS:
+            self.assertNotIn(secret, text)
+
+    def test_refusal_shows_the_host_and_the_status_only(self) -> None:
+        url = "https://bob:PASSWORD@example.com/hook/PATHTOKEN?token=QTOKEN"
+        for status, phrase in ((403, "Forbidden"), (503, "Service Unavailable")):
+            with patch(POST_TO_RECEIVER, return_value=_answer(status)):
+                shown = self._fail(url)
+            for place, text in zip(("exception", "log", "email"), shown, strict=True):
+                with self.subTest(status=status, place=place):
+                    self._check_no_secret(text)
+                    self.assertIn(f"'{status} {phrase}' for url '{_REDACTED_URL}'", text)
+                    # Why the receiver refused.
+                    self.assertIn('x-request-id=req-1 — body: {"error":"no"}', text)
+
+    def test_address_that_cannot_be_used_is_not_shown(self) -> None:
+        """With the real request, which fails before anything is sent."""
+        for url in (
+            # A "/" that should be "%2F": the password is read as the port.
+            "https://bob:PASSWORD/x@example.com/hook/PATHTOKEN?token=QTOKEN",
+            "https://bob:PASSWORD@example.com:port/hook/PATHTOKEN?token=QTOKEN",
+            "https://bob:PASSWORD@/hook/PATHTOKEN?token=QTOKEN",
+            "bob:PASSWORD@example.com/hook/PATHTOKEN?token=QTOKEN",
+            "example.com/hook/PATHTOKEN?token=QTOKEN",
+        ):
+            shown = self._fail(url)
+            for place, text in zip(("exception", "log", "email"), shown, strict=True):
+                with self.subTest(url=url, place=place):
+                    self._check_no_secret(text)
+            self.assertIn("Destination: <redacted>\n", shown[2])
 
 
 class TestFailureNextToAWorkingNotifier(_OutcomeTestCase):

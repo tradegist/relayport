@@ -28,7 +28,9 @@ class NotifierSendError(Exception):
     not tried again, at once or later.
 
     The message is the full text, for the logs and alert emails of an
-    env-built notifier. It may hold the destination, so for a console-built
+    env-built notifier. It names the destination only as ``redact_url()``
+    writes it, and the backend puts no secret of the notifier in it. It can
+    hold what the destination answered, as it came, so for a console-built
     one only ``reason`` is shown.
     """
 
@@ -44,7 +46,8 @@ class NotifierSendError(Exception):
     ) -> None:
         """
         Args:
-            message: The full text. May hold the destination.
+            message: The full text. Names the destination only redacted
+                (``redact_url``).
             reason: A few words, safe to store and display (``HTTP 503``).
             test_detail: What a test delivery tells the user. Never holds
                 the destination or a secret.

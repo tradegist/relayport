@@ -57,11 +57,13 @@ def _rejected(answer: ReceiverAnswer, url: str) -> NotifierSendError:
         answer.headers, answer.body, is_body_cut=answer.is_body_cut,
     )
     status_line = f"HTTP {answer.status} {answer.reason_phrase}".strip()
-    # With the address: the text of an env notifier's failure names it. That of a
-    # console notifier is never logged or emailed (``reason`` is).
+    # Of the address, only what ``redact_url`` leaves: an env notifier's failure
+    # is logged and emailed with this text, and the user, the password, the query
+    # and the end of the path are often secrets. Redacted here, where the text is
+    # built, so that nothing that reads the exception later can show them.
     kind = _STATUS_KINDS.get(answer.status // 100, "Invalid status code")
     message = (
-        f"{kind} '{answer.status} {answer.reason_phrase}' for url '{url}'\n"
+        f"{kind} '{answer.status} {answer.reason_phrase}' for url '{redact_url(url)}'\n"
         f"For more information check: {_STATUS_HELP_URL}/{answer.status}"
     )
     is_temporary = answer.status >= 500

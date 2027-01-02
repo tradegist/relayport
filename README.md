@@ -872,11 +872,11 @@ ALERT_REPORT_EMAIL_TO=ops@example.com
 
 **What triggers an alert.** Each notifier failure (per-backend, after retries exhaust) fires one email. Partial-success cycles still alert on the failing backend; with the [Web Console](#web-console) enabled that backend is then retried, and a second email follows only if every retry fails (see [Delivery records and retries](#delivery-records-and-retries)). The body includes:
 
-- Notifier class, relay name, suffix, destination URL
-- Attempt count and the underlying exception message — including the receiver's response body excerpt (e.g. `"You've exceeded your daily quota"`)
+- Notifier class, relay name, suffix, shortened destination URL: the user, the password and the query are left out, and the last part of the path is `***`. An address without a scheme or a host is shown as `<redacted>`
+- Attempt count and the underlying exception message — including the receiver's response body excerpt (e.g. `"You've exceeded your daily quota"`). The relay shortens the URL in that message in the same way, but shows the receiver's own text as it came
 - Timestamp and a CTA pointing the operator at logs
 
-For a notifier managed in the [Web Console](#web-console), the alert gives its name and id in place of the suffix, and only a short failure reason (`HTTP 503`, `ExchangeTimeoutError`): the full message contains the webhook URL, which the console keeps encrypted. The relay logs name the same id on every line about a delivery. Open `https://trade.example.com/console/notifiers/<id>` to see which notifier it is and where it sends.
+For a notifier managed in the [Web Console](#web-console), the alert gives its name and id in place of the suffix, and only a short failure reason (`HTTP 503`, `ExchangeTimeoutError`): the full message names the destination and quotes what the receiver answered, and the console keeps the webhook URL encrypted. The relay logs name the same id on every line about a delivery. Open `https://trade.example.com/console/notifiers/<id>` to see which notifier it is and where it sends.
 
 **Listener drop alerts.** The IBKR/Kraken listener also emails when it drops fills instead of delivering them (see [Operational notes](#operational-notes)):
 

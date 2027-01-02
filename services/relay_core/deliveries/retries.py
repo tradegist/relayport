@@ -233,7 +233,8 @@ def _retry_delivery(
             raise RuntimeError("Stored payload is not a valid trades payload") from None
         notifier.send(payload)
     except Exception as exc:
-        # Reason only: an HTTP error's message embeds the destination URL.
+        # Reason only: an error's message can name the destination and hold what
+        # the receiver answered.
         reason = short_failure_reason(exc)
         if can_retry_later(exc) and retries_made < len(delays_s):
             delay_s = delays_s[retries_made]

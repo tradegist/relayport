@@ -456,10 +456,10 @@ class TestNotifyAlerter:
 
     @patch("relay_core.notifier.time.sleep")
     @patch("relay_core.notifier.send_alert")
-    def test_url_of_a_console_notifier_is_in_no_log_and_no_alert(
+    def test_secret_of_the_url_is_in_no_log_and_no_alert(
         self, mock_alert: MagicMock, _mock_sleep: MagicMock, caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The console stores the URL encrypted; the text of a refusal names it."""
+        """A refusal names the host for an env notifier only, and the token for neither."""
         from relay_core.notifier.webhook.notifier import WebhookConfig
 
         url = "https://example.com/hook/TOKEN"
@@ -470,7 +470,7 @@ class TestNotifyAlerter:
                 owner_id=OwnerId("a" * 32),
             )
             from_env = WebhookNotifier(WebhookConfig(url=url, secret="s"))
-        for notifier, is_url_shown in ((stored, False), (from_env, True)):
+        for notifier, is_host_logged in ((stored, False), (from_env, True)):
             caplog.clear()
             mock_alert.reset_mock()
             with patch(POST_TO_RECEIVER, return_value=response), \
@@ -480,8 +480,10 @@ class TestNotifyAlerter:
                     owner_id=notifier.owner_id, retries=1,
                 )
             body = mock_alert.call_args.kwargs["body"]
-            assert ("TOKEN" in caplog.text) is is_url_shown
-            assert ("TOKEN" in body) is is_url_shown
+            assert "TOKEN" not in caplog.text
+            assert "TOKEN" not in body
+            # The console stores the URL encrypted: its logs do not even name the host.
+            assert ("example.com" in caplog.text) is is_host_logged
             assert "503" in caplog.text
             assert "503" in body
 

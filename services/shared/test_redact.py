@@ -48,15 +48,22 @@ class TestRedactUrl:
     def test_root_path_with_slash(self) -> None:
         assert redact_url("https://example.com/") == "https://example.com/"
 
-    def test_passes_through_non_url_sentinel(self) -> None:
-        assert redact_url("<unknown>") == "<unknown>"
-
     def test_passes_through_empty_string(self) -> None:
         assert redact_url("") == ""
 
-    def test_passes_through_plain_text(self) -> None:
-        # No scheme / netloc → return as-is, don't mangle.
-        assert redact_url("not a url") == "not a url"
+    def test_text_that_is_not_a_url_with_a_host_is_not_shown(self) -> None:
+        # Most likely an address written wrongly, with its secrets in it.
+        for text in (
+            "user:password@api.example.com/hook/SECRET",
+            "api.example.com/hook/SECRET?token=SECRET",
+            "//user:password@api.example.com/hook/SECRET",
+            "http:/user:password@api.example.com/hook/SECRET",
+            "http://user:password@/hook/SECRET",
+            "http://:pass/word@api.example.com/hook/SECRET",
+            '"https://user:password@api.example.com/hook/SECRET"',
+            "SECRET",
+        ):
+            assert redact_url(text) == "<redacted>", text
 
     def test_preserves_port(self) -> None:
         assert (

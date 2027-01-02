@@ -26,19 +26,21 @@ def redact_url(url: str) -> str:
     Host (with IPv6 bracketing) and any leading path segments are kept so the
     operator can still identify which destination the URL points to.
 
-    Returns the input unchanged when it does not parse as a URL (e.g. a
-    sentinel like ``"<unknown>"`` or an empty string), so callers can pass
-    arbitrary ``getattr(..., default)`` values without pre-checking.
+    Text that is not a URL with a scheme and a host gives ``"<redacted>"``: it
+    can be an address written wrongly (``user:password@host/hook/TOKEN``), and
+    nothing tells which part of it is a secret. An empty string stays empty.
     """
+    if not url:
+        return url
     try:
         parsed = urlparse(url)
         if not parsed.scheme or not parsed.netloc:
-            return url
+            return "<redacted>"
         # Reconstruct netloc from hostname + port to drop any userinfo
         # (``user:password@``) that would otherwise leak basic-auth creds.
         hostname = parsed.hostname
         if not hostname:
-            return url
+            return "<redacted>"
         safe_host = f"[{hostname}]" if ":" in hostname else hostname
         safe_netloc = safe_host if parsed.port is None else f"{safe_host}:{parsed.port}"
 

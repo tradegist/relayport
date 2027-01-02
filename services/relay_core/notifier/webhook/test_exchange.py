@@ -11,6 +11,7 @@ import gzip
 import socket
 import threading
 import time
+import traceback
 import unittest
 import unittest.mock
 from collections.abc import Callable
@@ -381,4 +382,19 @@ class TestRequestUrl(unittest.TestCase):
                 self.assertEqual(request_url.raw_path_qs.encode(), expected.raw_path)
                 self.assertEqual(request_url.raw_host, expected.raw_host.decode())
                 self.assertEqual(request_url.explicit_port, expected.port)
+
+    def test_address_that_cannot_be_read_is_not_quoted(self) -> None:
+        """httpx takes the start of such a password for the port, and quotes it."""
+        for url in (
+            "http://bob:pass/word@example.com/hook/PATHTOKEN",
+            "http://bob:pass#word@example.com/hook/PATHTOKEN",
+            "http://bob:pass?word@example.com/hook/PATHTOKEN",
+        ):
+            with self.subTest(url=url), self.assertRaises(httpx.InvalidURL) as raised:
+                post_to_receiver(url, body=b"{}", headers=_HEADERS)
+            self.assertIn("not a valid URL", str(raised.exception))
+            shown = "".join(traceback.format_exception(raised.exception))
+            # The traceback shows the lines of this file, never a value.
+            self.assertNotIn("Invalid port", shown)
+            self.assertNotIn("'pass'", shown)
 

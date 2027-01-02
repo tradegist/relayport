@@ -180,6 +180,22 @@ class TestRecordsFromEnv(unittest.TestCase):
         self.assertNotIn("do-not-print-me", message)
         self.assertIsNone(ctx.exception.__cause__)
 
+    def test_unreadable_env_address_fails_fast_without_echoing_it(self) -> None:
+        """Python's own error for such a host quotes the user and the password."""
+        env = {
+            "NOTIFIERS": "webhook",
+            "TARGET_WEBHOOK_URL": "https://bob:PASSWORD@ex\u2100mple.com/hook/PATHTOKEN",
+            "WEBHOOK_SECRET": "s",
+        }
+        with _env(env), self.assertRaises(SystemExit) as ctx:
+            records_from_env(["ibkr"], now=_NOW, owner_id=_OWNER)
+        message = str(ctx.exception)
+        self.assertIn("url", message)
+        self.assertIn("host", message)
+        self.assertNotIn("bob", message)
+        self.assertNotIn("PASSWORD", message)
+        self.assertNotIn("PATHTOKEN", message)
+
     def test_unsendable_env_header_value_fails_fast_without_echoing_it(self) -> None:
         env = {
             "NOTIFIERS": "webhook",

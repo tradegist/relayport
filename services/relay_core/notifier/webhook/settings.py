@@ -42,7 +42,12 @@ class WebhookSettings(BaseModel):
             raise ValueError(f"URL is longer than {_MAX_URL_LENGTH} characters")
         if _CONTROL_CHARS_RE.search(url) or " " in url:
             raise ValueError("URL must not contain spaces or control characters")
-        parts = urlsplit(url)
+        try:
+            parts = urlsplit(url)
+        except ValueError:
+            # Not its text: it can quote the user and the password, and this one
+            # is logged when the address comes from env (``env_import``).
+            raise ValueError("URL host is not a valid host name or IP address") from None
         if parts.scheme not in ("http", "https"):
             raise ValueError("URL must start with http:// or https://")
         if not parts.hostname:
