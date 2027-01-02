@@ -46,8 +46,11 @@ from .google_sheet_conversion import (
 
 log = logging.getLogger("console.notifiers.google_sheet")
 
-# Saves and test rows together, per owner.
+# Saves, test rows and requested tries together, per owner.
 MAX_SHEET_CHANGES_PER_MINUTE = 20
+# Requested tries of one notifier's waiting trades. Each can run its owner's
+# code at once, and a try that is asked for repairs nothing.
+MAX_REQUESTED_TRIES_PER_MINUTE = 3
 
 _ACCOUNT_NOT_CONNECTED = "This Google account is not connected. Connect it, or choose another one"
 
@@ -92,6 +95,17 @@ def enforce_change_limit(state: ConsoleState, owner_id: OwnerId) -> None:
     )
 
 
+def enforce_requested_try_limit(state: ConsoleState, owner_id: OwnerId, notifier_id: str) -> None:
+    """Count a requested try of the trades that wait for one notifier.
+
+    Raises ``ApiError`` (429) when there were too many.
+    """
+    enforce_limit(
+        state.requested_try_limit, f"{owner_id}:{notifier_id}",
+        "The waiting trades were tried several times already — try again in a minute",
+    )
+
+
 async def run_google_call(
     state: ConsoleState,
     owner_id: OwnerId,
@@ -122,7 +136,7 @@ def _account_not_connected() -> ApiError:
 
 async def _check_code(state: ConsoleState, owner_id: OwnerId, choice: GoogleSheetChoice) -> None:
     await reject_code_that_does_not_parse(
-        state.code_runs, owner_id, choice.sandboxCode, field="settings.sandboxCode",
+        state.code_checks, owner_id, choice.sandboxCode, field="settings.sandboxCode",
     )
 
 

@@ -17,27 +17,32 @@ updates:
     labels:
       - "dependencies"
 
-  # Tracks FROM lines in the Dockerfiles for services we build ourselves.
+  # Tracks FROM lines in the Dockerfiles for services we build ourselves: the
+  # version and the @sha256 digest. A Dockerfile in a directory that no entry
+  # below lists is never updated.
+  #
+  # The Python image of three services, as ONE entry over their directories.
+  # Their Dockerfiles must name the same version and digest
+  # (cli/test_container_images.py), so an update has to change all of them in
+  # one PR, which `group-by: dependency-name` asks for. When a service gains a
+  # Dockerfile that starts from Python, add its directory here.
   - package-ecosystem: "docker"
-    directory: "/services/relay_core"
+    directories:
+      - "/services/relay_core"
+      - "/services/market_data"
+      - "/services/debug"
     schedule:
       interval: "weekly"
       day: "monday"
+    groups:
+      python-image:
+        group-by: dependency-name
     commit-message:
       prefix: "deps"
     labels:
       - "dependencies"
 
-  - package-ecosystem: "docker"
-    directory: "/services/debug"
-    schedule:
-      interval: "weekly"
-      day: "monday"
-    commit-message:
-      prefix: "deps"
-    labels:
-      - "dependencies"
-
+  # Caddy, under the web console's static files.
   - package-ecosystem: "docker"
     directory: "/services/console_ui"
     schedule:

@@ -1,5 +1,6 @@
 """Unit tests for the console API's session endpoints and its auth middleware."""
 
+import asyncio
 import json
 import os
 import time
@@ -9,8 +10,13 @@ from unittest.mock import patch
 from relay_core.console.api import CONSOLE_API_PREFIX
 from relay_core.console.auth.middleware import SESSION_COOKIE
 from relay_core.console.auth.settings import MAX_PASSWORD_LENGTH
-from relay_core.console.auth.sign_in_limits import MAX_LOGIN_ATTEMPTS, PasswordCheckQueueFullError
+from relay_core.console.auth.sign_in_limits import (
+    MAX_LOGIN_ATTEMPTS,
+    MAX_SIGN_INS_PER_CLIENT,
+    PasswordCheckQueueFullError,
+)
 from relay_core.console.auth.users import sync_admin_from_env
+from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.console.test_support import (
     CSRF_HEADERS,
     NOTIFIERS_PATH,
@@ -28,6 +34,21 @@ class TestAuth(ConsoleTestCase):
         resp = await self.client.get(NOTIFIERS_PATH)
         self.assertEqual(resp.status, 401)
         self.assertEqual(await resp.json(), {"error": "Not signed in"})
+
+    async def test_session_cookie_with_a_byte_that_is_not_utf8_is_no_session(self) -> None:
+        """No HTTP client sends such a cookie, so the request is written as it is."""
+        request = (
+            f"GET {NOTIFIERS_PATH} HTTP/1.1\r\nHost: console\r\n".encode()
+            + f"Cookie: {SESSION_COOKIE}=".encode() + b"ab\xe9cd\r\nConnection: close\r\n\r\n"
+        )
+        with self.assertNoLogs(level="ERROR"):
+            reader, writer = await asyncio.open_connection("127.0.0.1", self.client.server.port)
+            writer.write(request)
+            await writer.drain()
+            answer = await asyncio.wait_for(reader.read(4096), 5)
+            writer.close()
+        self.assertEqual(answer.split(b"\r\n", 1)[0], b"HTTP/1.1 401 Unauthorized")
+        self.assertIn(b"Not signed in", answer)
 
     async def test_every_console_route_requires_a_session(self) -> None:
         routes = (
@@ -236,6 +257,51 @@ class TestAuth(ConsoleTestCase):
         blocked = await self.client.post(SESSION_PATH, json=login_body(), headers=other)
         self.assertEqual(blocked.status, 429)
         await self._login()  # a different client is unaffected
+
+    async def test_sign_ins_that_succeed_are_limited_too(self) -> None:
+        """A success forgets the failures, not how often the client signed in."""
+        for _ in range(MAX_SIGN_INS_PER_CLIENT):
+            await self._login()
+        resp = await self.client.post(SESSION_PATH, json=login_body(), headers=CSRF_HEADERS)
+        self.assertEqual(resp.status, 429)
+        self.assertGreater(int(resp.headers["Retry-After"]), 0)
+        self.assertNotIn(SESSION_COOKIE, resp.cookies)
+        # Another client still signs in.
+        other = await self.client.post(
+            SESSION_PATH, json=login_body(), headers={**CSRF_HEADERS, "X-Forwarded-For": "1.2.3.4"},
+        )
+        self.assertEqual(other.status, 200)
+
+    async def test_sign_in_refused_for_their_number_is_not_counted_as_a_failure(self) -> None:
+        state = self.client.app[CONSOLE_STATE_KEY]
+        for _ in range(MAX_SIGN_INS_PER_CLIENT):
+            await self._login()
+        for _ in range(MAX_LOGIN_ATTEMPTS + 1):
+            resp = await self.client.post(
+                SESSION_PATH, json=login_body("nope"), headers=CSRF_HEADERS,
+            )
+            self.assertEqual(resp.status, 429)
+        # Once the count of all sign-ins has room again, the right password works.
+        state.sign_in_limit.reset("127.0.0.1")
+        await self._login()
+
+    async def test_password_checks_of_a_client_are_queued_under_its_key(self) -> None:
+        clients: list[str] = []
+
+        async def record_client(
+            queue: object, client: str, *args: object, **kwargs: object,
+        ) -> None:
+            clients.append(client)
+            raise PasswordCheckQueueFullError
+
+        with patch(
+            "relay_core.console.auth.sign_in_limits.PasswordCheckQueue.run", new=record_client,
+        ):
+            await self.client.post(
+                SESSION_PATH, json=login_body(),
+                headers={**CSRF_HEADERS, "X-Forwarded-For": "1.2.3.4"},
+            )
+        self.assertEqual(clients, ["1.2.3.4"])
 
     async def test_malformed_login_body(self) -> None:
         resp = await self.client.post(SESSION_PATH, data="not json", headers=CSRF_HEADERS)

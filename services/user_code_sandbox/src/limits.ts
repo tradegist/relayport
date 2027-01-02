@@ -37,4 +37,12 @@ export const ENGINE_STACK_BYTES = 256 * 1024;
 
 /** Runs that wait for their turn. One more is answered `busy`. */
 export const MAX_WAITING_DELIVERIES = 8;
+export const MAX_WAITING_CHECKS = 4;
 export const MAX_WAITING_PREVIEWS = 4;
+
+/**
+ * The supervisor refuses to start on an older Node. A run calls `JSON.parse` on text that comes
+ * out of the engine, and that function leaves corrupted memory behind in Node 26 up to 26.15.0
+ * (CVE-2026-143945). The Dockerfile names a version that is at least this one.
+ */
+export const MIN_NODE_VERSION = "26.15.1";

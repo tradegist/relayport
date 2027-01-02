@@ -116,6 +116,10 @@ class TestDebugWebhookConfigured(AioHTTPTestCase):
         resp = await self.client.request("GET", "/debug/webhook/wrong-path")
         assert resp.status == 404
 
+    async def test_path_with_a_character_outside_ascii_returns_404(self) -> None:
+        resp = await self.client.get("/debug/webhook/caf\u00e9")
+        assert resp.status == 404
+
     async def test_delete_clears_inbox(self) -> None:
         await self.client.request("POST", "/debug/webhook/secret-path", json={"n": 1})
         resp = await self.client.request("DELETE", "/debug/webhook/secret-path")

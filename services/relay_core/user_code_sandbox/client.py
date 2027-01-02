@@ -97,7 +97,8 @@ def run_user_code(
     """Run *code* for each trade in the user code sandbox. Without a trade, only parse it.
 
     Blocks for up to *deadline_s* (by default 30 s for a delivery and 15 s for
-    a preview), the wait for a turn included: call it from a worker thread.
+    a preview or a check), the wait for a turn included: call it from a worker
+    thread. A ``check`` is sent without a trade.
     See ``parse_reply`` for what a failed trade gives. *measurement*, when
     given, is filled in whatever the outcome.
 

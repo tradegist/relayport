@@ -1,11 +1,15 @@
 """Unit tests for the handler tools: how validation errors are reported."""
 
+import logging
 import unittest
 from typing import Annotated, Any, Literal
 
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from yarl import URL
 
-from relay_core.console.api import ApiError, validation_error
+from relay_core.console.api import ApiError, json_errors, validation_error
 
 
 class _Settings(BaseModel):
@@ -70,3 +74,28 @@ class TestValidationErrorOfAUnion(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class TestLoggedPathOfAFailure(unittest.IsolatedAsyncioTestCase):
+    async def test_path_is_logged_as_it_was_sent_and_cut(self) -> None:
+        """A signed-in user chooses the path: it must not write lines of its own."""
+        @json_errors
+        async def fail(_: web.Request) -> web.StreamResponse:
+            raise RuntimeError("boom")
+
+        app = web.Application()
+        # As the id in a real path: any character but a slash.
+        app.router.add_get("/console/api/{name}", fail)
+        async with TestClient(TestServer(app)) as client:
+            with self.assertLogs("console.api", logging.ERROR) as logs:
+                resp = await client.get(
+                    URL("/console/api/x%0A2027-01-01%20[INFO]%20made%20up?token=SECRET", encoded=True),
+                )
+                long_one = await client.get("/console/api/" + "a" * 7987)
+        self.assertEqual((resp.status, long_one.status), (500, 500))
+        first, second = (record.getMessage() for record in logs.records)
+        self.assertEqual(first, "Console API GET /console/api/x%0A2027-01-01%20[INFO]%20made%20up failed")
+        self.assertEqual(
+            second, "Console API GET /console/api/" + "a" * 187 + "… (8000 characters) failed",
+        )

@@ -468,7 +468,7 @@ class TestLocalStackArgument(unittest.IsolatedAsyncioTestCase):
 
 
 class TestRequestUrlsInLogs(unittest.IsolatedAsyncioTestCase):
-    """httpx logs the URL of every request, and a webhook URL can be a secret."""
+    """httpx logs the URL of every request, and one to an external service can hold a file id."""
 
     async def test_hidden_only_with_the_web_console_on(self) -> None:
         on, off = await _start_amain(self, "true"), await _start_amain(self, "false")

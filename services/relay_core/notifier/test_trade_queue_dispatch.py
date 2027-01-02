@@ -4,11 +4,12 @@ A call that returns normally is one after which the engine marks the fills;
 one that raises leaves them unmarked, and the engine sends them again.
 """
 
+import contextlib
 import os
 import sqlite3
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 from unittest.mock import patch
 
@@ -19,6 +20,7 @@ from relay_core.deliveries.store import DeliveryKey, connect
 from relay_core.deliveries.trade_queue.limits import MAX_WAITING_BYTES, MAX_WAITING_TRADES
 from relay_core.deliveries.trade_queue.queueing import (
     OWNER_DIRECT_SENDS,
+    DirectSendTurnNotTakenError,
     DispatchedTrades,
     NotifierToQueue,
     TradeQueueDispatch,
@@ -48,11 +50,13 @@ from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.queued_notifier import (
     DIRECT_SEND_LIMIT_S,
+    DIRECT_SEND_TURN_WAIT_S,
     QueuedNotifier,
     QueuedTrade,
     SendKind,
 )
 from relay_core.notifier.test_support import not_reached, rejected_with
+from relay_core.owner_id import OwnerId
 
 
 class _Webhook(BaseNotifier):
@@ -472,7 +476,7 @@ class TestZeroDays(_DispatchTestCase):
     def test_resend_of_a_delivery_that_was_sent_directly_needs_no_turn(self) -> None:
         """The fills were not marked, and another direct send of the owner goes on."""
         self._notify([self.zero_days])
-        with patch("relay_core.notifier.direct_send.DIRECT_SEND_LIMIT_S", 0.02), \
+        with patch("relay_core.notifier.DIRECT_SEND_TURN_WAIT_S", 0.02), \
              OWNER_DIRECT_SENDS.take_turn(OWNER, wait_limit_s=1):
             self._notify([self.zero_days, self.webhook])
             self._notify([self.zero_days])
@@ -534,7 +538,7 @@ class TestZeroDays(_DispatchTestCase):
         self.assertLess(min(slow.direct_limits_s), DIRECT_SEND_LIMIT_S - 0.04)
 
     def test_send_that_cannot_get_its_owners_turn_fails_without_sending(self) -> None:
-        with patch("relay_core.notifier.direct_send.DIRECT_SEND_LIMIT_S", 0.02), \
+        with patch("relay_core.notifier.DIRECT_SEND_TURN_WAIT_S", 0.02), \
              OWNER_DIRECT_SENDS.take_turn(OWNER, wait_limit_s=1):
             self._notify([self.zero_days, self.webhook])
         self.assertEqual(self.zero_days.sent_directly, [])
@@ -542,6 +546,28 @@ class TestZeroDays(_DispatchTestCase):
             self._rows()["q0"]["last_error"],
             "Other trades were still being written, so these were not.",
         )
+
+    def test_dispatch_waits_once_for_its_owners_turn_whatever_the_number_of_its_notifiers(
+        self,
+    ) -> None:
+        """Each dispatch that waits holds a thread that polls, listens or serves the console."""
+        now = [1000.0]
+        waits_s: list[float] = []
+
+        @contextlib.contextmanager
+        def turn_that_never_comes(_owner_id: OwnerId, *, wait_limit_s: float) -> Iterator[float]:
+            waits_s.append(wait_limit_s)
+            now[0] += wait_limit_s
+            raise DirectSendTurnNotTakenError("held by another dispatch")
+            yield 0.0
+
+        notifiers = [RecordingQueuedNotifier(f"q{n}", keep_unsent_days=0) for n in range(3)]
+        with patch("relay_core.notifier.time.monotonic", side_effect=lambda: now[0]), \
+             patch.object(OWNER_DIRECT_SENDS, "take_turn", turn_that_never_comes), \
+             self.assertRaises(NotificationError):
+            self._notify(notifiers)
+        self.assertEqual(waits_s, [DIRECT_SEND_TURN_WAIT_S, 0.0, 0.0])
+        self.assertEqual([notifier.sent_directly for notifier in notifiers], [[], [], []])
 
     def test_another_owners_direct_send_does_not_make_this_one_wait(self) -> None:
         with OWNER_DIRECT_SENDS.take_turn(OTHER_OWNER, wait_limit_s=1):
@@ -625,7 +651,7 @@ class TestResendOfADeliveryOfTheQueue(_DispatchTestCase):
     def _notify_while_another_direct_send_goes_on(
         self, notifiers: Sequence[BaseNotifier],
     ) -> None:
-        with patch("relay_core.notifier.direct_send.DIRECT_SEND_LIMIT_S", 0.02), \
+        with patch("relay_core.notifier.DIRECT_SEND_TURN_WAIT_S", 0.02), \
              OWNER_DIRECT_SENDS.take_turn(OWNER, wait_limit_s=1):
             self._notify(notifiers)
 

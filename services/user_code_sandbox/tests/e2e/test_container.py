@@ -5,6 +5,8 @@ docker-compose.yml.
 """
 
 import json
+import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -37,6 +39,36 @@ def test_no_network(sandbox: UserCodeSandbox) -> None:
         }
     """)
     assert set(codes.split()) <= {"ENETUNREACH", "EAI_AGAIN", "ENOTFOUND"}, codes
+
+
+_NETWORK_USES = {
+    "connect": 'net.connect(9, "127.0.0.1").on("connect", allowed).on("error", refused)',
+    "listen": 'net.createServer().on("error", refused).listen(0, "127.0.0.1", allowed)',
+    "send a datagram": (
+        'dgram.createSocket("udp4").on("error", refused)'
+        '.send("x", 9, "127.0.0.1", (error) => (error ? refused(error) : allowed()))'
+    ),
+    "look a name up": 'dns.lookup("localhost", (error) => (error ? refused(error) : allowed()))',
+}
+
+
+@pytest.mark.parametrize("use", list(_NETWORK_USES.values()), ids=list(_NETWORK_USES))
+def test_node_refuses_the_network_to_a_run(
+    sandbox: UserCodeSandbox, processes: dict[str, Any], use: str,
+) -> None:
+    """Code that escaped the engine, and not Node, cannot use the loopback interface either."""
+    # The options that the process of a run really has: between Node and its file.
+    node_options = processes["run"]["command"][1:-1]
+    assert "--permission" in node_options, node_options
+    script = f"""
+        const allowed = () => {{ console.log("allowed"); process.exit() }};
+        const refused = (error) => {{ console.log(error.code); process.exit() }};
+        process.on("uncaughtException", refused);
+        {use};
+    """
+    assert sandbox.node(script, node_options=node_options) == "ERR_ACCESS_DENIED"
+    # The same use is not refused without the options: it is they that refuse.
+    assert sandbox.node(script) != "ERR_ACCESS_DENIED"
 
 
 def test_run_is_not_root(processes: dict[str, Any]) -> None:
@@ -90,13 +122,53 @@ def test_a_run_can_write_nowhere_and_the_supervisor_only_in_memory(
     writable = json.loads(sandbox.node("""
         const mounts = fs.readFileSync("/proc/mounts", "utf8").trim().split("\\n").map((l) => l.split(" ")[1]);
         const usual = ["/", "/app", "/app/src", "/tmp", "/var/tmp", "/home/node", "/run", "/dev/shm", "/dev/mqueue"];
+        // Creating a file is what counts: in /dev/mqueue a file is a message queue, which
+        // cannot be written to as a file and stays there all the same.
         const isWritable = (directory) => {
           const file = path.join(directory, "left-behind");
-          try { fs.writeFileSync(file, "x"); fs.unlinkSync(file); return true } catch { return false }
+          try { fs.closeSync(fs.openSync(file, "wx")); fs.unlinkSync(file); return true } catch { return false }
         };
         console.log(JSON.stringify([...new Set([...mounts, ...usual])].filter(isWritable)));
     """, user=user))
     assert writable == expected
+
+
+# IPC_PRIVATE is 0 and IPC_CREAT 01000: a new object of its own, open to every user.
+_LEFT_IN_THE_KERNEL = {
+    "System V shared memory": "shmget(0, 4096, 01000 | 0666)",
+    "System V message queue": "msgget(0, 01000 | 0666)",
+    "System V semaphores": "semget(0, 1, 01000 | 0666)",
+}
+
+
+@pytest.mark.parametrize("name", _LEFT_IN_THE_KERNEL)
+def test_a_run_can_leave_nothing_in_the_kernel_for_the_next_one(
+    sandbox: UserCodeSandbox, name: str,
+) -> None:
+    """Such an object belongs to no process: nothing would end it with its run."""
+    perl = f'print defined({_LEFT_IN_THE_KERNEL[name]}) ? "allowed" : "refused"'
+    answer = sandbox.node(f"""
+        console.log(child_process.execFileSync("perl", ["-e", {json.dumps(perl)}]).toString());
+    """)
+    assert answer == "refused"
+
+
+def test_a_run_can_leave_no_message_queue_in_the_kernel(sandbox: UserCodeSandbox) -> None:
+    answer = sandbox.node("""
+        const file = "/dev/mqueue/left-behind";
+        try { fs.closeSync(fs.openSync(file, "wx")); fs.unlinkSync(file); console.log("allowed") }
+        catch (error) { console.log(error.code) }
+    """)
+    assert answer == "ENOSPC"
+
+
+def test_node_has_the_fix_that_a_run_needs(sandbox: UserCodeSandbox) -> None:
+    """The supervisor refuses to start on an older one: the image must not be built with it."""
+    limits = (Path(__file__).resolve().parents[2] / "src" / "limits.ts").read_text()
+    [needed] = re.findall(r'export const MIN_NODE_VERSION = "(\d+)\.(\d+)\.(\d+)";', limits)
+    running = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", sandbox.node("console.log(process.version)"))
+    assert running is not None
+    assert tuple(map(int, running.groups())) >= tuple(map(int, needed))
 
 
 def test_socket_directory_is_small(sandbox: UserCodeSandbox) -> None:

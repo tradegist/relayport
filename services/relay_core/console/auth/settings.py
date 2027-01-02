@@ -57,6 +57,7 @@ def get_console_password() -> str:
     """Read CONSOLE_PASSWORD — required whenever the web console is enabled.
 
     It is the admin's password. The relay stores only an Argon2id hash of it.
+    An error gives neither the password nor its length, only the limit.
 
     Raises:
         SystemExit: When the password is missing, shorter than
@@ -71,13 +72,11 @@ def get_console_password() -> str:
         )
     if len(password) < MIN_PASSWORD_LENGTH:
         raise SystemExit(
-            f"CONSOLE_PASSWORD is too short ({len(password)} characters) — "
-            f"must be at least {MIN_PASSWORD_LENGTH}"
+            f"CONSOLE_PASSWORD is too short — must be at least {MIN_PASSWORD_LENGTH} characters"
         )
     if len(password) > MAX_PASSWORD_LENGTH:
         raise SystemExit(
-            f"CONSOLE_PASSWORD is too long ({len(password)} characters) — "
-            f"must be at most {MAX_PASSWORD_LENGTH}"
+            f"CONSOLE_PASSWORD is too long — must be at most {MAX_PASSWORD_LENGTH} characters"
         )
     return password
 

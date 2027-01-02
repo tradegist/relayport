@@ -379,7 +379,9 @@ class OwnerDirectSends:
 
     A direct send runs in the thread that polls or listens, and can take 15
     seconds. An owner with many orders at once, a notifier that keeps
-    nothing and slow code would otherwise hold every such thread.
+    nothing and slow code would otherwise run as many at once. The sends that
+    wait for the turn hold such a thread too, so whoever asks for it gives a
+    short *wait_limit_s* (``DIRECT_SEND_TURN_WAIT_S``).
     """
 
     def __init__(self) -> None:

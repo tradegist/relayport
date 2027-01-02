@@ -17,9 +17,52 @@ from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import RelayName
 
+from ..api import ApiError
+from ..call_queue import CallQueue, CallQueueFullError, OwnerCallLimitError
 from ..models import NotifierTestResult
 
 log = logging.getLogger("console.notifiers.delivery_tester")
+
+# A test of a webhook lasts as long as its receiver takes, up to the limit of
+# an exchange. It therefore has threads of its own, and one user one place.
+MAX_CONCURRENT_WEBHOOK_TESTS = 4
+MAX_WAITING_WEBHOOK_TESTS = 8
+MAX_WEBHOOK_TESTS_PER_OWNER = 1
+_NO_PLACE_RETRY_AFTER_S = 10
+
+
+def build_webhook_test_queue() -> CallQueue:
+    return CallQueue(
+        max_concurrent=MAX_CONCURRENT_WEBHOOK_TESTS, max_waiting=MAX_WAITING_WEBHOOK_TESTS,
+        max_per_owner=MAX_WEBHOOK_TESTS_PER_OWNER, thread_name_prefix="webhook-test",
+    )
+
+
+async def run_webhook_test(
+    webhook_tests: CallQueue,
+    record: NotifierRecord,
+    broker: RelayName,
+    relay_id: RelayId,
+) -> NotifierTestResult:
+    """Send a test with the webhook *record*, in the threads of these tests.
+
+    Never in the threads that the engines and the rest of the console share:
+    whoever runs the receiver decides how long the answer takes.
+
+    Raises:
+        ApiError: 429, when there is no place. Nothing was sent.
+    """
+    try:
+        running = webhook_tests.start(record.owner_id, send_test, record, broker, relay_id)
+    except OwnerCallLimitError:
+        raise ApiError(429, "Your previous test delivery is still going on") from None
+    except CallQueueFullError:
+        log.warning("Test delivery refused: too many in progress")
+        raise ApiError(
+            429, "Too many test deliveries at the moment. Try again in a few seconds",
+            headers={"Retry-After": str(_NO_PLACE_RETRY_AFTER_S)},
+        ) from None
+    return await running
 
 
 def _hourly_limit_reached(wait_s: int) -> QueuedSendError:

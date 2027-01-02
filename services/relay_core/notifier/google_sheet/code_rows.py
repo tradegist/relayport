@@ -16,10 +16,19 @@ from relay_core.user_code_sandbox.client import (
 )
 from relay_core.user_code_sandbox.reply import Cell, SheetRowError, UserCodeError, UserCodeFailure
 
-from ..queued_notifier import PartMustWaitError, QueuedSendError, QueuedTrade
+from ..queued_notifier import (
+    OUT_OF_TIME_REASON,
+    PartMustWaitError,
+    QueuedSendError,
+    QueuedTrade,
+)
 
 # How long a part of the queue waits for its owner's turn in the sandbox.
 _TURN_WAIT_LIMIT_S = 30.0
+# What a run with a limited time keeps for itself, whatever it waited for its
+# turn. The rest can go to the wait: another user's run can last 10 seconds, and
+# a turn that does not come fails the send.
+_LIMITED_RUN_RESERVE_S = 2.0
 # When it did not come, or too many runs wait in the container.
 _NO_TURN_DELAY_S = 5.0
 
@@ -57,12 +66,13 @@ def build_rows(
             ],
             owner_id=owner_id,
             notifier_id=notifier_id,
-            # Half of a limited time at most, so that the code has the rest.
-            turn_wait_limit_s=_TURN_WAIT_LIMIT_S if limit_s is None else limit_s / 2,
+            turn_wait_limit_s=(
+                _TURN_WAIT_LIMIT_S if limit_s is None else _limited_turn_wait_s(limit_s)
+            ),
             total_limit_s=limit_s,
         )
     except (CodeTurnNotTakenError, SandboxBusyError):
-        raise PartMustWaitError(_NO_TURN_DELAY_S) from None
+        raise PartMustWaitError(_NO_TURN_DELAY_S, waits_for_code_turn=True) from None
     except UserCodeError as exc:
         raise QueuedSendError(
             "The user's code failed", reason=_FAILURE_REASONS[exc.failure],
@@ -80,6 +90,14 @@ def build_rows(
             owner_detail="This trade is too large for the code to read",
         ) from None
     except SandboxError as exc:
+        if limit_s is not None and isinstance(exc, SandboxTooSlowError):
+            # The relay hung up when the limited time ended, which is sooner
+            # than the container stops a run: nothing says that it failed.
+            raise QueuedSendError(
+                "The code did not end within the limited time", reason=OUT_OF_TIME_REASON,
+                outcome="not_sent", cause="destination",
+                owner_detail="The code did not end in the time there was to write the row",
+            ) from None
         raise QueuedSendError(
             str(exc), reason=_describe_sandbox_error(exc),
             outcome="not_sent", cause="server",
@@ -105,6 +123,14 @@ def build_rows(
     if len(rows) != len(trades):
         raise RuntimeError(f"The user code sandbox gave {len(rows)} rows for {len(trades)} trades")
     return rows
+
+
+def _limited_turn_wait_s(limit_s: float) -> float:
+    """How long a run with *limit_s* in all waits for its owner's turn.
+
+    All but what the run keeps for itself, and half of a short time.
+    """
+    return max(limit_s - _LIMITED_RUN_RESERVE_S, limit_s / 2)
 
 
 def _describe_sandbox_error(exc: SandboxError) -> str:

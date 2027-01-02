@@ -20,6 +20,16 @@ const FIRST_TO_BE_KILLED = ["choom", "-n", "1000", "--"];
 /** Between two looks for processes of a run that has ended. */
 const LEFTOVER_CHECK_MS = 5;
 
+/**
+ * How an answer starts that the process of a run may give itself: results, or that the code or
+ * the request cannot be read. `busy`, `not_started`, `timed_out` and `crashed` are the
+ * supervisor's to say. A run that writes one of them controls its own output, so it escaped the
+ * engine and Node, and the relay would take its word for a refusal of the container. The relay
+ * refuses a reply that gives a key twice, so the start of the line says which answer it is.
+ */
+const OWN_ANSWER_OF_A_RUN =
+  /^\{"(?:results":\[|error":\{"code":"(?:syntax_error|invalid_request)",)/;
+
 const NODE_OPTIONS = [
   // A second barrier only: Node's documentation says that it does not stop
   // malicious code. It leaves reading the application and nothing else.
@@ -146,7 +156,13 @@ export function runInOwnProcess(
         if (failure !== null) return failure;
         const output = Buffer.concat(chunks);
         const isOneLine = output.length > 1 && output.indexOf("\n") === output.length - 1;
-        if (exitCode === 0 && isOneLine) return output.toString("utf8");
+        if (exitCode === 0 && isOneLine) {
+          if (OWN_ANSWER_OF_A_RUN.test(output.toString("latin1", 0, 64))) {
+            return output.toString("utf8");
+          }
+          console.error("A run gave an answer that only the supervisor gives");
+          return crashed("The code gave an answer that only the sandbox gives");
+        }
         return crashed("The code ended the process it ran in, probably by using too much memory");
       };
     });

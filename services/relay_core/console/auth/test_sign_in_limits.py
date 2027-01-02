@@ -19,10 +19,10 @@ class TestPasswordCheckQueue(unittest.IsolatedAsyncioTestCase):
         def check(name: str, *, suffix: str) -> str:
             return name + suffix
 
-        self.assertEqual(await queue.run(check, "a", suffix="b"), "ab")
+        self.assertEqual(await queue.run("client", check, "a", suffix="b"), "ab")
 
     async def test_runs_at_most_the_configured_number_at_once(self) -> None:
-        queue = PasswordCheckQueue(max_concurrent=1, max_waiting=1)
+        queue = PasswordCheckQueue(max_concurrent=1, max_waiting=1, max_per_client=3)
         first_started = threading.Event()
         release = threading.Event()
         running: list[str] = []
@@ -34,25 +34,57 @@ class TestPasswordCheckQueue(unittest.IsolatedAsyncioTestCase):
             return name
 
         loop = asyncio.get_running_loop()
-        first = loop.create_task(queue.run(check, "first"))
+        first = loop.create_task(queue.run("client", check, "first"))
         self.assertTrue(await asyncio.to_thread(first_started.wait, 5))
-        second = loop.create_task(queue.run(check, "second"))
+        second = loop.create_task(queue.run("client", check, "second"))
         await asyncio.sleep(0)  # let the second take its place in the queue
 
         # One is running, one is waiting: the second has not started.
         self.assertEqual(running, ["first"])
         # A third finds no room and is refused without running.
         with self.assertRaises(PasswordCheckQueueFullError):
-            await queue.run(check, "third")
+            await queue.run("client", check, "third")
 
         release.set()
         self.assertEqual(await asyncio.gather(first, second), ["first", "second"])
         self.assertEqual(running, ["first", "second"])
 
+    async def test_one_client_takes_its_places_and_no_more(self) -> None:
+        queue = PasswordCheckQueue(max_concurrent=1, max_waiting=8, max_per_client=2)
+        first_started = threading.Event()
+        release = threading.Event()
+        self.addCleanup(release.set)
+        running: list[str] = []
+
+        def check(name: str) -> str:
+            running.append(name)
+            first_started.set()
+            release.wait(timeout=5)
+            return name
+
+        loop = asyncio.get_running_loop()
+        own = [loop.create_task(queue.run("one client", check, "first"))]
+        self.assertTrue(await asyncio.to_thread(first_started.wait, 5))
+        own.append(loop.create_task(queue.run("one client", check, "second")))
+        await asyncio.sleep(0)  # let the second take its place in the queue
+
+        # A third of the same client is refused, though seven places are free.
+        with self.assertRaises(PasswordCheckQueueFullError):
+            await queue.run("one client", check, "third")
+        # Another client still has a place.
+        other = loop.create_task(queue.run("another client", check, "other"))
+        await asyncio.sleep(0)
+
+        release.set()
+        self.assertEqual(await asyncio.gather(*own, other), ["first", "second", "other"])
+        self.assertEqual(running, ["first", "second", "other"])
+        # Its places are free again.
+        self.assertEqual(await queue.run("one client", check, "fourth"), "fourth")
+
     async def test_a_finished_check_makes_room(self) -> None:
         queue = PasswordCheckQueue(max_concurrent=1, max_waiting=0)
         for name in ("first", "second"):
-            self.assertEqual(await queue.run(str.upper, name), name.upper())
+            self.assertEqual(await queue.run("client", str.upper, name), name.upper())
 
     async def test_a_failed_check_makes_room_too(self) -> None:
         queue = PasswordCheckQueue(max_concurrent=1, max_waiting=0)
@@ -61,8 +93,8 @@ class TestPasswordCheckQueue(unittest.IsolatedAsyncioTestCase):
             raise RuntimeError("store unavailable")
 
         with self.assertRaises(RuntimeError):
-            await queue.run(fail)
-        self.assertEqual(await queue.run(str.upper, "ok"), "OK")
+            await queue.run("client", fail)
+        self.assertEqual(await queue.run("client", str.upper, "ok"), "OK")
 
 
 class TestClientKey(unittest.TestCase):

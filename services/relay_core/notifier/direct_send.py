@@ -3,7 +3,8 @@
 For a notifier that keeps unsent trades for 0 days, and for an owner whose
 queue is full. It runs in the thread that polls or listens, so it has one
 time limit for everything: the owner's turn, the user's code and the
-destination.
+destination. The wait for the owner's turn is short, and one for all the
+direct sends of a dispatch: the dispatches that wait each hold such a thread.
 
 The trades are written in the same parts of at most 25 as in the queue. Each
 part is remembered as soon as it is written, so a send that stops halfway
@@ -60,6 +61,7 @@ def send_directly(
     trade_queue: TradeQueueDispatch,
     *,
     owner_id: OwnerId,
+    turn_wait_ends_at: float,
 ) -> DirectSendOutcome | QueuedSendError:
     """Write the trades of *payload* with *notifier* now. Returns the outcome, or the error.
 
@@ -67,13 +69,19 @@ def send_directly(
     before are left out, which is checked while holding the owner's turn: a
     second dispatch of the same trades waits, then finds them written.
 
+    *turn_wait_ends_at* (``time.monotonic()``): until when the dispatch waits
+    for the owner's turn. Its caller sets it once for all its direct sends, so
+    after that time a turn is taken only if it is free.
+
     Raises:
         TradesNotQueuedError: The deliveries db could not say which trades to
             send, or could not count a send. What was not sent yet is not.
     """
-    ends_at = time.monotonic() + DIRECT_SEND_LIMIT_S
+    started_at = time.monotonic()
+    ends_at = started_at + DIRECT_SEND_LIMIT_S
+    turn_wait_limit_s = max(turn_wait_ends_at - started_at, 0.0)
     try:
-        with OWNER_DIRECT_SENDS.take_turn(owner_id, wait_limit_s=DIRECT_SEND_LIMIT_S):
+        with OWNER_DIRECT_SENDS.take_turn(owner_id, wait_limit_s=turn_wait_limit_s):
             trades = trade_queue.find_trades_not_handled(notifier.instance_label)
             if trades is None:
                 log.info(
@@ -282,6 +290,13 @@ def _to_send_error(
     """A direct send does not wait: what the queue would wait for ends it."""
     if wait.reached_limit is not None:
         return _limit_reached(wait.reached_limit, outcome=outcome)
+    if wait.waits_for_code_turn:
+        return QueuedSendError(
+            "The part had to wait for its turn to run the code",
+            reason="RelayPort was too busy to run the code in time, so the trades were not written.",
+            # The next part would wait for the same turn.
+            outcome=outcome, cause="destination",
+        )
     return QueuedSendError(
         "The part had to wait",
         reason="The file was busy with other writes, so the trades were not written.",

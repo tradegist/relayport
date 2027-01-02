@@ -1,5 +1,6 @@
 """Debug webhook inbox — captures webhook payloads for inspection."""
 
+import hmac
 import json
 import logging
 import os
@@ -79,7 +80,11 @@ def _read_forced_status(request: web.Request) -> int | None:
 def _path_matches(request: web.Request) -> bool:
     path = request.match_info.get("path", "")
     debug_path: str = request.app[_debug_path_key]
-    if not debug_path or path != debug_path:
+    # The path is the only secret of the inbox: compared in constant time, as
+    # bytes, because ``compare_digest`` refuses text outside ASCII.
+    # ``surrogatepass`` encodes any text, also what a plain ``encode()`` refuses.
+    sent = path.encode("utf-8", "surrogatepass")
+    if not debug_path or not hmac.compare_digest(sent, debug_path.encode()):
         raise web.HTTPNotFound()
     return True
 

@@ -6,24 +6,17 @@ import logging
 from dataclasses import dataclass
 from typing import Self
 
-import httpx
 from pydantic import BaseModel
 
 from relay_core.env import get_env
 from relay_core.owner_id import OwnerId
-from relay_core.tls_context import get_tls_context
 from shared import redact_url, safe_http_error_context
 
 from ..base import EnvBuildableNotifier, NotifierSendError, describe_notifier
 from ..debug_inbox import debug_webhook_url
+from .exchange import ReceiverAnswer, ReceiverError, post_to_receiver
 
 log = logging.getLogger("notifier.webhook")
-
-# Generous read budget: receivers that only ack after processing (or that
-# sit on a cold-started serverless runtime) can take well over 10s to
-# respond even though they accepted the request. A premature read timeout
-# is counted as a delivery failure and triggers a duplicate re-send.
-_TIMEOUT = httpx.Timeout(10.0, read=30.0)
 
 
 # ---------------------------------------------------------------------------
@@ -46,19 +39,35 @@ def _get_webhook_header_value(prefix: str, suffix: str) -> str:
     return get_env("WEBHOOK_HEADER_VALUE", prefix, suffix)
 
 
-def _rejected(exc: httpx.HTTPStatusError) -> NotifierSendError:
-    """The receiver answered with an error status. Only a 5xx is worth another try."""
-    response = exc.response
+# How the text of a refusal names each class of status. Operators of an env
+# notifier read it in their logs and alert emails.
+_STATUS_KINDS = {
+    1: "Informational response", 3: "Redirect response", 4: "Client error", 5: "Server error",
+}
+_STATUS_HELP_URL = "https://developer.mozilla.org/en-US/docs/Web/HTTP/Status"
+
+
+def _rejected(answer: ReceiverAnswer, url: str) -> NotifierSendError:
+    """The receiver answered with another status than a 2xx. Only a 5xx is worth another try."""
     # Surface a sanitised diagnostic context (request-id, capped
     # text/json body) so downstream logs and alert emails can
     # show *why* the receiver rejected the request without
     # echoing arbitrary HTML/binary content.
-    context = safe_http_error_context(response)
-    status_line = f"HTTP {response.status_code} {response.reason_phrase}".strip()
-    is_temporary = response.status_code >= 500
+    context = safe_http_error_context(
+        answer.headers, answer.body, is_body_cut=answer.is_body_cut,
+    )
+    status_line = f"HTTP {answer.status} {answer.reason_phrase}".strip()
+    # With the address: the text of an env notifier's failure names it. That of a
+    # console notifier is never logged or emailed (``reason`` is).
+    kind = _STATUS_KINDS.get(answer.status // 100, "Invalid status code")
+    message = (
+        f"{kind} '{answer.status} {answer.reason_phrase}' for url '{url}'\n"
+        f"For more information check: {_STATUS_HELP_URL}/{answer.status}"
+    )
+    is_temporary = answer.status >= 500
     return NotifierSendError(
-        f"{exc} — {context}" if context else str(exc),
-        reason=f"HTTP {response.status_code}",
+        f"{message} — {context}" if context else message,
+        reason=f"HTTP {answer.status}",
         test_detail=f"{status_line} — {context}" if context else status_line,
         was_rejected=True,
         can_retry_now=is_temporary,
@@ -66,9 +75,8 @@ def _rejected(exc: httpx.HTTPStatusError) -> NotifierSendError:
     )
 
 
-def _not_reached(exc: httpx.HTTPError) -> NotifierSendError:
-    """A timeout or a network error: no answer, so another try may work."""
-    # The type only: the message of a transport error can embed the full URL.
+def _not_reached(exc: ReceiverError) -> NotifierSendError:
+    """No answer: a timeout or a network error, so another try may work."""
     kind = type(exc).__name__
     return NotifierSendError(
         str(exc),
@@ -219,21 +227,14 @@ class WebhookNotifier(EnvBuildableNotifier):
             headers[self._header_name] = self._header_value
 
         try:
-            resp = httpx.post(
-                self._url,
-                content=body,
-                headers=headers,
-                timeout=_TIMEOUT,
-                verify=get_tls_context(),
-            )
-            resp.raise_for_status()
-        except httpx.HTTPStatusError as exc:
-            raise _rejected(exc) from exc
-        except httpx.HTTPError as exc:
+            answer = post_to_receiver(self._url, body=body.encode(), headers=headers)
+        except ReceiverError as exc:
             raise _not_reached(exc) from exc
+        if not answer.is_success:
+            raise _rejected(answer, self._url)
         if self.owner_id is None:
-            log.info("Webhook sent — status %d", resp.status_code)
+            log.info("Webhook sent — status %d", answer.status)
         else:
             log.info(
-                "%s: webhook sent — status %d", describe_notifier(self), resp.status_code,
+                "%s: webhook sent — status %d", describe_notifier(self), answer.status,
             )

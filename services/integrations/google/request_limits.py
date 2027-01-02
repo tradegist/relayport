@@ -5,11 +5,17 @@ user, which seems to mean per Google account. Every write comes with one read
 (the sheet's current name), so the writes and the other reads share the 300:
 
     writes, each with its read — 250 in total, 50 per Google account
-    other reads                — 40 in total, 8 per Google account
+    other reads                — 40 in total, 8 per Google account and per user
 
 Of the writes, each user who has an enabled notifier is guaranteed 5 a minute.
 The rest is shared by all. Inside the 50 of one Google account the same rule
-holds between the users who connected it, so none can shut another out.
+holds between the users who connected it, so none can shut another out. A user
+without an enabled notifier writes test rows only, from what is shared; when
+nothing is shared they have the part they would have with a notifier.
+
+The other reads have no guaranteed part: there are fewer of them than users.
+A user's accounts together get no more than one account, so that a user with
+several accounts does not take the reads of everybody.
 
 A request counts from when its place is taken until 60 seconds after it was
 last used. Google does not say how it measures its minute: counted this way,
@@ -38,6 +44,7 @@ MAX_WRITES_PER_ACCOUNT = 50
 GUARANTEED_WRITES_PER_OWNER = 5
 MAX_OTHER_READS = 40
 MAX_OTHER_READS_PER_ACCOUNT = 8
+MAX_OTHER_READS_PER_OWNER = 8
 
 # A place that is held has no known end, so the next look comes this late at least.
 _MIN_WAIT_S = 1.0
@@ -114,7 +121,16 @@ def _has_room(
         max(count - share, 0) if counted_owner_id in guaranteed_owner_ids else count
         for counted_owner_id, count in counts.items()
     )
-    return shared_count < limit - share * len(guaranteed_owner_ids)
+    if shared_count < limit - share * len(guaranteed_owner_ids):
+        return True
+    # Nothing is shared. An owner who is not among the guaranteed ones still has
+    # the part they would have as one more of them: with 50 owners of 5 writes
+    # each, the test row of a notifier that is not enabled yet would never be
+    # written.
+    return (
+        owner_id not in guaranteed_owner_ids
+        and counts.get(owner_id, 0) < _guaranteed_share(limit, len(guaranteed_owner_ids) + 1)
+    )
 
 
 class RequestLimits:
@@ -189,13 +205,22 @@ class RequestLimits:
             of_account = [
                 read for read in self._other_reads if read.account_hash == account_hash
             ]
+            of_owner = [read for read in self._other_reads if read.owner_id == owner_id]
             is_total_reached = len(self._other_reads) >= MAX_OTHER_READS
-            if not is_total_reached and len(of_account) < MAX_OTHER_READS_PER_ACCOUNT:
+            if is_total_reached:
+                blocking: list[_CountedRequest] | None = self._other_reads
+            elif len(of_account) >= MAX_OTHER_READS_PER_ACCOUNT:
+                blocking = of_account
+            elif len(of_owner) >= MAX_OTHER_READS_PER_OWNER:
+                blocking = of_owner
+            else:
+                blocking = None
+            if blocking is None:
                 self._other_reads.append(_CountedRequest(
                     owner_id, account_hash, counts_until=self._monotonic() + WINDOW_S,
                 ))
                 return
-            wait_s = self._wait_s(self._other_reads if is_total_reached else of_account)
+            wait_s = self._wait_s(blocking)
         if is_total_reached:
             self._tell_total_reached("other_reads")
         raise RequestLimitError(wait_s)

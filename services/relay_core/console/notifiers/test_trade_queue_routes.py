@@ -12,6 +12,12 @@ from collections.abc import Iterator
 from typing import Any
 from unittest.mock import PropertyMock, patch
 
+from relay_core.console.notifiers.google_sheet_checks import (
+    MAX_REQUESTED_TRIES_PER_MINUTE,
+    MAX_SHEET_CHANGES_PER_MINUTE,
+    enforce_change_limit,
+)
+from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.console.test_support import (
     CSRF_HEADERS,
     NOTIFIERS_PATH,
@@ -358,11 +364,28 @@ class TestTryingWaitingTradesOnRequest(_WaitingTradesTestCase):
     async def test_requests_are_limited(self) -> None:
         auth = await self._login()
         notifier_id, _key, _later = await self._notifier_with_held_trades(auth)
-        statuses = []
+        other_id = (await self._create(auth, name="Another notifier"))["id"]
+        answers = []
         with self._built_as_a_queued_notifier(notifier_id):
-            for _ in range(21):
+            for _ in range(MAX_REQUESTED_TRIES_PER_MINUTE + 1):
                 resp = await self.client.post(
                     self._path(notifier_id), headers={**auth, **CSRF_HEADERS},
                 )
-                statuses.append(resp.status)
-        self.assertEqual(statuses, [200] * 20 + [429])
+                answers.append((resp.status, "Retry-After" in resp.headers))
+        self.assertEqual(answers, [(200, False)] * MAX_REQUESTED_TRIES_PER_MINUTE + [(429, True)])
+        # Each notifier has its own count.
+        with self._built_as_a_queued_notifier(other_id):
+            resp = await self.client.post(self._path(other_id), headers={**auth, **CSRF_HEADERS})
+        self.assertEqual(resp.status, 200)
+
+    async def test_requests_count_with_the_saves_and_test_rows_of_their_owner(self) -> None:
+        auth = await self._login()
+        notifier_id, _key, _later = await self._notifier_with_held_trades(auth)
+        state = self.client.app[CONSOLE_STATE_KEY]
+        for _ in range(MAX_SHEET_CHANGES_PER_MINUTE):
+            enforce_change_limit(state, self.admin_owner_id)
+        with self._built_as_a_queued_notifier(notifier_id):
+            resp = await self.client.post(
+                self._path(notifier_id), headers={**auth, **CSRF_HEADERS},
+            )
+        self.assertEqual(resp.status, 429)

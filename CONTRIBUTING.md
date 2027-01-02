@@ -74,7 +74,7 @@ That code comes from people we do not know, so it is treated as hostile. It runs
 │  no network · no secrets · read-only disk · little memory  │
 │                                                            │
 │  Supervisor (never runs users' code)                       │
-│   └─ queue: one run at a time, deliveries before previews  │
+│   └─ queue: one run at a time (delivery, check, preview)   │
 │                │ starts one process per run,               │
 │                ▼ each as a system user of its own          │
 │  ┌─ LAYER 2: Node process ──────────────────────────────┐  │

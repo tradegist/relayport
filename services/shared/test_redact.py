@@ -1,7 +1,5 @@
 """Tests for the redaction / safe-logging helpers."""
 
-import httpx
-
 from shared.redact import redact_url, safe_http_error_context
 
 
@@ -105,91 +103,109 @@ class TestRedactUrl:
 
 class TestSafeHttpErrorContext:
     @staticmethod
-    def _resp(
+    def _context(
         *, content: bytes = b"", headers: dict[str, str] | None = None,
-    ) -> httpx.Response:
-        return httpx.Response(
-            status_code=400, headers=headers or {}, content=content,
-        )
+        is_body_cut: bool = False,
+    ) -> str:
+        return safe_http_error_context(headers or {}, content, is_body_cut=is_body_cut)
 
     def test_includes_json_body(self) -> None:
-        resp = self._resp(
+        ctx = self._context(
             content=b'{"error":"invalid_signature"}',
             headers={"Content-Type": "application/json"},
         )
-        ctx = safe_http_error_context(resp)
         assert "invalid_signature" in ctx
         assert ctx.startswith("body: ")
 
     def test_includes_text_plain_body(self) -> None:
-        resp = self._resp(
+        ctx = self._context(
             content=b"quota exceeded",
             headers={"Content-Type": "text/plain; charset=utf-8"},
         )
-        ctx = safe_http_error_context(resp)
         assert "quota exceeded" in ctx
 
     def test_omits_html_body(self) -> None:
         """HTML error pages (often huge, often unrelated) are summarised only."""
-        resp = self._resp(
+        ctx = self._context(
             content=b"<html><body>500 Internal Server Error</body></html>",
             headers={"Content-Type": "text/html"},
         )
-        ctx = safe_http_error_context(resp)
         assert "Internal Server Error" not in ctx
         assert "text/html" in ctx
         assert "omitted" in ctx
 
     def test_omits_binary_body(self) -> None:
-        resp = self._resp(
+        ctx = self._context(
             content=b"\x00\x01\x02PNG",
             headers={"Content-Type": "application/octet-stream"},
         )
-        ctx = safe_http_error_context(resp)
         assert "PNG" not in ctx
         assert "application/octet-stream" in ctx
         assert "omitted" in ctx
 
     def test_omits_body_when_content_type_missing(self) -> None:
-        resp = self._resp(content=b"some response")
-        ctx = safe_http_error_context(resp)
+        ctx = self._context(content=b"some response")
         assert "some response" not in ctx
         assert "unknown" in ctx
 
     def test_empty_body_no_context(self) -> None:
-        resp = self._resp()
-        assert safe_http_error_context(resp) == ""
+        assert self._context() == ""
 
     def test_caps_long_text_body(self) -> None:
         big_body = "x" * 5000
-        resp = self._resp(
+        ctx = self._context(
             content=big_body.encode(),
             headers={"Content-Type": "text/plain"},
         )
-        ctx = safe_http_error_context(resp)
         # Body is capped — must not contain the full 5000 chars.
         assert len(ctx) < 1000
         assert ctx.count("x") == 500
 
     def test_surfaces_request_id_header(self) -> None:
-        resp = self._resp(
+        ctx = self._context(
             content=b'{"err":"oops"}',
             headers={
                 "Content-Type": "application/json",
                 "X-Request-Id": "req_abc123",
             },
         )
-        ctx = safe_http_error_context(resp)
         assert "x-request-id=req_abc123" in ctx
         assert "oops" in ctx
 
     def test_surfaces_correlation_id_header(self) -> None:
-        resp = self._resp(
+        ctx = self._context(
             content=b"err",
             headers={
                 "Content-Type": "text/plain",
                 "X-Correlation-Id": "corr_999",
             },
         )
-        ctx = safe_http_error_context(resp)
         assert "x-correlation-id=corr_999" in ctx
+
+    def test_header_names_in_any_case(self) -> None:
+        ctx = self._context(
+            content=b"err", headers={"content-type": "Text/Plain", "x-request-id": "req_1"},
+        )
+        assert ctx == "x-request-id=req_1 — body: err"
+
+    def test_caps_request_id(self) -> None:
+        ctx = self._context(headers={"X-Request-Id": "r" * 5000})
+        assert ctx == "x-request-id=" + "r" * 100
+
+    def test_omits_compressed_body(self) -> None:
+        """A body with an encoding is not decompressed, so it is not text to show."""
+        ctx = self._context(
+            content=b"\x1f\x8b\x08compressed",
+            headers={"Content-Type": "text/plain", "Content-Encoding": "gzip"},
+        )
+        assert ctx == "body: <13 bytes of text/plain, omitted>"
+
+    def test_body_that_was_cut_says_that_there_was_more(self) -> None:
+        ctx = self._context(
+            content=b"\x00" * 64, headers={"Content-Type": "image/png"}, is_body_cut=True,
+        )
+        assert ctx == "body: <more than 64 bytes of image/png, omitted>"
+
+    def test_text_that_is_not_utf8_does_not_raise(self) -> None:
+        ctx = self._context(content=b"caf\xe9", headers={"Content-Type": "text/plain"})
+        assert ctx == "body: caf\ufffd"

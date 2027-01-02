@@ -4,7 +4,6 @@ from collections.abc import Generator
 from typing import cast
 from unittest.mock import MagicMock, patch
 
-import httpx
 import pytest
 from pydantic import BaseModel
 
@@ -17,7 +16,9 @@ from relay_core.notifier import (
     notify,
 )
 from relay_core.notifier.test_support import not_reached, rejected_with
+from relay_core.notifier.webhook.exchange import ExchangeTimeoutError
 from relay_core.notifier.webhook.notifier import WebhookNotifier
+from relay_core.notifier.webhook.test_support import POST_TO_RECEIVER, receiver_answer
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from shared import redact_url
@@ -458,11 +459,11 @@ class TestNotifyAlerter:
     def test_url_of_a_console_notifier_is_in_no_log_and_no_alert(
         self, mock_alert: MagicMock, _mock_sleep: MagicMock, caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """The console stores the URL encrypted; httpx puts it in the exception text."""
+        """The console stores the URL encrypted; the text of a refusal names it."""
         from relay_core.notifier.webhook.notifier import WebhookConfig
 
         url = "https://example.com/hook/TOKEN"
-        response = httpx.Response(503, request=httpx.Request("POST", url))
+        response = receiver_answer(503, reason_phrase="Service Unavailable")
         with patch.dict("os.environ", {}, clear=True):
             stored = WebhookNotifier(
                 WebhookConfig(url=url, secret="s"), instance_label="n1",
@@ -472,7 +473,7 @@ class TestNotifyAlerter:
         for notifier, is_url_shown in ((stored, False), (from_env, True)):
             caplog.clear()
             mock_alert.reset_mock()
-            with patch("relay_core.notifier.webhook.notifier.httpx.post", return_value=response), \
+            with patch(POST_TO_RECEIVER, return_value=response), \
                  caplog.at_level("DEBUG"), pytest.raises(NotificationError):
                 notify(
                     [notifier], _SamplePayload(symbol="AAPL"), relay_id=_IBKR,
@@ -493,7 +494,6 @@ class TestNotifyAlerter:
         from relay_core.notifier.webhook.notifier import WebhookConfig
 
         url = "https://example.com/hook/TOKEN"
-        request = httpx.Request("POST", url)
         with patch.dict("os.environ", {}, clear=True):
             failing, working = (
                 WebhookNotifier(
@@ -502,9 +502,8 @@ class TestNotifyAlerter:
                 )
                 for notifier_id in ("id-failing", "id-working")
             )
-        with patch("relay_core.notifier.webhook.notifier.httpx.post", side_effect=[
-            httpx.Response(503, request=request), httpx.Response(503, request=request),
-            httpx.Response(200, request=request),
+        with patch(POST_TO_RECEIVER, side_effect=[
+            receiver_answer(503), receiver_answer(503), receiver_answer(200),
         ]), caplog.at_level("INFO"):
             notify(
                 [failing, working], _SamplePayload(symbol="AAPL"), relay_id=_IBKR,
@@ -525,13 +524,12 @@ class TestNotifyAlerter:
     ) -> None:
         from relay_core.notifier.webhook.notifier import WebhookConfig
 
-        request = httpx.Request("POST", "https://example.com/hook")
         with patch.dict("os.environ", {}, clear=True):
             notifier = WebhookNotifier(
                 WebhookConfig(url="https://example.com/hook", secret="s"), instance_label="_2",
             )
-        with patch("relay_core.notifier.webhook.notifier.httpx.post", side_effect=[
-            httpx.Response(200, request=request), httpx.ReadTimeout("timed out"),
+        with patch(POST_TO_RECEIVER, side_effect=[
+            receiver_answer(200), ExchangeTimeoutError("timed out"),
         ]), caplog.at_level("INFO"):
             notify([notifier], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
             with pytest.raises(NotificationError, match=r"^All notifiers failed: WebhookNotifier$"):
@@ -552,7 +550,7 @@ class TestNotifyAlerter:
             notifier = WebhookNotifier(
                 WebhookConfig(url="https://example.com/hook/TOKEN?k=SECRET", secret="s"),
             )
-        with patch("relay_core.notifier.webhook.notifier.httpx.post", side_effect=RuntimeError("boom")), \
+        with patch(POST_TO_RECEIVER, side_effect=RuntimeError("boom")), \
              pytest.raises(NotificationError):
             notify([notifier], _SamplePayload(symbol="AAPL"), relay_id=_IBKR)
 

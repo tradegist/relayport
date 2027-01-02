@@ -47,6 +47,10 @@ DEFAULT_KEEP_UNSENT_DAYS = 7
 
 # The whole of a direct send, the user's code included.
 DIRECT_SEND_LIMIT_S = 15.0
+# How long a dispatch waits for its owner's turn, for all its direct sends
+# together. It waits in a thread that polls, listens or serves the console, and
+# those are few: an owner with many dispatches at once must not hold them all.
+DIRECT_SEND_TURN_WAIT_S = 2.0
 # A direct send begins no write with less time left than this: one that is cut
 # off may have been written.
 MIN_DIRECT_WRITE_S = 5.0
@@ -146,15 +150,23 @@ class PartMustWaitError(Exception):
 
     For a turn that did not come, or a limit on writes: the part stays in
     the queue, nothing is counted against the notifier and nobody is told.
-    ``reached_limit`` is None for a turn. Raised before anything is sent, or
-    by ``write_part`` when the destination itself refuses because of a limit:
-    it then took nothing.
+    ``reached_limit`` is None for a turn. ``waits_for_code_turn``: the turn is
+    the one of the user's code, which other users' code holds, and not one of
+    the destination. Raised before anything is sent, or by ``write_part`` when
+    the destination itself refuses because of a limit: it then took nothing.
     """
 
-    def __init__(self, wait_s: float, *, reached_limit: WriteLimit | None = None) -> None:
+    def __init__(
+        self,
+        wait_s: float,
+        *,
+        reached_limit: WriteLimit | None = None,
+        waits_for_code_turn: bool = False,
+    ) -> None:
         super().__init__(f"The part must wait {wait_s:g} s")
         self.wait_s = wait_s
         self.reached_limit: WriteLimit | None = reached_limit
+        self.waits_for_code_turn = waits_for_code_turn
 
 
 class WritePlace(Protocol):

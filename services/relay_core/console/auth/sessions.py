@@ -25,6 +25,7 @@ from relay_core.console_db.sessions import (
     insert_session_if_password_unchanged,
 )
 from relay_core.console_db.users import UserId, get_user_by_sign_in_name
+from relay_core.request_text import encode_request_text
 
 from .passwords import hash_password, is_password_correct
 
@@ -44,7 +45,8 @@ def normalise_sign_in_name(sign_in_name: str) -> str:
 
 
 def _hash_token(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
+    # A token comes from a cookie: see ``encode_request_text``.
+    return hashlib.sha256(encode_request_text(token)).hexdigest()
 
 
 def create_session(

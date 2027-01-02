@@ -318,7 +318,7 @@ Up to six containers (debug, console and user code sandbox are optional), all bu
 - **`console`** — Optional [Web Console](#web-console) UI: a static bundle behind a file server, at `/console/`. Its API is served by `relays`. Runs only when `WEB_CONSOLE_ENABLED=true`.
 - **`user_code_sandbox`** — Optional. Runs the JavaScript that users write for the columns of a [Google Sheet notifier](#google-sheet-notifiers). That code is not trusted, so the container has no network, no secrets, a read-only file system and small limits on memory, CPU and processes; `relays` reaches it through a Unix socket. Runs only when the web console is on and `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET` are both set. After removing them, the container stays until `docker compose rm -sf user_code_sandbox` on the droplet.
 
-> **Delivery semantics.** <a name="delivery-semantics"></a> Delivery is **at-least-once**, never at-most-once. A fill is marked processed only _after_ the webhook succeeds (mark-after-notify) — the deliberate trade-off is that a genuinely failed delivery is retried rather than silently lost, so any failure the relay cannot distinguish from non-delivery produces a duplicate instead. The common trigger is a slow receiver: if your endpoint accepts the request but responds after the read timeout, the relay counts the attempt as failed and re-sends — each retry and each next-cycle re-send is a duplicate on your side. **Design your webhook consumer to be idempotent**: deduplicate on the `deliveryId` field / `X-Delivery-Id` header — identical across retries and re-sends of the same trades. Full checklist with code examples: [Handling Webhooks in Your Consumer](#handling-webhooks-in-your-consumer).
+> **Delivery semantics.** <a name="delivery-semantics"></a> Delivery is **at-least-once**, never at-most-once. A fill is marked processed only _after_ the webhook succeeds (mark-after-notify) — the deliberate trade-off is that a genuinely failed delivery is retried rather than silently lost, so any failure the relay cannot distinguish from non-delivery produces a duplicate instead. The common trigger is a slow receiver: if your endpoint accepts the request but has not answered 40 seconds after the relay began (10 of them to open the connection), the relay counts the attempt as failed and re-sends — each retry and each next-cycle re-send is a duplicate on your side. The 40 seconds cover the whole exchange, not each part of the answer. The relay needs only the status: it reads the body of an answer when the status is an error, and then its first 64 KB, as they come (it asks for an answer that is not compressed, and decompresses none). **Design your webhook consumer to be idempotent**: deduplicate on the `deliveryId` field / `X-Delivery-Id` header — identical across retries and re-sends of the same trades. Full checklist with code examples: [Handling Webhooks in Your Consumer](#handling-webhooks-in-your-consumer).
 
 ## Domains & HTTPS
 
@@ -337,6 +337,8 @@ Set `SITE_DOMAIN` and `API_TOKEN` in `.env` when you're ready for inbound access
    SITE_DOMAIN=trade.example.com
    ```
 3. Start the stack — Caddy will automatically obtain and renew the certificate.
+
+Caddy answers with `Strict-Transport-Security: max-age=31536000` for this host (not for its subdomains): after a first visit, a browser refuses plain HTTP for it for a year. It also removes the `Server` header of the services' answers. In shared mode the host project's Caddy answers instead, so add the two `header` lines of `infra/caddy/Caddyfile` to its site block by hand.
 
 > **Can I use just an IP address?** No. Let's Encrypt does not issue certificates for bare IP addresses.
 
@@ -359,8 +361,8 @@ Configuration is split across three environment files, plus a fourth that replac
 | Variable                            | Required | Default                 | Description                                                                                                                                                                                                                                                     |
 | ----------------------------------- | -------- | ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `SITE_DOMAIN`                       | Yes      | —                       | Domain for the relay API (see [Domains & HTTPS](#domains--https))                                                                                                                                                                                               |
-| `API_TOKEN`                         | Yes      | —                       | Bearer token for `/relays/*` endpoints (`openssl rand -hex 32`)                                                                                                                                                                                                 |
-| `MD_API_TOKEN`                      | Yes      | —                       | Bearer token for `/v1/market-data/*` endpoints (separate from `API_TOKEN`, `openssl rand -hex 32`)                                                                                                                                                              |
+| `API_TOKEN`                         | Yes      | —                       | Bearer token for `/relays/*` endpoints (`openssl rand -hex 32`). A deploy refuses one under 32 characters                                                                                                                                                       |
+| `MD_API_TOKEN`                      | Yes      | —                       | Bearer token for `/v1/market-data/*` endpoints (separate from `API_TOKEN`, `openssl rand -hex 32`). A deploy refuses one under 32 characters                                                                                                                    |
 | `RELAYS`                            | No       | —                       | Comma-separated relay adapters (e.g. `ibkr`, `ibkr,kraken`). Empty = API server only                                                                                                                                                                            |
 | `NOTIFIERS`                         | No       | —                       | Active notification backends (e.g. `webhook`). Empty = dry-run                                                                                                                                                                                                  |
 | `TARGET_WEBHOOK_URL`                | No       | —                       | Webhook endpoint (empty = log-only dry-run)                                                                                                                                                                                                                     |
@@ -373,7 +375,7 @@ Configuration is split across three environment files, plus a fourth that replac
 | `LISTENER_RETRY_DELAYS_S`           | No       | `60,300,900`            | Seconds before each listener retry of a send that failed with 5xx / timeout. A 4xx or exhausted retries drop the fills + alert. Relay override: `{RELAY}_LISTENER_RETRY_DELAYS_S`                                                                               |
 | `DEDUP_RETENTION_DAYS`              | No       | `90`                    | Days processed-fill dedup rows are kept (pruned at startup). A fill replayed after its row is pruned looks new                                                                                                                                                  |
 | `IBKR_LISTENER_EXEC_EVENTS_ENABLED` | No       | `false`                 | Enable `execDetailsEvent` webhooks (2x volume, lower latency)                                                                                                                                                                                                   |
-| `DEBUG_WEBHOOK_PATH`                | No       | —                       | Send every notifier to the debug inbox instead of its own destination (see [Debug Webhook Inbox](#debug-webhook-inbox))                                                                                                                                         |
+| `DEBUG_WEBHOOK_PATH`                | No       | —                       | Send every notifier to the debug inbox instead of its own destination (see [Debug Webhook Inbox](#debug-webhook-inbox)). It is the inbox's only protection: a deploy refuses one under 32 characters                                                            |
 | `MAX_DEBUG_WEBHOOK_PAYLOADS`        | No       | `100`                   | Max payloads stored in the debug inbox (hard max: 150, FIFO eviction)                                                                                                                                                                                           |
 | `FAKE_FILL_RELAYS`                  | No       | —                       | Development only. Relays loaded without their broker adapter, fed by `make fake-fill` (see [Trying notifiers with fake fills](#trying-notifiers-with-fake-fills)). Outside the local stack it requires `DEBUG_WEBHOOK_PATH`; a relay cannot also be in `RELAYS` |
 | `DEBUG_LOG_LEVEL`                   | No       | `INFO`                  | Set to `DEBUG` to include full payload+headers in `docker logs debug`                                                                                                                                                                                           |
@@ -652,7 +654,7 @@ If `TARGET_WEBHOOK_URL` is empty, the relay logs the payload to stdout (dry-run 
 
 ### Handling Webhooks in Your Consumer
 
-Process every incoming request in this order: **verify → dedupe → process → respond**. Verification comes first because the other steps trust the payload; respond within the relay's 30s read budget (acking only after processing is fine — see [Delivery semantics](#delivery-semantics)).
+Process every incoming request in this order: **verify → dedupe → process → respond**. Verification comes first because the other steps trust the payload; respond within 30 seconds of the connection (acking only after processing is fine — see [Delivery semantics](#delivery-semantics)).
 
 #### 1. Verify `X-Signature-256`
 
@@ -772,24 +774,26 @@ Upstream failures, unknown currencies, and missing API keys are isolated per-tra
 
 ### Debug Webhook Inbox
 
-To test webhook delivery without hitting production services, set `DEBUG_WEBHOOK_PATH` in `.env`:
+To test webhook delivery without hitting production services, set `DEBUG_WEBHOOK_PATH` in `.env`, to the output of `openssl rand -hex 16`:
 
 ```env
-DEBUG_WEBHOOK_PATH=abcdef
+DEBUG_WEBHOOK_PATH=0123456789abcdef0123456789abcdef
 #MAX_DEBUG_WEBHOOK_PAYLOADS=100
 #DEBUG_LOG_LEVEL=INFO
 ```
 
 This starts the `debug` container and reroutes all webhook delivery to an in-memory inbox at `/debug/webhook/<path>`. The real `TARGET_WEBHOOK_URL` is ignored while this is set.
 
+**The path is the only protection of the inbox.** It has no login, it is on the public domain, and whoever has the path reads every captured payload with its headers, the custom header of your real receiver included. So the path must be random, and `make sync` and `make deploy` refuse one under 32 characters. The local stack, which listens on this machine only, takes any path.
+
 **Inspect captured payloads:**
 
 ```bash
 # View all stored payloads
-curl -s https://trade.example.com/debug/webhook/abcdef | python3 -m json.tool
+curl -s https://trade.example.com/debug/webhook/0123456789abcdef0123456789abcdef | python3 -m json.tool
 
 # Clear the inbox
-curl -s -X DELETE https://trade.example.com/debug/webhook/abcdef
+curl -s -X DELETE https://trade.example.com/debug/webhook/0123456789abcdef0123456789abcdef
 ```
 
 **Stream payloads in real time** — set `DEBUG_LOG_LEVEL=DEBUG` and tail the container logs:
@@ -799,7 +803,7 @@ make logs S=debug
 # or: docker logs -f debug
 ```
 
-Payloads are logged at DEBUG level (full payload + headers). At INFO level (default), only a count summary is logged. Log rotation is aggressive (`max-size: 10k`) so sensitive data does not accumulate on disk.
+Payloads are logged at DEBUG level (full payload + headers). At INFO level (default), only a count summary is logged. Log rotation is aggressive (`max-size: 10k`) so sensitive data does not accumulate on disk; the other containers keep more (see [Live Logs](#live-logs)).
 
 To disable, remove or comment out `DEBUG_WEBHOOK_PATH` and run `make sync`. The container stops automatically (`DEBUG_REPLICAS=0`).
 
@@ -872,7 +876,7 @@ ALERT_REPORT_EMAIL_TO=ops@example.com
 - Attempt count and the underlying exception message — including the receiver's response body excerpt (e.g. `"You've exceeded your daily quota"`)
 - Timestamp and a CTA pointing the operator at logs
 
-For a notifier managed in the [Web Console](#web-console), the alert gives its name and id in place of the suffix, and only a short failure reason (`HTTP 503`, `ReadTimeout`): the full message contains the webhook URL, which the console keeps encrypted. The relay logs name the same id on every line about a delivery. Open `https://trade.example.com/console/notifiers/<id>` to see which notifier it is and where it sends.
+For a notifier managed in the [Web Console](#web-console), the alert gives its name and id in place of the suffix, and only a short failure reason (`HTTP 503`, `ExchangeTimeoutError`): the full message contains the webhook URL, which the console keeps encrypted. The relay logs name the same id on every line about a delivery. Open `https://trade.example.com/console/notifiers/<id>` to see which notifier it is and where it sends.
 
 **Listener drop alerts.** The IBKR/Kraken listener also emails when it drops fills instead of delivering them (see [Operational notes](#operational-notes)):
 
@@ -1057,7 +1061,7 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 - **Storing counts as delivering.** Once the trades are committed to the deliveries db, encrypted, the fills are marked processed, also when that notifier is the only one. If they cannot be committed, nothing is marked, the relay sends the fills again and the host gets an alert email.
 - **A worker writes them**, in parts of at most 25 trades, one part at a time per user. Users take turns, so one user's backlog, slow code or slow destination does not hold up another's trades by more than one part.
 - **A trade is deleted as soon as it is written.**
-- **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once, and so does **Try again now**, next to the last problem in the notifier's form. It waits up to 10 seconds for the try and then says what became of it. When a trade's time is up it is deleted and recorded as not delivered.
+- **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once, and so does **Try again now**, next to the last problem in the notifier's form. It waits up to 10 seconds for the try and then says what became of it. It can be asked 3 times a minute for one notifier, and it repairs nothing: a try that fails again is recorded like any other. When a trade's time is up it is deleted and recorded as not delivered.
 - **A paused notifier keeps the trades that already wait** until their time is up, and writes them if it is turned on again. Trades that arrive while it is paused are skipped. Deleting a notifier deletes its waiting trades.
 - **With 0 days no trade is stored** (in the console: **Save the trade and try again** turned off). [The last error of your code](#the-last-error-of-your-code) still is, unless you turn that off. The trades are sent directly, within 15 seconds, in the same parts of 25. If that fails and another notifier received them, this one never gets the rest; if it is the only notifier, the relay sends the fills again as it does for a webhook, without the trades that were written. A direct send does not wait for a limit either: over one it stops, and what follows is the same.
 - **At most 5,000 trades and 64 MB wait per user.** A payload is accepted whole while the user is below both; above, new trades are handled as with 0 days. The user gets an email from 4,000.
@@ -1098,7 +1102,7 @@ curl -s -X POST "$BASE/sandbox-code/preview" -b "$AUTH" \
 - `results` has one entry per trade, with its `cells` or an `error` (`message`, `line`). When the code fails as a whole, for instance because it does not parse, `results` is empty and the `error` is at the top.
 - At most 25 trades fit in one run. `leftOutTradeCount` says how many of the oldest did not.
 - **A trade can have several fills** (`fillCount`). `raw` is that of the first one, while the price, volume, cost and fee cover all of them.
-- A user can run one preview at a time and 20 per minute, and change the settings of their relays 20 times per minute.
+- A user can run one preview at a time and 20 per minute, and change the settings of their relays 20 times per minute. The previews of all users run one after the other, each user in turn: one that waits more than 12 seconds for its turn answers `503`, and can be sent again.
 
 ### Authentication
 
@@ -1108,7 +1112,7 @@ curl -s -X POST "$BASE/sandbox-code/preview" -b "$AUTH" \
 - A wrong user name and a wrong password get the same answer (`401`, "Invalid user name or password").
 - Every state-changing request (`POST`, `PATCH`, `DELETE`, including the login) must carry an `X-RelayPort-Console` header, with any value.
 - Sessions last `CONSOLE_SESSION_HOURS` (default 24) and survive relay restarts. A start with a changed `CONSOLE_PASSWORD` signs the admin out everywhere; changing only `CONSOLE_USER` does not.
-- Logins are throttled: 5 attempts per client in 15 minutes, then `429` with `Retry-After`. The relay also checks at most 2 passwords at a time; a burst beyond a short queue gets `429` too.
+- Logins are throttled: 5 failed attempts per client in 15 minutes, then `429` with `Retry-After`. A successful login forgets the failed ones, and a client has 20 logins in 15 minutes whatever their outcome. The relay also checks at most 2 passwords at a time, and one client has 2 of the places in its short queue; a burst beyond it gets `429` too.
 
 ### Google accounts
 
@@ -1219,8 +1223,9 @@ Google allows a project 300 writes and 300 reads a minute, and 60 of each per Go
 | Rows per user                                       | 1,000 an hour                                                                                                                             |
 | Writes, all users together                          | 250 a minute. Each comes with one read of the sheet's current name                                                                        |
 | Writes guaranteed to a user                         | 5 a minute, for each user with an enabled Google Sheet notifier (fewer when there are more than 50 such users). The rest is shared by all |
+| Test rows of a user without an enabled notifier     | From what is shared. When nothing is shared, as many as one more user would be guaranteed                                                 |
 | Writes per Google account                           | 50 a minute, whoever uses it. Users who connected the same account are guaranteed a part of it in the same way                            |
-| Other reads, such as the list of sheets in the form | 40 a minute, 8 per Google account                                                                                                         |
+| Other reads, such as the list of sheets in the form | 40 a minute, 8 per Google account, and 8 for the accounts of one user together                                                            |
 
 - **Over a limit, trades wait and are written later.** The list says **Waiting** and the form says which limit it is. **Try again now** checks the limit again: it does not go around it.
 - **A notifier with Save the trade and try again turned off cannot wait.** Over a limit, its trades are lost when another notifier received them, and are sent again by the relay when it is the only one.
@@ -1339,7 +1344,7 @@ The UI is a client of this API; you can call it directly. All routes are under `
 
 **A Google sign-in** starts with `{"purpose": "choose_spreadsheet"}`, optionally with the `connectionId` of the account to propose first, or with `{"purpose": "reconnect", "connectionId": "..."}`. Reconnecting needs no `fileId`: the relay checks the file of every notifier of the account. The `state` that Google returns starts with the `attemptId`, which is not a secret: a page uses it to recognise its own sign-in. An answer about Google is never cached, and never holds a token.
 
-**A test delivery** is a real, signed request to the destination, sent once with no retries and no alert email. Its payload has the normal shape with `"data": []` and one entry in `errors` saying it is a test, so a receiver that books trades has nothing to book. A Google Sheet gets one row with a text that says so. The response is always `200` with `{"ok": true|false, "detail": "...", "durationMs": 21}`.
+**A test delivery** is a real, signed request to the destination, sent once with no retries and no alert email. Its payload has the normal shape with `"data": []` and one entry in `errors` saying it is a test, so a receiver that books trades has nothing to book. A Google Sheet gets one row with a text that says so. A user has one test of a webhook at a time: a second one while the first waits for its receiver gets `429`. Otherwise the response is always `200` with `{"ok": true|false, "detail": "...", "durationMs": 21}`.
 
 ### Example
 
@@ -1678,6 +1683,8 @@ make logs ENV=local          # local relays
 make logs S=debug ENV=local  # local debug inbox
 ```
 
+Each container keeps at most five log files of 10 MB (`x-log-limits` in `docker-compose.yml`), and the debug inbox 10 kB, so the logs reach back only that far and cannot fill the disk, which also holds the databases. A limit applies when a container is created: from the next deploy.
+
 ## Post-Deploy Sanity Check
 
 After `make sync LOCAL_FILES=1` and `make deploy`, the CLI runs a best-effort sanity check that SSHes into the droplet, captures `docker compose ps` and recent logs (`docker compose logs --since 5m --tail 100` — `--tail` is per service, total capped at 50,000 characters before sending), then pipes the captured text via stdin to the local `claude` CLI for summarization into a one-line `[GREEN|YELLOW|RED]` verdict. Claude runs as a pure text summarizer (no tool access) — SSH/docker invocation happens from Python, so there's no agent-driven shell execution.
@@ -1693,8 +1700,12 @@ make sanity-check-deployment
 ## Security
 
 - Firewall restricts SSH (22) to the deployer's IP only
-- HTTP/HTTPS open (Caddy auto-redirects HTTP → HTTPS)
+- HTTP/HTTPS open (Caddy auto-redirects HTTP → HTTPS, and tells browsers to use HTTPS only for a year: `Strict-Transport-Security`, for the site's host only)
+- The two API tokens and the path of the debug inbox must have 32 characters or more: `make sync` and `make deploy` refuse shorter ones
+- The answers of the services do not say what runs them (no `Server` header through Caddy)
+- Every container's log has a size limit, and every image is named by its version and digest
 - Webhook payloads are HMAC-SHA256 signed
+- A webhook's receiver has 40 seconds for the whole exchange, and at most 64 KB of an error answer are read
 - Web console (opt-in): password login, server-side sessions, throttled logins, secrets that are write-only and encrypted at rest, and a UI served with a strict Content-Security-Policy (no third-party origins)
 - Code that users write runs in a container of its own, without network, secrets or a writable disk
 - No credentials stored in the repository

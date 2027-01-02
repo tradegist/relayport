@@ -19,7 +19,10 @@ from relay_core.deliveries.recorder import (
     PausedNotifier,
     open_delivery_recorder,
 )
-from relay_core.deliveries.trade_queue.alerts import tell_host_trades_were_not_queued
+from relay_core.deliveries.trade_queue.alerts import (
+    alert_owner,
+    tell_host_trades_were_not_queued,
+)
 from relay_core.deliveries.trade_queue.queueing import (
     DispatchedTrades,
     NotifierToQueue,
@@ -37,7 +40,12 @@ from .base import BaseNotifier, EnvBuildableNotifier, NotifierSendError, describ
 from .debug_inbox import debug_webhook_url
 from .direct_send import send_directly
 from .models import WebhookPayloadTrades
-from .queued_notifier import QueuedNotifier, QueuedSendError, SendKind
+from .queued_notifier import (
+    DIRECT_SEND_TURN_WAIT_S,
+    QueuedNotifier,
+    QueuedSendError,
+    SendKind,
+)
 from .webhook.notifier import WebhookNotifier
 
 log = logging.getLogger("notifier")
@@ -347,20 +355,24 @@ def _alert_failure(
     *,
     relay_id: RelayId | None,
     attempts: int,
+    owner_id: OwnerId | None,
 ) -> None:
-    """Email the operator about a failed notifier. Never raises."""
+    """Email the operator about a failed notifier. Never raises.
+
+    With *owner_id*, the owner of the notifier is told instead, as the trade
+    queue tells them: the operator is not emailed about another user's failure.
+    It has no default, so that no caller leaves it out without deciding.
+    """
     notifier_name = type(notifier).__name__
     instance = notifier.instance_label or "-"
     try:
-        send_alert(
-            subject=_format_alert_subject(notifier_name, exc, relay_id),
-            body=_format_alert_body(
-                notifier, exc,
-                relay_id=relay_id,
-                attempts=attempts,
-            ),
-            key=f"{notifier_name}:{relay_id or '-'}:{instance}",
-        )
+        subject = _format_alert_subject(notifier_name, exc, relay_id)
+        body = _format_alert_body(notifier, exc, relay_id=relay_id, attempts=attempts)
+        key = f"{notifier_name}:{relay_id or '-'}:{instance}"
+        if owner_id is None:
+            send_alert(subject=subject, body=body, key=key)
+        else:
+            alert_owner(owner_id, subject=subject, body=body, key=key)
     except Exception:
         log.exception(
             "send_alert raised — suppressing to preserve notify contract",
@@ -594,6 +606,8 @@ def _send_or_queue(
     succeeded = 0
     is_full = trade_queue.is_full()
     to_queue: list[QueuedNotifier[object]] = []
+    # One wait for the owner's turn, whatever the number of direct sends.
+    turn_wait_ends_at = time.monotonic() + DIRECT_SEND_TURN_WAIT_S
     for notifier in queued_notifiers:
         if notifier.keep_unsent_days > 0 and not is_full:
             to_queue.append(notifier)
@@ -614,7 +628,10 @@ def _send_or_queue(
                 "The trade queue of notifier %s's owner is full — sent directly, not kept",
                 describe_notifier(notifier),
             )
-        outcome = send_directly(notifier, payload, trade_queue, owner_id=notifier.owner_id)
+        outcome = send_directly(
+            notifier, payload, trade_queue,
+            owner_id=notifier.owner_id, turn_wait_ends_at=turn_wait_ends_at,
+        )
         if isinstance(outcome, Exception):
             failed.append((notifier, outcome, 1))
             if _met_a_limit(outcome):
@@ -629,7 +646,10 @@ def _send_or_queue(
                 describe_notifier(notifier), _describe_failure(notifier, outcome),
             )
             if not outcome.is_reported:
-                _alert_failure(notifier, outcome, relay_id=relay_id, attempts=1)
+                _alert_failure(
+                    notifier, outcome,
+                    relay_id=relay_id, attempts=1, owner_id=notifier.owner_id,
+                )
             continue
         succeeded += 1
         # A delivery that is already handled keeps its row: recording
@@ -720,6 +740,9 @@ def _dispatch(
         failed.append((notifier, last_exc, attempts_made))
         _alert_failure(
             notifier, last_exc, relay_id=relay_id, attempts=attempts_made,
+            # The host, for the webhook of any owner: what users are emailed about a
+            # webhook is built with registration.
+            owner_id=None,
         )
 
     if queued_notifiers:
@@ -770,7 +793,10 @@ def _dispatch(
         if _met_a_limit(exc):
             # Another notifier has these trades, so nobody sends them again:
             # the ones the limit stopped are lost for this notifier.
-            _alert_failure(notifier, exc, relay_id=relay_id, attempts=attempts_made)
+            _alert_failure(
+                notifier, exc, relay_id=relay_id, attempts=attempts_made,
+                owner_id=notifier.owner_id,
+            )
 
     names = ", ".join(name for name, _ in failures)
     if recorder is None:

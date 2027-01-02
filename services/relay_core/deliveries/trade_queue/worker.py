@@ -143,6 +143,38 @@ class OwnerTurnLog:
             return self._last_answer_at.get(owner_id, self._started_at)
 
 
+class ThreadWakes:
+    """Wakes the threads that wait for work, one for each thing to do.
+
+    A thread that is woken reads every due delivery, so a new delivery wakes
+    one thread and not all of them. A wake that no thread waited for is kept
+    for the next one that would wait, up to one for each thread.
+    """
+
+    def __init__(self, thread_count: int) -> None:
+        self._thread_count = thread_count
+        self._changed = threading.Condition()
+        self._pending_count = 0
+
+    def wake_one(self) -> None:
+        with self._changed:
+            self._pending_count = min(self._pending_count + 1, self._thread_count)
+            self._changed.notify()
+
+    def wake_all(self) -> None:
+        with self._changed:
+            self._pending_count = self._thread_count
+            self._changed.notify_all()
+
+    def wait(self, limit_s: float) -> bool:
+        """Wait for a wake, for *limit_s* at most, and take it. False when none came."""
+        with self._changed:
+            was_woken = self._changed.wait_for(lambda: self._pending_count > 0, timeout=limit_s)
+            if was_woken:
+                self._pending_count -= 1
+            return was_woken
+
+
 class TradeQueueWorker:
     """Writes the waiting trades (see the module docstring)."""
 
@@ -168,7 +200,7 @@ class TradeQueueWorker:
         self._turn_count = 0
         self._last_turn_of_owner: dict[OwnerId, int] = {}
         self._last_turn_of_notifier: dict[tuple[OwnerId, str], int] = {}
-        self._wake = threading.Event()
+        self._wakes = ThreadWakes(thread_count)
         self._is_stopping = threading.Event()
         self._threads: list[threading.Thread] = []
 
@@ -189,7 +221,7 @@ class TradeQueueWorker:
 
     def wake(self) -> None:
         """Have a thread look for due trades now."""
-        self._wake.set()
+        self._wakes.wake_one()
 
     def stop(self, wait_s: float) -> bool:
         """Begin no new write, and wait up to *wait_s* for those going on.
@@ -198,7 +230,7 @@ class TradeQueueWorker:
         going on when the process ends is handled like a crash.
         """
         self._is_stopping.set()
-        self._wake.set()
+        self._wakes.wake_all()
         ends_at = time.monotonic() + wait_s
         for thread in self._threads:
             thread.join(max(ends_at - time.monotonic(), 0))
@@ -213,12 +245,7 @@ class TradeQueueWorker:
                 log.error("Trade queue: a look for due trades failed (%s)", type(exc).__name__)
                 did_work = False
             if not did_work:
-                self._wake.wait(self._time_to_next_look_s())
-                self._wake.clear()
-                if self._is_stopping.is_set():
-                    # The wake of ``stop`` is for every thread: one that was
-                    # looking when this one cleared it has not seen it yet.
-                    self._wake.set()
+                self._wakes.wait(self._time_to_next_look_s())
 
     def _time_to_next_look_s(self) -> float:
         """How long to wait when nothing is due: less when a turn or a limit ends sooner."""
@@ -244,11 +271,15 @@ class TradeQueueWorker:
             return self._take_turn()
 
     def _take_turn(self) -> bool:
-        due = self._claim_owner()
-        if due is None:
+        claim = self._claim_owner()
+        if claim is None:
             return False
-        # Another thread can serve another owner meanwhile.
-        self._wake.set()
+        due, is_another_owner_due = claim
+        if is_another_owner_due:
+            # Another thread can serve that owner meanwhile. Only then: a thread
+            # that is woken looks at every due delivery, and finds nothing to do
+            # when this owner is the only one.
+            self.wake()
         try:
             self._serve(due)
         except Exception as exc:
@@ -263,11 +294,15 @@ class TradeQueueWorker:
                 self._busy_owner_ids.discard(due.owner_id)
         return True
 
-    def _claim_owner(self) -> DueNotifier | None:
+    def _claim_owner(self) -> tuple[DueNotifier, bool] | None:
         """Pick the due notifier whose owner was served longest ago, and claim that owner.
 
+        Returns it, and whether another owner is due that no thread works for.
         The claim is in memory, and only keeps two threads from working for
         one owner. What keeps a part from being sent twice is ``begin_send``.
+
+        On a frequent path: every turn of every thread reads each due
+        delivery here, once, while holding the lock of the claims.
         """
         with self._claim_lock:
             with connect() as conn:
@@ -286,7 +321,10 @@ class TradeQueueWorker:
             self._turn_count += 1
             self._last_turn_of_owner[chosen.owner_id] = self._turn_count
             self._last_turn_of_notifier[(chosen.owner_id, chosen.notifier_id)] = self._turn_count
-            return chosen
+            is_another_owner_due = any(
+                notifier.owner_id != chosen.owner_id for notifier in candidates
+            )
+            return chosen, is_another_owner_due
 
     def _hold_after_unexpected_error(self, due: DueNotifier) -> None:
         """Keep a notifier whose turn failed from being claimed again at once.

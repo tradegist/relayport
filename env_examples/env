@@ -1,6 +1,7 @@
 # ── Market data service ───────────────────────────────────────────────
 
-# Bearer token for /v1/market-data/* endpoints (generate with: openssl rand -hex 32)
+# Bearer token for /v1/market-data/* endpoints (generate with: openssl rand -hex 32).
+# A deploy refuses one under 32 characters.
 MD_API_TOKEN=your_md_api_token
 
 # ── Domains & API ────────────────────────────────────────────────────
@@ -8,7 +9,8 @@ MD_API_TOKEN=your_md_api_token
 # DNS A record must point to droplet IP.
 SITE_DOMAIN=trade.example.com
 
-# Bearer token for /relays/\* endpoints (generate with: openssl rand -hex 32)
+# Bearer token for /relays/\* endpoints (generate with: openssl rand -hex 32).
+# A deploy refuses one under 32 characters.
 API_TOKEN=your_api_token
 
 # Docker network name for cross-project communication on the same droplet.
@@ -33,7 +35,9 @@ WEBHOOK_SECRET=your_hmac_secret_key
 # all webhooks to an in-memory inbox at /debug/webhook/<path>.
 # View captured payloads via GET, clear via DELETE.
 # The debug container starts automatically when this is set.
-#DEBUG_WEBHOOK_PATH=abcdef
+# The path is the inbox's only protection: 32 random characters or more
+# (generate with: openssl rand -hex 16). A deploy refuses a shorter one.
+#DEBUG_WEBHOOK_PATH=replace_with_32_random_characters
 #MAX_DEBUG_WEBHOOK_PAYLOADS=100
 #DEBUG_LOG_LEVEL=INFO
 

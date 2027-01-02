@@ -1220,6 +1220,17 @@ class TestFailingTowardsAPause(_StoreTestCase):
         self._fail(try_round=1)
         self.assertEqual(self._times(), (NOW, NOW, None))
 
+    def test_failure_of_an_attempt_that_began_before_a_requested_try_counts(self) -> None:
+        """A request repairs nothing, so the attempt under way is the try that was asked for."""
+        self.queue_store.try_at_once("q1", now=NOW, unless_send_unanswered=True)
+        self._fail(try_round=0)
+        self.assertEqual(self._times(), (NOW, NOW, None))
+        recorded = self.queue_store.record_notifier_failure(
+            "q1", hold_cause="code", try_round=0, now=NOW,
+        )
+        self.assertIsNotNone(recorded)
+        self.assertEqual(self.queue_store.get_notifier_state("q1").held_until, NOW + 60)
+
     def test_save_forgets_the_last_failure_only_and_a_request_nothing(self) -> None:
         self._fail()
         self.queue_store.set_pause_warning_due_since("q1", NOW + 5)

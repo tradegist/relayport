@@ -9,7 +9,7 @@ import shlex
 import subprocess
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
@@ -67,6 +67,7 @@ const fs = require("node:fs");
 const read = (pid, file) => fs.readFileSync(`/proc/${pid}/${file}`, "utf8");
 const describe = (pid) => ({
   pid: Number(pid),
+  command: read(pid, "cmdline").split("\\0").filter(Boolean),
   status: Object.fromEntries(read(pid, "status").trim().split("\\n").map((l) => l.split(/:\\s*/))),
   environment: read(pid, "environ").split("\\0").filter(Boolean),
   oomScoreAdj: Number(read(pid, "oom_score_adj")),
@@ -144,10 +145,18 @@ class UserCodeSandbox:
         reply = self.start(code, trades=trades, kind=kind, deadline_s=deadline_s)
         return reply.result(timeout=deadline_s + 10)
 
-    def node(self, script: str, *, user: str = _ESCAPED_CODE_USER, check: bool = True) -> str:
-        """Run *script* with Node in the container, as code that escaped the engine could."""
+    def node(
+        self, script: str, *, user: str = _ESCAPED_CODE_USER, check: bool = True,
+        node_options: Sequence[str] = (),
+    ) -> str:
+        """Run *script* with Node in the container, as code that escaped the engine could.
+
+        Without *node_options* it has none of the options of a run: it is then
+        code that escaped Node's own restrictions too.
+        """
         return _docker(
-            "exec", "-u", user, self.container_id, "node", "-e", script, check=check,
+            "exec", "-u", user, self.container_id, "node", *node_options, "-e", script,
+            check=check,
         ).strip()
 
     def client_shell(self, command: str) -> subprocess.CompletedProcess[str]:

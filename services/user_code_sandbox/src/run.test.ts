@@ -34,6 +34,26 @@ void it("gives back the memory of an engine before the next trade", async (t) =>
   assert.ok(givenBack >= 3, `only ${givenBack} of 5 engine memories were given back`);
 });
 
+describe("a check", () => {
+  it("parses the code and runs nothing", async () => {
+    const line = 'check {"code":"return [1]","contexts":[]}';
+    assert.deepEqual(await answerRequest(Buffer.from(line)), { results: [] });
+  });
+
+  it("says why code cannot be read", async () => {
+    const reply = await answerRequest(Buffer.from('check {"code":"return [","contexts":[]}'));
+    assert.ok("error" in reply);
+    assert.equal(reply.error.code, "syntax_error");
+  });
+
+  it("is refused with a trade: it has its turn before the previews", async () => {
+    const reply = await answerRequest(Buffer.from('check {"code":"return [1]","contexts":[{}]}'));
+    assert.ok("error" in reply);
+    assert.equal(reply.error.code, "invalid_request");
+    assert.match(reply.error.message, /no contexts/);
+  });
+});
+
 describe("a request that is not valid", () => {
   const request = (fields: object): string =>
     `delivery ${JSON.stringify({ code: "return [1]", contexts: [], ...fields })}`;

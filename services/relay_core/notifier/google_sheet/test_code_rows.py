@@ -15,6 +15,7 @@ from relay_core.deliveries.trade_queue.test_support import (
 from relay_core.notifier.google_sheet.code_rows import build_rows
 from relay_core.notifier.google_sheet.test_support import CELL, CODE, FakeCodeRuns
 from relay_core.notifier.queued_notifier import (
+    OUT_OF_TIME_REASON,
     FailureCause,
     PartMustWaitError,
     QueuedSendError,
@@ -142,24 +143,40 @@ class TestBuildRows(QueueTestCase):
 
     def test_no_turn_is_not_a_failure(self) -> None:
         self.code_runs.errors = [SandboxBusyError("busy")]
-        with self.assertRaises(PartMustWaitError):
+        with self.assertRaises(PartMustWaitError) as busy:
             self._build()
         with DELIVERY_CODE_TURNS.take_turn(OWNER, wait_limit_s=1), \
-             self.assertRaises(PartMustWaitError):
+             self.assertRaises(PartMustWaitError) as no_turn:
             self._build(limit_s=0.05)
+        # A direct send tells its owner that the code of others was the cause.
+        self.assertTrue(busy.exception.waits_for_code_turn)
+        self.assertTrue(no_turn.exception.waits_for_code_turn)
 
-    def test_direct_send_waits_half_of_its_time_for_the_turn(self) -> None:
+    def test_limited_run_waits_for_its_turn_as_long_as_another_users_run_can_last(self) -> None:
         with patch(
             "relay_core.notifier.google_sheet.code_rows.run_code_for_delivery",
             side_effect=SandboxBusyError("busy"),
         ) as run:
-            for limit_s in (8.0, None):
+            for limit_s in (10.0, 3.0, None):
                 with self.assertRaises(PartMustWaitError):
                     self._build(limit_s=limit_s)
         self.assertEqual(
             [(call.kwargs["turn_wait_limit_s"], call.kwargs["total_limit_s"])
              for call in run.call_args_list],
-            [(4.0, 8.0), (30.0, None)],
+            # All but the 2 seconds the run keeps, and half of a short time.
+            [(8.0, 10.0), (1.5, 3.0), (30.0, None)],
+        )
+
+    def test_limited_run_that_is_cut_off_is_out_of_time_and_not_a_failure_of_the_server(
+        self,
+    ) -> None:
+        self.code_runs.errors = [SandboxTooSlowError("slow")]
+        with self.assertRaises(QueuedSendError) as raised:
+            self._build(limit_s=8.0)
+        failure = raised.exception
+        self.assertEqual(
+            (failure.outcome, failure.cause, failure.reason, failure.counts_towards_pause),
+            ("not_sent", "destination", OUT_OF_TIME_REASON, False),
         )
 
     def test_run_with_a_row_missing_writes_nothing(self) -> None:

@@ -1,12 +1,15 @@
-/** One run at a time, deliveries before previews. */
+/** One run at a time: deliveries first, then the checks of a save, then previews. */
 
 import type { RunKind } from "./protocol.ts";
 
 type Job = () => Promise<void>;
 
+/** Whose turn comes first. */
+const KINDS_IN_ORDER: readonly RunKind[] = ["delivery", "check", "preview"];
+
 export class RunQueue {
   readonly #limits: Record<RunKind, number>;
-  readonly #waiting: Record<RunKind, Job[]> = { delivery: [], preview: [] };
+  readonly #waiting: Record<RunKind, Job[]> = { delivery: [], check: [], preview: [] };
   #isRunning = false;
 
   constructor(limits: Record<RunKind, number>) {
@@ -30,7 +33,8 @@ export class RunQueue {
 
   async #runNext(): Promise<void> {
     if (this.#isRunning) return;
-    const job = this.#waiting.delivery.shift() ?? this.#waiting.preview.shift();
+    const kind = KINDS_IN_ORDER.find((waitingKind) => this.#waiting[waitingKind].length > 0);
+    const job = kind && this.#waiting[kind].shift();
     if (!job) return;
     this.#isRunning = true;
     try {
