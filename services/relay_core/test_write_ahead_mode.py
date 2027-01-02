@@ -7,6 +7,7 @@ import threading
 import unittest
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from relay_core import dedup
 from relay_core.console_db import connection as console_db
@@ -63,6 +64,20 @@ class TestSwitchToWriteAheadMode(unittest.TestCase):
         statements: list[str] = []
         conn.set_trace_callback(statements.append)
         with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+            switch_to_write_ahead_mode(conn)
+        self.assertEqual(len(statements), 1)
+
+    def test_error_without_a_code_is_not_tried_again(self) -> None:
+        statements: list[str] = []
+
+        class _FailsWithoutCode(sqlite3.Connection):
+            def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+                statements.append(sql)
+                raise sqlite3.OperationalError("database is locked")
+
+        conn = sqlite3.connect(str(self.path), factory=_FailsWithoutCode)
+        self.addCleanup(conn.close)
+        with self.assertRaisesRegex(sqlite3.OperationalError, "locked"):
             switch_to_write_ahead_mode(conn)
         self.assertEqual(len(statements), 1)
 

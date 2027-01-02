@@ -92,12 +92,13 @@ class TestOpenVersionedDb(_TempDirTestCase):
 
     def test_file_that_another_connection_creates_after_its_version_was_read(self) -> None:
         read_version = versioned_db._read_schema_version
-        others: list[sqlite3.Connection] = []
+        has_let_another_create = False
 
         def read_then_let_another_create(conn: sqlite3.Connection) -> int:
+            nonlocal has_let_another_create
             version = read_version(conn)
-            if not others:
-                others.append(conn)
+            if not has_let_another_create:
+                has_let_another_create = True
                 self._open()
             return version
 

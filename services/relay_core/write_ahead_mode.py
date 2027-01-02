@@ -10,6 +10,15 @@ _RETRY_INTERVAL_S = 0.01
 _PRIMARY_CODE_MASK = 0xFF
 
 
+def _is_locked_error(exc: sqlite3.OperationalError) -> bool:
+    """Whether SQLite refused because the file is locked.
+
+    An error that SQLite did not raise itself carries no code, and is not one.
+    """
+    code: int | None = getattr(exc, "sqlite_errorcode", None)
+    return code is not None and code & _PRIMARY_CODE_MASK == sqlite3.SQLITE_BUSY
+
+
 def switch_to_write_ahead_mode(
     conn: sqlite3.Connection, *, wait_limit_s: float = SWITCH_WAIT_LIMIT_S,
 ) -> None:
@@ -20,6 +29,9 @@ def switch_to_write_ahead_mode(
     once, SQLite can refuse all but one at once with "database is locked",
     whatever their ``timeout``: it does not wait where two could wait for each
     other. So the switch is tried again here.
+
+    Called on every connection open of the console db, the deliveries db and
+    the dedup db.
 
     Blocks the calling thread. No transaction may be open on *conn*.
 
@@ -33,7 +45,6 @@ def switch_to_write_ahead_mode(
             conn.execute("PRAGMA journal_mode=WAL")
             return
         except sqlite3.OperationalError as exc:
-            is_locked = exc.sqlite_errorcode & _PRIMARY_CODE_MASK == sqlite3.SQLITE_BUSY
-            if not is_locked or time.monotonic() >= deadline:
+            if not _is_locked_error(exc) or time.monotonic() >= deadline:
                 raise
         time.sleep(_RETRY_INTERVAL_S)

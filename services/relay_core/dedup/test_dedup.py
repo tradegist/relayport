@@ -438,6 +438,46 @@ class TestInitDbMigration(unittest.TestCase):
             assert not any("ALTER TABLE" in s for s in statements)
 
 
+class TestInitDbFailure(unittest.TestCase):
+    def test_open_that_fails_closes_its_connection(self) -> None:
+        failing_statements = {
+            "the switch to write-ahead mode": "PRAGMA journal_mode",
+            "the table": "CREATE TABLE",
+            "the read of the columns": "PRAGMA table_info",
+        }
+        for step, failing_statement in failing_statements.items():
+            with self.subTest(fails=step):
+                conn = self._open_with_failing_statement(failing_statement)
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    conn.execute("SELECT 1")
+
+    def _open_with_failing_statement(self, failing_statement: str) -> sqlite3.Connection:
+        """Have ``init_db`` fail at one statement, and return the connection it opened."""
+        class _FailsAtOneStatement(sqlite3.Connection):
+            def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+                if failing_statement in sql:
+                    raise sqlite3.OperationalError("disk I/O error")
+                return super().execute(sql, *args)
+
+        opened: list[sqlite3.Connection] = []
+        real_connect = sqlite3.connect
+
+        def failing_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+            conn: sqlite3.Connection = real_connect(
+                *args, factory=_FailsAtOneStatement, **kwargs,
+            )
+            opened.append(conn)
+            self.addCleanup(conn.close)
+            return conn
+
+        with tempfile.TemporaryDirectory() as tmp, \
+             unittest.mock.patch("sqlite3.connect", side_effect=failing_connect), \
+             self.assertRaisesRegex(sqlite3.OperationalError, "disk I/O error"):
+            init_db(Path(tmp) / "fills.db")
+        self.assertEqual(len(opened), 1)
+        return opened[0]
+
+
 class TestRecentlyProcessedTimeBoundary(unittest.TestCase):
     """Boundary behaviour around the ``within_seconds`` window."""
 
