@@ -64,13 +64,14 @@ describe("runInOwnProcess", () => {
     );
   });
 
-  it("lets the process start no other, write no file and reach no network", async () => {
+  // The network is not tried here: these tests also run on a Node whose permission model does
+  // not cover it. The container's tests do (tests/e2e/test_container.py).
+  it("lets the process start no other and no thread, and read or write no file", async () => {
     const reply = await runScript(`
       const tries = {
         process: async () => (await import("node:child_process")).execFileSync("true"),
         write: async () => (await import("node:fs")).writeFileSync("/tmp/left-behind", "x"),
         read: async () => (await import("node:fs")).readFileSync("/etc/hosts"),
-        network: () => fetch("http://127.0.0.1:9"),
         worker: async () => new (await import("node:worker_threads")).Worker("1", { eval: true }),
       };
       const codes = {};
@@ -80,10 +81,12 @@ describe("runInOwnProcess", () => {
       console.log(JSON.stringify({ results: [codes] }));
     `);
     const [codes] = reply.results as Record<string, string>[];
-    assert.ok(codes);
-    for (const [name, code] of Object.entries(codes)) {
-      assert.equal(code, "ERR_ACCESS_DENIED", name);
-    }
+    assert.deepEqual(codes, {
+      process: "ERR_ACCESS_DENIED",
+      write: "ERR_ACCESS_DENIED",
+      read: "ERR_ACCESS_DENIED",
+      worker: "ERR_ACCESS_DENIED",
+    });
   });
 
   it("kills a process that is over its time, and resolves once it is gone", async () => {

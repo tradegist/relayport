@@ -41,6 +41,36 @@ def test_no_network(sandbox: UserCodeSandbox) -> None:
     assert set(codes.split()) <= {"ENETUNREACH", "EAI_AGAIN", "ENOTFOUND"}, codes
 
 
+_NETWORK_USES = {
+    "connect": 'net.connect(9, "127.0.0.1").on("connect", allowed).on("error", refused)',
+    "listen": 'net.createServer().on("error", refused).listen(0, "127.0.0.1", allowed)',
+    "send a datagram": (
+        'dgram.createSocket("udp4").on("error", refused)'
+        '.send("x", 9, "127.0.0.1", (error) => (error ? refused(error) : allowed()))'
+    ),
+    "look a name up": 'dns.lookup("localhost", (error) => (error ? refused(error) : allowed()))',
+}
+
+
+@pytest.mark.parametrize("use", list(_NETWORK_USES.values()), ids=list(_NETWORK_USES))
+def test_node_refuses_the_network_to_a_run(
+    sandbox: UserCodeSandbox, processes: dict[str, Any], use: str,
+) -> None:
+    """Code that escaped the engine, and not Node, cannot use the loopback interface either."""
+    # The options that the process of a run really has: between Node and its file.
+    node_options = processes["run"]["command"][1:-1]
+    assert "--permission" in node_options, node_options
+    script = f"""
+        const allowed = () => {{ console.log("allowed"); process.exit() }};
+        const refused = (error) => {{ console.log(error.code); process.exit() }};
+        process.on("uncaughtException", refused);
+        {use};
+    """
+    assert sandbox.node(script, node_options=node_options) == "ERR_ACCESS_DENIED"
+    # The same use is not refused without the options: it is they that refuse.
+    assert sandbox.node(script) != "ERR_ACCESS_DENIED"
+
+
 def test_run_is_not_root(processes: dict[str, Any]) -> None:
     status = processes["run"]["status"]
     [user] = set(status["Uid"].split())
