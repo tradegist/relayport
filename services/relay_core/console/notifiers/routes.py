@@ -92,7 +92,7 @@ from .checks import (
     patch_for_test,
 )
 from .conversion import apply_patch, record_from_create, to_view
-from .delivery_tester import send_test
+from .delivery_tester import run_webhook_test, send_test
 from .google_sheet_checks import (
     enforce_change_limit,
     enforce_requested_try_limit,
@@ -479,7 +479,7 @@ async def _run_test(state: ConsoleState, record: NotifierRecord) -> NotifierTest
     relay = _find_test_payload_relay(state, record)
     match record:
         case WebhookRecord():
-            return await asyncio.to_thread(send_test, record, *relay)
+            return await run_webhook_test(state.webhook_tests, record, *relay)
         case GoogleSheetRecord():
             enforce_change_limit(state, record.owner_id)
             return await run_google_call(state, record.owner_id, send_test, record, *relay)

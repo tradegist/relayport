@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from yarl import URL
 
 from relay_core.console.test_support import PASSWORD
 from relay_core.routes import start_api_server
@@ -31,6 +32,38 @@ class TestPathOnlyAccessLogger(unittest.IsolatedAsyncioTestCase):
         self.assertIn("GET /console/google/return 200 ", line)
         self.assertNotIn("secret", line)
         self.assertNotIn("trade.example.com", line)
+
+    async def test_long_path_is_cut(self) -> None:
+        """Whoever sends a request chooses the length of its path, and of the line."""
+        async def handle(_: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        app = web.Application()
+        app.router.add_get("/console/{tail:.*}", handle)
+        with self.assertLogs("aiohttp.access", logging.INFO) as logs:
+            server = TestServer(app)
+            await server.start_server(access_log_class=PathOnlyAccessLogger)
+            async with TestClient(server) as client:
+                await client.get("/console/" + "a" * 7991)
+        (line,) = logs.output
+        self.assertIn("GET /console/" + "a" * 191 + "… (8000 characters) 200 ", line)
+        self.assertLess(len(line), 300)
+
+    async def test_path_is_logged_as_it_was_sent(self) -> None:
+        """Decoded, a line break in a path would begin a line of its own in the log."""
+        async def handle(_: web.Request) -> web.Response:
+            return web.Response(text="ok")
+
+        app = web.Application()
+        app.router.add_get("/console/{tail:.*}", handle)
+        with self.assertLogs("aiohttp.access", logging.INFO) as logs:
+            server = TestServer(app)
+            await server.start_server(access_log_class=PathOnlyAccessLogger)
+            async with TestClient(server) as client:
+                await client.get(URL("/console/x%0A2027-01-01%20[INFO]%20made%20up", encoded=True))
+        (line,) = logs.output
+        self.assertIn("GET /console/x%0A2027-01-01", line)
+        self.assertNotIn("\n", line)
 
 
 class TestAccessLoggerOfTheServer(unittest.IsolatedAsyncioTestCase):

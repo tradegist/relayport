@@ -216,6 +216,51 @@ class TestPreSyncHookWithTheWebConsoleOn(unittest.TestCase):
         die.assert_not_called()
 
 
+class TestPreSyncHookRefusesSecretsThatCouldBeGuessed(unittest.TestCase):
+    """Nothing slows down whoever tries tokens or debug inbox paths against the droplet."""
+
+    _LONG = "0123456789abcdef0123456789abcdef"
+
+    def _run(self, **env_vars: str) -> unittest.mock.MagicMock:
+        """Run the hook with the console off; return the mock standing in for ``die``."""
+        with unittest.mock.patch.dict(os.environ, env_vars, clear=True), \
+             unittest.mock.patch("cli.die", side_effect=SystemExit) as die, \
+             unittest.mock.patch("cli.validate_notifier_env"), \
+             contextlib.suppress(SystemExit):  # the stand-in for die() exits like the real one
+            _pre_sync_hook()
+        return die
+
+    def test_long_values_pass(self) -> None:
+        self._run(
+            API_TOKEN=self._LONG, MD_API_TOKEN=self._LONG, DEBUG_WEBHOOK_PATH=self._LONG,
+        ).assert_not_called()
+
+    def test_value_that_is_not_set_is_not_looked_at(self) -> None:
+        self._run(API_TOKEN=self._LONG, DEBUG_WEBHOOK_PATH=" ").assert_not_called()
+
+    def test_short_value_stops_the_sync_and_is_not_repeated(self) -> None:
+        for name in ("API_TOKEN", "MD_API_TOKEN", "DEBUG_WEBHOOK_PATH"):
+            with self.subTest(name=name):
+                env = {
+                    "API_TOKEN": self._LONG, "MD_API_TOKEN": self._LONG,
+                    name: "short-and-easy-to-guess-0123456",
+                }
+                die = self._run(**env)
+                die.assert_called_once()
+                message = die.call_args.args[0]
+                self.assertIn(f"{name} has 31 characters", message)
+                self.assertIn("at least 32", message)
+                self.assertNotIn("short-and-easy", message)
+
+    def test_checked_with_the_web_console_on_too(self) -> None:
+        die = self._run(
+            WEB_CONSOLE_ENABLED="true", CONSOLE_PASSWORD="a-long-enough-password",
+            DEBUG_WEBHOOK_PATH="abcdef",
+        )
+        die.assert_called_once()
+        self.assertIn("DEBUG_WEBHOOK_PATH has 6 characters", die.call_args.args[0])
+
+
 class TestGetCliEnv(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()

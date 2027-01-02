@@ -29,6 +29,7 @@ from relay_core.notifier.google_sheet.test_support import (
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.test_support import rejected_with
 from relay_core.notifier.webhook.notifier import WebhookConfig, WebhookNotifier
+from relay_core.notifier.webhook.test_support import POST_TO_RECEIVER, receiver_answer
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.routes import create_app, start_api_server
@@ -288,7 +289,7 @@ class TestFakeFillOnTheLocalStackOutsideDebugMode(_FakeFillTestCase):
         self.relay.notifiers = [WebhookNotifier(WebhookConfig(
             url="https://example.com/my-receiver", secret="s",
         ))]
-        with patch("relay_core.notifier.webhook.notifier.httpx.post") as post:
+        with patch(POST_TO_RECEIVER, return_value=receiver_answer()) as post:
             status, data = await self._post({"side": "buy", "execId": "FAKE-1"})
         self.assertEqual(status, 200, data)
         post.assert_called_once()
@@ -303,7 +304,7 @@ class TestFakeFillOnTheLocalStackInDebugMode(_FakeFillTestCase):
         self.relay.notifiers = [WebhookNotifier(WebhookConfig(
             url="https://example.com/my-receiver", secret="s",
         ))]
-        with patch("relay_core.notifier.webhook.notifier.httpx.post") as post:
+        with patch(POST_TO_RECEIVER, return_value=receiver_answer()) as post:
             status, data = await self._post({"side": "buy"})
         self.assertEqual(status, 200, data)
         post.assert_called_once()

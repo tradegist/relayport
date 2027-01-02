@@ -1,8 +1,7 @@
 """Helpers for producing safe-to-log content from sensitive sources."""
 
+from collections.abc import Mapping
 from urllib.parse import urlparse
-
-import httpx
 
 # Only include response body excerpts for content-types that are
 # expected to carry structured / human-readable error context.  Larger
@@ -11,6 +10,7 @@ import httpx
 # logs or alert emails.
 _SAFE_BODY_CONTENT_TYPES = frozenset({"application/json", "text/plain"})
 _BODY_EXCERPT_MAX_CHARS = 500
+_REQUEST_ID_MAX_CHARS = 100
 _REQUEST_ID_HEADERS = ("X-Request-Id", "X-Correlation-Id", "Request-Id")
 
 
@@ -52,38 +52,50 @@ def redact_url(url: str) -> str:
         return "<redacted>"
 
 
-def safe_http_error_context(resp: httpx.Response) -> str:
+def safe_http_error_context(
+    headers: Mapping[str, str], body: bytes, *, is_body_cut: bool = False,
+) -> str:
     """Build a sanitised excerpt of an error response for logs/alerts.
+
+    *body* is what was read of the response, as it came, and *is_body_cut*
+    says that the response held more.
 
     Always safe to include in an exception message:
 
     * Body is only echoed for ``application/json`` and ``text/plain``
       content-types — HTML, binary, and unknown types are summarised by
-      length + content-type only.
+      length + content-type only, and so is a body with a
+      ``Content-Encoding``: it is not decompressed.
     * Text bodies are capped at 500 chars so a chatty receiver cannot
       flood operator logs.
     * Common request-id headers (``X-Request-Id``, ``X-Correlation-Id``,
-      ``Request-Id``) are surfaced when present so the operator can
-      correlate with the receiver's logs even when the body is omitted.
+      ``Request-Id``) are surfaced when present, capped at 100 chars, so the
+      operator can correlate with the receiver's logs even when the body is
+      omitted.
 
     Returns an empty string when the response carries no useful context
-    (no recognised body and no request-id headers), so callers can
-    cleanly skip adding a trailing separator.
+    (no body and no request-id headers), so callers can cleanly skip adding
+    a trailing separator.
     """
+    by_lower_name = {name.lower(): value for name, value in headers.items()}
     parts: list[str] = []
 
     for header in _REQUEST_ID_HEADERS:
-        value = resp.headers.get(header)
+        value = by_lower_name.get(header.lower())
         if value:
-            parts.append(f"{header.lower()}={value}")
+            parts.append(f"{header.lower()}={value[:_REQUEST_ID_MAX_CHARS]}")
             break
 
-    content_type = (resp.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
-    if content_type in _SAFE_BODY_CONTENT_TYPES:
-        excerpt = resp.text[:_BODY_EXCERPT_MAX_CHARS]
-        parts.append(f"body: {excerpt}")
-    elif resp.content:
+    content_type = by_lower_name.get("content-type", "").split(";", 1)[0].strip().lower()
+    encoding = by_lower_name.get("content-encoding", "").strip().lower()
+    is_readable = content_type in _SAFE_BODY_CONTENT_TYPES and encoding in ("", "identity")
+    if is_readable and body:
+        # Four bytes at most for a character.
+        text = body[: _BODY_EXCERPT_MAX_CHARS * 4].decode("utf-8", errors="replace")
+        parts.append(f"body: {text[:_BODY_EXCERPT_MAX_CHARS]}")
+    elif body:
         kind = content_type or "unknown"
-        parts.append(f"body: <{len(resp.content)} bytes of {kind}, omitted>")
+        size = f"more than {len(body)}" if is_body_cut else str(len(body))
+        parts.append(f"body: <{size} bytes of {kind}, omitted>")
 
     return " — ".join(parts)

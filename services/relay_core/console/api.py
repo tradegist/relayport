@@ -17,6 +17,8 @@ from typing import TypeVar
 from aiohttp import web
 from pydantic import BaseModel, ValidationError
 
+from relay_core.request_path import describe_request_path
+
 from .attempt_limit import AttemptLimit
 from .models import ConsoleErrorResponse
 
@@ -87,10 +89,15 @@ def json_errors(handler: Handler) -> Handler:
             )
         except SystemExit as exc:
             # Env getters raise SystemExit on invalid configuration.
-            log.error("Console API %s %s: misconfigured — %s", request.method, request.path, exc)
+            log.error(
+                "Console API %s %s: misconfigured — %s",
+                request.method, describe_request_path(request), exc,
+            )
             return error_response(500, "Server misconfigured")
         except Exception:
-            log.exception("Console API %s %s failed", request.method, request.path)
+            log.exception(
+                "Console API %s %s failed", request.method, describe_request_path(request),
+            )
             return error_response(500, "Internal server error")
 
     return wrapper

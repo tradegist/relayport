@@ -307,6 +307,20 @@ class TestWhoIsTold(_DirectSendTestCase):
         self.send_alert.assert_not_called()
         self.assertTrue(any("only the admin has an address" in line for line in self.log_lines))
 
+    def test_nor_when_a_limit_stopped_it_next_to_a_notifier_that_succeeded(self) -> None:
+        """Nobody sends these trades again, so they are lost for it: its owner is told."""
+        webhook = _Webhook("w-other")
+        webhook.owner_id = OTHER_OWNER
+        notifier = RecordingQueuedNotifier("q0", owner_id=OTHER_OWNER, keep_unsent_days=0)
+        notifier.place_errors = [PartMustWaitError(40, reached_limit="writes_per_minute")]
+        notify(
+            [webhook, notifier], make_payload(make_trade(1), relay_id=OTHER_RELAY),
+            retry_delay_ms=0, relay_id=OTHER_RELAY, owner_id=OTHER_OWNER,
+            record_deliveries=True,
+        )
+        self.send_alert.assert_not_called()
+        self.assertTrue(any("only the admin has an address" in line for line in self.log_lines))
+
 
 # The tests of the imported base class run in its own module.
 del _DispatchTestCase

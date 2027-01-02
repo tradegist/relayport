@@ -30,6 +30,8 @@ async def auth_middleware(
             log.error("API_TOKEN not configured — rejecting request")
             return web.json_response({"error": "Server misconfigured"}, status=500)
         auth = request.headers.get("Authorization", "")
-        if not hmac.compare_digest(auth, f"Bearer {api_token}"):
+        # As bytes: ``compare_digest`` refuses text with a character outside ASCII,
+        # and a header can hold one.
+        if not hmac.compare_digest(auth.encode(), f"Bearer {api_token}".encode()):
             return web.json_response({"error": "Unauthorized"}, status=401)
     return await handler(request)

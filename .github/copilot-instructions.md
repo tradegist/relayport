@@ -32,11 +32,12 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - **`.env`, `.env.droplet`, `.env.relays`, `.env.local`, `*.tfvars`, `.env.test` are gitignored.** Never commit them. The encryption key directories (`.secrets/`, `.secrets.local/`, `.secrets.test/`) are gitignored too: never read a key file into a log, an error or a test fixture.
 - **Raw Flex XML dumps must never be committed.** Sanitize via `make ibkr-flex-refresh` (or `services/relays/ibkr/fixtures/sanitize.py`). Intermediate `services/relays/ibkr/fixtures/raw.xml` is gitignored. Only `activity_flex_sample.xml` and `trade_confirm_sample.xml` are committed.
 - **Terraform state is gitignored** — `terraform.tfstate` contains SSH keys and IPs.
-- **Auth middleware must reject empty tokens.** `hmac.compare_digest("", "")` returns `True`, so empty `API_TOKEN` / `MD_API_TOKEN` silently disables auth. Check `if not _TOKEN: return HTTP 500` **before** `compare_digest`. `API_TOKEN` is in `required_env` for deploy/sync.
+- **Log a request's path only through `describe_request_path()`** (`relay_core/request_path.py`): as it was sent, and cut. Never log `request.path`: decoded it can hold a line break, and its length is the sender's choice.
+- **Auth middleware must reject empty tokens.** `hmac.compare_digest("", "")` returns `True`, so empty `API_TOKEN` / `MD_API_TOKEN` silently disables auth. Check `if not _TOKEN: return HTTP 500` **before** `compare_digest`. `API_TOKEN` is in `required_env` for deploy/sync, which refuse a token under 32 characters. Compare bytes (`auth.encode()`): `compare_digest` raises for text outside ASCII.
 
 ## Type Safety (MANDATORY)
 
-- **Python >= 3.11.** Uses `X | None` natively (no `from __future__ import annotations`). Docker uses `python:3.11-slim`.
+- **Python >= 3.11.** Uses `X | None` natively (no `from __future__ import annotations`). Docker uses Python 3.11, named by version and digest.
 - **Run `make typecheck`, `make test`, and `make lint` after every code change.** Non-negotiable before deploying. mypy + ruff + pytest must all pass. All three also cover the web console UI in `services/console_ui/` (tsc, Vitest, ESLint) and `services/user_code_sandbox/` (tsc, node:test, ESLint), which need Node.js and install their npm dependencies on first use.
 - **Run E2E tests after modifying any E2E test OR infrastructure file** (`docker-compose*.yml`, `Dockerfile`, `Caddyfile`, anything under `infra/`). Workflow: `make e2e-up` → `make e2e-run` → fix → repeat → `make e2e-down` only after pass.
 - **Every Python file must be covered by `make typecheck`.** New module → add to the mypy invocation in Makefile. Files inside an existing whole-directory target (`cli/`, `services/relay_core/`) are covered automatically.
@@ -132,11 +133,12 @@ A frequent path is code that runs again and again without anybody asking: a requ
 
 ## Dependency Management
 
-- **Runtime deps** use exact pins (`==`). Builds must be reproducible.
+- **Runtime deps** use exact pins (`==`). Builds must be reproducible. Pin a package the code imports itself even when another brings it (`yarl`).
 - **`requirements-dev.txt`** contains only dev-only tools (mypy, pytest, ruff). Runtime deps belong in service `requirements.txt` exclusively. Both installed together — never duplicate.
 - **New dep** → pin immediately. Runtime: exact (`==`) in service file. Dev: major-version (`>=X,<X+1`).
 - **All services pinning the same dep must use the same version.** Check: `grep -r 'aiohttp==' services/*/requirements.txt`.
 - **The relay image builds SQLite from its source** (`services/relay_core/Dockerfile`): Debian's package has the "WAL-reset bug" (fixed in 3.51.3). Version, address and SHA3-256 are pinned there; the build stops on another hash or if Python loads another version. Dependabot does not see it: update the three values by hand. Never go back to the base image's library or below 3.51.3. A new image that opens a SQLite file in write-ahead mode from several threads or processes needs the same stage.
+- **Every image is named by its full version and its digest** (`image:` and `FROM`): a tag moves. Read the digest with `docker buildx imagetools inspect`. The three Python images name the same one, and Dependabot updates them in one pull request. A new Dockerfile needs its directory in `.github/dependabot.yml`. `cli/test_container_images.py` checks it.
 - **The user code sandbox image names Node by its full version and the digest of the image** (`services/user_code_sandbox/Dockerfile`): it runs hostile code, and a tag such as `26-slim` moves. Dependabot proposes each new version. The supervisor refuses to start below `MIN_NODE_VERSION` (`services/user_code_sandbox/src/limits.ts`): raise it when a Node release fixes something that a run uses. Never go back to a tag without a digest.
 
 ## Code Style

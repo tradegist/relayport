@@ -17,6 +17,22 @@ AUTH_PREFIX = "/v1/market-data"
 _PUBLIC_PATHS = frozenset({f"{AUTH_PREFIX}/health"})
 
 
+# Whoever sends a request chooses how long its path is.
+_MAX_LOGGED_PATH_CHARS = 200
+
+
+def _describe_path(request: web.Request) -> str:
+    """Return the path of *request* for a log line: as it was sent, without its query, cut.
+
+    Never decoded: a decoded path can hold a line break, and would then write
+    a line of its own in the log.
+    """
+    path = request.raw_path.partition("?")[0]
+    if len(path) <= _MAX_LOGGED_PATH_CHARS:
+        return path
+    return f"{path[:_MAX_LOGGED_PATH_CHARS]}… ({len(path)} characters)"
+
+
 @web.middleware
 async def error_middleware(request: web.Request, handler: _Handler) -> web.StreamResponse:
     """Catch AppError/UserError and unexpected exceptions; return structured JSON."""
@@ -26,15 +42,15 @@ async def error_middleware(request: web.Request, handler: _Handler) -> web.Strea
         return web.json_response({"error": f"{exc.reason} [{exc.status}]"}, status=exc.status)
     except AppError as exc:
         if isinstance(exc, UserError):
-            log.warning("User error on %s %s: %s", request.method, request.path, exc)
+            log.warning("User error on %s %s: %s", request.method, _describe_path(request), exc)
             return web.json_response({"error": str(exc)}, status=exc.status_code)
         else:
-            log.error("App error on %s %s: %s", request.method, request.path, exc)
+            log.error("App error on %s %s: %s", request.method, _describe_path(request), exc)
             return web.json_response(
                 {"error": f"Internal server error [{ErrorCode.INTERNAL_ERROR}]"}, status=exc.status_code
             )
     except Exception:
-        log.exception("Unhandled exception on %s %s", request.method, request.path)
+        log.exception("Unhandled exception on %s %s", request.method, _describe_path(request))
         return web.json_response(
             {"error": f"Internal server error [{ErrorCode.INTERNAL_ERROR}]"}, status=500
         )
@@ -61,6 +77,8 @@ async def auth_middleware(
         if not api_token:
             raise AppError("MD_API_TOKEN not configured", ErrorCode.INTERNAL_ERROR)
         auth = request.headers.get("Authorization", "")
-        if not hmac.compare_digest(auth, f"Bearer {api_token}"):
+        # As bytes: ``compare_digest`` refuses text with a character outside ASCII,
+        # and a header can hold one.
+        if not hmac.compare_digest(auth.encode(), f"Bearer {api_token}".encode()):
             raise UserError("Unauthorized", ErrorCode.UNAUTHORIZED)
     return await handler(request)

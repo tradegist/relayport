@@ -8,7 +8,9 @@ import pytest
 from pydantic import BaseModel
 
 from relay_core.notifier.base import NotifierSendError
-from relay_core.notifier.webhook.notifier import _TIMEOUT, WebhookConfig, WebhookNotifier
+from relay_core.notifier.webhook.exchange import CONNECT_LIMIT_S, EXCHANGE_LIMIT_S, ConnectError
+from relay_core.notifier.webhook.notifier import WebhookConfig, WebhookNotifier
+from relay_core.notifier.webhook.test_support import POST_TO_RECEIVER, receiver_answer
 
 
 class _SamplePayload(BaseModel):
@@ -31,9 +33,9 @@ class TestWebhookNotifier:
         notifier._url = ""
         notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_sends_with_signature(self, mock_post: MagicMock) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         secret = "test-secret"
         env = {
             "TARGET_WEBHOOK_URL": "https://example.com/hook",
@@ -48,17 +50,17 @@ class TestWebhookNotifier:
         mock_post.assert_called_once()
         call_kwargs = mock_post.call_args
         headers = call_kwargs.kwargs["headers"]
-        body = call_kwargs.kwargs["content"]
+        body = call_kwargs.kwargs["body"]
 
         expected_sig = hmac_mod.new(
-            secret.encode(), body.encode(), hashlib.sha256
+            secret.encode(), body, hashlib.sha256
         ).hexdigest()
         assert headers["X-Signature-256"] == f"sha256={expected_sig}"
         assert headers["Content-Type"] == "application/json"
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_custom_header_sent(self, mock_post: MagicMock) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         env = {
             "TARGET_WEBHOOK_URL": "https://example.com/hook",
             "WEBHOOK_SECRET": "s",
@@ -73,11 +75,11 @@ class TestWebhookNotifier:
         headers = mock_post.call_args.kwargs["headers"]
         assert headers["X-Custom"] == "my-value"
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_delivery_id_header_sent(self, mock_post: MagicMock) -> None:
         """Payloads carrying deliveryId expose it as X-Delivery-Id so
         receivers can dedupe without parsing the body."""
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         env = {
             "TARGET_WEBHOOK_URL": "https://example.com/hook",
             "WEBHOOK_SECRET": "s",
@@ -90,9 +92,9 @@ class TestWebhookNotifier:
         headers = mock_post.call_args.kwargs["headers"]
         assert headers["X-Delivery-Id"] == "abc123"
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_no_delivery_id_header_without_field(self, mock_post: MagicMock) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         env = {
             "TARGET_WEBHOOK_URL": "https://example.com/hook",
             "WEBHOOK_SECRET": "s",
@@ -105,12 +107,12 @@ class TestWebhookNotifier:
         headers = mock_post.call_args.kwargs["headers"]
         assert "X-Delivery-Id" not in headers
 
-    @patch("notifier.webhook.notifier.httpx.post")
-    def test_generous_read_timeout(self, mock_post: MagicMock) -> None:
-        """Read budget must exceed the default 10s — receivers that ack only
-        after processing (or cold-start) otherwise time out on successful
-        deliveries, turning each into a duplicate re-send."""
-        mock_post.return_value = MagicMock(status_code=200)
+    @patch(POST_TO_RECEIVER)
+    def test_receiver_has_thirty_seconds_to_answer(self, mock_post: MagicMock) -> None:
+        """Receivers that ack only after processing (or cold-start) take well
+        over 10 s on successful deliveries: a shorter limit would turn each
+        into a duplicate re-send."""
+        mock_post.return_value = receiver_answer()
         env = {
             "TARGET_WEBHOOK_URL": "https://example.com/hook",
             "WEBHOOK_SECRET": "s",
@@ -120,17 +122,15 @@ class TestWebhookNotifier:
 
         notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
-        timeout = mock_post.call_args.kwargs["timeout"]
-        assert timeout is _TIMEOUT
-        assert timeout.read == 30.0
-        assert timeout.connect == 10.0
+        # The limits of the exchange itself, and no shorter one from the notifier.
+        assert set(mock_post.call_args.kwargs) == {"body", "headers"}
+        assert EXCHANGE_LIMIT_S - CONNECT_LIMIT_S == 30.0
+        assert CONNECT_LIMIT_S == 10.0
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_network_error_raises_a_send_error(self, mock_post: MagicMock) -> None:
         """A network failure leaves ``send`` as a ``NotifierSendError``."""
-        import httpx
-
-        mock_post.side_effect = httpx.ConnectError("connection refused")
+        mock_post.side_effect = ConnectError("connection refused")
         env = {
             "TARGET_WEBHOOK_URL": "https://example.com/hook",
             "WEBHOOK_SECRET": "s",
@@ -141,17 +141,10 @@ class TestWebhookNotifier:
         with pytest.raises(NotifierSendError):
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_5xx_raises_a_send_error(self, mock_post: MagicMock) -> None:
         """A server error (5xx) leaves ``send`` as a ``NotifierSendError``."""
-        import httpx
-
-        resp = MagicMock()
-        resp.status_code = 500
-        resp.raise_for_status.side_effect = httpx.HTTPStatusError(
-            "500", request=MagicMock(), response=resp,
-        )
-        mock_post.return_value = resp
+        mock_post.return_value = receiver_answer(500)
         env = {
             "TARGET_WEBHOOK_URL": "https://example.com/hook",
             "WEBHOOK_SECRET": "s",
@@ -162,17 +155,10 @@ class TestWebhookNotifier:
         with pytest.raises(NotifierSendError):
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_4xx_raises_a_send_error(self, mock_post: MagicMock) -> None:
         """A client error (4xx) leaves ``send`` as a ``NotifierSendError``."""
-        import httpx
-
-        resp = MagicMock()
-        resp.status_code = 400
-        resp.raise_for_status.side_effect = httpx.HTTPStatusError(
-            "400", request=MagicMock(), response=resp,
-        )
-        mock_post.return_value = resp
+        mock_post.return_value = receiver_answer(400)
         env = {
             "TARGET_WEBHOOK_URL": "https://example.com/hook",
             "WEBHOOK_SECRET": "s",
@@ -183,25 +169,17 @@ class TestWebhookNotifier:
         with pytest.raises(NotifierSendError):
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_4xx_includes_response_body_in_message(
         self, mock_post: MagicMock,
     ) -> None:
         """A text/plain response body must be surfaced in the exception message
         so downstream alerting (logs, emails) can show *why* the receiver
         rejected the request."""
-        import httpx
-
-        resp = MagicMock()
-        resp.status_code = 400
-        resp.text = "You've exceeded your daily quota"
-        resp.content = resp.text.encode()
-        resp.headers = {"Content-Type": "text/plain"}
-        resp.raise_for_status.side_effect = httpx.HTTPStatusError(
-            "Client error '400 Bad Request' for url 'https://example.com/hook'",
-            request=MagicMock(), response=resp,
+        mock_post.return_value = receiver_answer(
+            400, reason_phrase="Bad Request", headers={"Content-Type": "text/plain"},
+            body=b"You've exceeded your daily quota",
         )
-        mock_post.return_value = resp
         env = {
             "TARGET_WEBHOOK_URL": "https://example.com/hook",
             "WEBHOOK_SECRET": "s",
@@ -213,10 +191,10 @@ class TestWebhookNotifier:
             notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
         assert "You've exceeded your daily quota" in str(exc_info.value)
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_suffix_reads_suffixed_vars(self, mock_post: MagicMock) -> None:
         """Suffix=_2 reads TARGET_WEBHOOK_URL_2, etc."""
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         env = {
             "TARGET_WEBHOOK_URL_2": "https://example.com/hook2",
             "WEBHOOK_SECRET_2": "secret2",
@@ -227,12 +205,12 @@ class TestWebhookNotifier:
         notifier.send(_SamplePayload(symbol="GOOG", quantity=5))
 
         mock_post.assert_called_once()
-        assert mock_post.call_args.kwargs["content"]  # body was sent
+        assert mock_post.call_args.kwargs["body"]  # body was sent
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_prefix_reads_prefixed_vars(self, mock_post: MagicMock) -> None:
         """Prefix=IBKR_ reads IBKR_TARGET_WEBHOOK_URL, etc."""
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         env = {
             "IBKR_TARGET_WEBHOOK_URL": "https://ibkr.com/hook",
             "IBKR_WEBHOOK_SECRET": "ibkr-secret",
@@ -244,10 +222,10 @@ class TestWebhookNotifier:
         notifier.send(_SamplePayload(symbol="AAPL", quantity=1))
         mock_post.assert_called_once()
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_prefix_falls_back_to_generic(self, mock_post: MagicMock) -> None:
         """IBKR_ prefix set but only generic vars exist → uses generic."""
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         env = {
             "TARGET_WEBHOOK_URL": "https://generic.com/hook",
             "WEBHOOK_SECRET": "generic-secret",
@@ -257,10 +235,10 @@ class TestWebhookNotifier:
 
         assert notifier._url == "https://generic.com/hook"
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_prefix_overrides_generic(self, mock_post: MagicMock) -> None:
         """Prefixed var takes precedence over generic."""
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         env = {
             "TARGET_WEBHOOK_URL": "https://generic.com",
             "WEBHOOK_SECRET": "generic-s",
@@ -272,10 +250,10 @@ class TestWebhookNotifier:
 
         assert notifier._url == "https://ibkr.com"
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_prefix_plus_suffix(self, mock_post: MagicMock) -> None:
         """Prefix and suffix compose: IBKR_TARGET_WEBHOOK_URL_2."""
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         env = {
             "IBKR_TARGET_WEBHOOK_URL_2": "https://ibkr-2.com",
             "IBKR_WEBHOOK_SECRET_2": "ibkr-s-2",
@@ -285,10 +263,10 @@ class TestWebhookNotifier:
 
         assert notifier._url == "https://ibkr-2.com"
 
-    @patch("notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     def test_prefix_custom_header(self, mock_post: MagicMock) -> None:
         """Prefixed custom header vars are used."""
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         env = {
             "IBKR_TARGET_WEBHOOK_URL": "https://ibkr.com",
             "IBKR_WEBHOOK_SECRET": "s",

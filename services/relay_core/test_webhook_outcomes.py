@@ -1,7 +1,7 @@
 """What a webhook notifier does for each answer of its receiver, end to end.
 
-Everything here runs the real webhook notifier; only ``httpx.post`` is
-faked. For each answer the tests pin the request, the attempts, the log
+Everything here runs the real webhook notifier; only the request to the
+receiver (``post_to_receiver``) is faked. For each answer the tests pin the request, the attempts, the log
 lines, the alert email, the delivery rows, whether the fills are marked and
 what a test delivery reports.
 
@@ -13,6 +13,7 @@ do not depend on where the webhook code lives.
 import contextlib
 import hashlib
 import hmac
+import http
 import json
 import logging
 import os
@@ -47,9 +48,16 @@ from relay_core.notifier import (
 from relay_core.notifier.base import BaseNotifier
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.records import build_notifier, record_from_row, row_from_record
+from relay_core.notifier.webhook.exchange import (
+    BrokenConnectionError,
+    ConnectError,
+    ConnectTimeoutError,
+    ExchangeTimeoutError,
+    ReceiverAnswer,
+)
+from relay_core.notifier.webhook.test_support import POST_TO_RECEIVER, receiver_answer
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
-from relay_core.tls_context import get_tls_context
 from shared import BuySell, Fill, Trade
 
 _IBKR = RelayId("ibkr")
@@ -65,7 +73,7 @@ class _Case:
     """One answer of the receiver, and everything that follows from it."""
 
     name: str
-    # A status to answer with, or an exception ``httpx.post`` raises.
+    # A status to answer with, or an exception the request raises.
     answer: int | Exception
     # Tried again at once (NOTIFY_RETRIES) and later (queue, listener backoff).
     is_retried: bool
@@ -107,7 +115,7 @@ def _transport_case(exc: Exception) -> _Case:
 
 
 def _unexpected_case(exc: Exception) -> _Case:
-    """Not an ``httpx.HTTPError``: nothing says that trying again can help."""
+    """Not a ``ReceiverError``: nothing says that trying again can help."""
     kind = type(exc).__name__
     return _Case(
         name=kind, answer=exc, is_retried=False, reason=kind, full_text=str(exc),
@@ -123,34 +131,38 @@ _FAILURES = [
     _status_case(429, "Too Many Requests", "Client error", is_retried=False),
     _status_case(500, "Internal Server Error", "Server error", is_retried=True),
     _status_case(503, "Service Unavailable", "Server error", is_retried=True),
-    _transport_case(httpx.ConnectError(f"cannot connect to {_URL}")),
-    _transport_case(httpx.ReadTimeout("timed out")),
-    _transport_case(httpx.RemoteProtocolError("peer closed the connection")),
+    _transport_case(ConnectError("no connection (ClientConnectorError)")),
+    _transport_case(ConnectTimeoutError("no connection in time")),
+    _transport_case(ExchangeTimeoutError("no answer in time")),
+    _transport_case(BrokenConnectionError("the connection broke (ServerDisconnectedError)")),
     _unexpected_case(httpx.InvalidURL("bad url")),
     _unexpected_case(UnicodeError("label too long")),
     _unexpected_case(RuntimeError("boom")),
 ]
 
 
-def _answer(case_answer: int | Exception, url: str) -> httpx.Response:
+def _answer(case_answer: int | Exception) -> ReceiverAnswer:
     if isinstance(case_answer, Exception):
         raise case_answer
-    return httpx.Response(
-        case_answer, request=httpx.Request("POST", url),
-        json={"error": "no"}, headers={"X-Request-Id": "req-1"},
+    is_success = 200 <= case_answer < 300
+    return receiver_answer(
+        case_answer, reason_phrase=http.HTTPStatus(case_answer).phrase,
+        headers={"X-Request-Id": "req-1", "Content-Type": "application/json"},
+        # The body of a success is not read.
+        body=b"" if is_success else b'{"error":"no"}',
     )
 
 
 class _FakeReceivers:
-    """Stands in for ``httpx.post``: one URL answers as told, any other with 200."""
+    """Stands in for ``post_to_receiver``: one URL answers as told, any other with 200."""
 
     def __init__(self, answer: int | Exception) -> None:
         self.answer = answer
         self.requests: list[tuple[str, dict[str, Any]]] = []
 
-    def __call__(self, url: str, **kwargs: Any) -> httpx.Response:
+    def __call__(self, url: str, **kwargs: Any) -> ReceiverAnswer:
         self.requests.append((url, kwargs))
-        return _answer(self.answer if url == _URL else 200, url)
+        return _answer(self.answer if url == _URL else 200)
 
     def count(self, url: str) -> int:
         return sum(1 for sent_to, _ in self.requests if sent_to == url)
@@ -234,7 +246,7 @@ class _OutcomeTestCase(unittest.TestCase):
         self._use_new_databases(f"{case.name}{variant}")
         receivers = _FakeReceivers(case.answer)
         with self.subTest(case=case.name, variant=variant), \
-             patch("httpx.post", new=receivers), \
+             patch(POST_TO_RECEIVER, new=receivers), \
              patch("relay_core.dedup.DEDUP_DB_PATH", str(self.dedup_path)):
             yield receivers
 
@@ -252,13 +264,13 @@ def _messages(records: list[logging.LogRecord]) -> list[str]:
 
 class TestRequest(_OutcomeTestCase):
     def test_request_of_a_stored_notifier(self) -> None:
-        with patch("httpx.post", new=_FakeReceivers(200)) as receivers:
+        with patch(POST_TO_RECEIVER, new=_FakeReceivers(200)) as receivers:
             _stored_notifier().send(_payload())
         [(url, kwargs)] = receivers.requests
         body = _payload().model_dump_json(indent=2)
         self.assertEqual(url, _URL)
         self.assertEqual(kwargs, {
-            "content": body,
+            "body": body.encode(),
             "headers": {
                 "Content-Type": "application/json",
                 "X-Signature-256": "sha256=" + hmac.new(
@@ -267,13 +279,11 @@ class TestRequest(_OutcomeTestCase):
                 "X-Delivery-Id": _payload().deliveryId,
                 "X-Custom": "header-value",
             },
-            "timeout": httpx.Timeout(10.0, read=30.0),
-            "verify": get_tls_context(),
         })
         self.assertEqual(json.loads(body)["data"][0]["volume"], -2.0)
 
     def test_request_of_an_env_notifier_has_no_custom_header(self) -> None:
-        with patch("httpx.post", new=_FakeReceivers(200)) as receivers:
+        with patch(POST_TO_RECEIVER, new=_FakeReceivers(200)) as receivers:
             _env_notifier().send(_payload())
         [(url, kwargs)] = receivers.requests
         self.assertEqual(url, _URL)
@@ -283,7 +293,7 @@ class TestRequest(_OutcomeTestCase):
 
     def test_debug_inbox_replaces_the_destination(self) -> None:
         with patch.dict(os.environ, {"DEBUG_WEBHOOK_PATH": "inbox"}), \
-             patch("httpx.post", new=_FakeReceivers(200)) as receivers:
+             patch(POST_TO_RECEIVER, new=_FakeReceivers(200)) as receivers:
             _stored_notifier().send(_payload())
             _env_notifier().send(_payload())
         self.assertEqual(
@@ -298,7 +308,7 @@ class TestSuccess(_OutcomeTestCase):
             (_env_notifier(), None, "Webhook sent — status 200"),
             (_stored_notifier(), _OWNER, "WebhookNotifier n1: webhook sent — status 200"),
         ):
-            with self.subTest(line=line), patch("httpx.post", new=_FakeReceivers(200)), \
+            with self.subTest(line=line), patch(POST_TO_RECEIVER, new=_FakeReceivers(200)), \
                  self.assertLogs(level="INFO") as logs:
                 notify([notifier], _payload(), relay_id=_IBKR, owner_id=owner_id)
             self.assertEqual(_messages(logs.records), [line])

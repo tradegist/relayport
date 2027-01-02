@@ -29,8 +29,10 @@ class ConsoleState:
     # two overlapping changes could apply their snapshots in the opposite
     # order to their writes and leave the relays on a stale notifier set.
     mutation_lock: asyncio.Lock
-    # Login attempts, by client.
+    # Failed logins, by client: a success forgets them.
     login_limit: AttemptLimit
+    # Every login, by client, the successful ones included.
+    sign_in_limit: AttemptLimit
     password_checks: PasswordCheckQueue
     # Changes of a relay's settings, by owner.
     relay_change_limit: AttemptLimit
@@ -40,6 +42,8 @@ class ConsoleState:
     code_checks: CallQueue
     # Every call to Google on request.
     google_calls: CallQueue
+    # Test deliveries of webhooks.
+    webhook_tests: CallQueue
     # Checks of a file at Google, by owner.
     google_file_check_limit: AttemptLimit
     # Saves, test rows and requested tries of Google Sheet notifiers, by owner.

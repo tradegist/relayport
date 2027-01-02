@@ -12,6 +12,17 @@
 }
 
 {$SITE_DOMAIN} {
+    # Caddy redirects HTTP to HTTPS, and a browser that has seen this header
+    # does not try HTTP at all for a year. No `includeSubDomains` and no
+    # `preload`: other projects can be served under the parent domain.
+    header Strict-Transport-Security "max-age=31536000"
+    # The services answer with the name and the version of what runs them.
+    # Caddy applies a deletion when the answer is written, so also to what
+    # `reverse_proxy` passes on. A directive of its own: in one block the
+    # header above would wait too, and an error that Caddy answers itself
+    # (an upstream that is down) would go out without it.
+    header -Server
+
     import /etc/caddy/sites/*.caddy
     import /etc/caddy/shared-sites/*.caddy
 }

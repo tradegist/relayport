@@ -36,4 +36,4 @@ Only the latest commit on `main` receives security fixes. There are no maintaine
 
 - Vulnerabilities in a dependency that RelayPort cannot be made to trigger. Report those to the dependency's own project.
 - Problems that need access the operator already has, such as SSH access to the server or the contents of its `.env` files.
-- Reading the debug inbox (`services/debug`) by someone who knows its path. It is a development tool with no login: the path in its URL is the only secret, by design.
+- Reading the debug inbox (`services/debug`) by someone who knows its path. It is a development tool with no login: the path in its URL is the only secret, by design. A path that can be guessed is in scope: a deploy refuses one under 32 characters.

@@ -12,7 +12,12 @@
 # The version is declared before the first FROM so that both stages use it.
 ARG SQLITE_VERSION=3.55.0
 
-FROM python:3.11-slim AS sqlite
+# Python is named by its full version and the digest of the image, twice below:
+# a tag such as `3.11-slim` moves, and a machine keeps the image it once pulled
+# under it. Dependabot proposes each new version, for the three Python images
+# of the project in one pull request: they must name the same one
+# (cli/test_container_images.py).
+FROM python:3.11.18-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS sqlite
 
 ARG SQLITE_VERSION
 ARG SQLITE_SOURCE_URL=https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz
@@ -53,7 +58,7 @@ RUN CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
     && test -f "/opt/sqlite/lib/libsqlite3.so.$SQLITE_VERSION"
 
 
-FROM python:3.11-slim
+FROM python:3.11.18-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
 
 ARG SQLITE_VERSION
 

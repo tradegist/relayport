@@ -194,7 +194,37 @@ def _console_public_url_warnings(google_settings: GoogleSignInSettings | None) -
     return []
 
 
+# What anyone on the internet can try against the droplet, with nothing to
+# slow them down: the two bearer tokens, and the path of the debug inbox, which
+# is its only protection. `openssl rand -hex 16` gives 32 characters.
+MIN_DROPLET_SECRET_LENGTH = 32
+_DROPLET_SECRETS = ("API_TOKEN", "MD_API_TOKEN", "DEBUG_WEBHOOK_PATH")
+
+
+def check_droplet_secrets_are_long_enough() -> None:
+    """Refuse a token or a debug inbox path of the droplet that could be guessed.
+
+    One that is not set is not looked at: whether it is required is checked
+    elsewhere. The message never repeats a value.
+
+    Raises:
+        SystemExit: When one is set and shorter than ``MIN_DROPLET_SECRET_LENGTH``.
+    """
+    for name in _DROPLET_SECRETS:
+        length = len(os.environ.get(name, "").strip())
+        if 0 < length < MIN_DROPLET_SECRET_LENGTH:
+            raise SystemExit(
+                f"{name} has {length} characters, and anyone can try values against the "
+                f"droplet: use at least {MIN_DROPLET_SECRET_LENGTH} random ones, such as "
+                "the output of `openssl rand -hex 32`"
+            )
+
+
 def _pre_sync_hook() -> list[str]:
+    try:
+        check_droplet_secrets_are_long_enough()
+    except SystemExit as exc:
+        die(f"{exc} — check .env")
     # Web console on: notifiers live in the console db, so the
     # env notifier vars are only read by the one-time first-boot import —
     # checked as a warning, which sync prints at the end. The admin's login

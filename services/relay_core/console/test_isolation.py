@@ -40,6 +40,7 @@ from relay_core.notifier import notify
 from relay_core.notifier.base_record import TradeQueueSettings
 from relay_core.notifier.models import WebhookPayloadTrades
 from relay_core.notifier.webhook.record import WebhookRecord
+from relay_core.notifier.webhook.test_support import POST_TO_RECEIVER, receiver_answer
 from relay_core.owner_id import OwnerId
 from relay_core.relay_id import RelayId
 from relay_core.test_layers import find_modules_importing
@@ -192,7 +193,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
         self.assertEqual(self._live_ids("ibkr"), [admins_id])
 
     @_TRIED.covers("POST", _NOTIFIER_TEST_PATH)
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_testing_another_users_notifier_sends_nothing(
         self, mock_post: MagicMock,
     ) -> None:
@@ -251,11 +252,11 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
             try_on_request.assert_called_once_with(self.admin_owner_id, admins_id)
 
     @_TRIED.covers("POST", _UNSAVED_TEST_PATH)
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_unsaved_test_delivery_is_sent_as_the_callers_own_relay(
         self, mock_post: MagicMock,
     ) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         user = await self._login_as_user()
 
         refused = await self.client.post(
@@ -268,7 +269,7 @@ class TestNotifiersOfAnotherUser(_TwoUsersTestCase):
             _UNSAVED_TEST_PATH, json=create_body(relays=None), headers=user,
         )
         self.assertEqual(sent.status, 200, await sent.text())
-        body = json.loads(mock_post.call_args.kwargs["content"])
+        body = json.loads(mock_post.call_args.kwargs["body"])
         # Never the admin's relay, although it is the first one running.
         self.assertEqual(body["relayId"], _USERS_RELAY)
 
@@ -432,11 +433,11 @@ class TestTradesReachTheOwnersNotifiersOnly(_TwoUsersTestCase):
         )
 
     @patch("relay_core.notifier.log_payload")
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_each_relay_sends_to_its_owners_destination(
         self, mock_post: MagicMock, _audit: MagicMock,
     ) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         admin, user = await self._login(), await self._login_as_user()
         await self._create_admins_notifier(admin, relays=None)
         await self._create(user, settings={"url": _USERS_URL}, relays=None)

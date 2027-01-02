@@ -355,12 +355,13 @@ def _alert_failure(
     *,
     relay_id: RelayId | None,
     attempts: int,
-    owner_id: OwnerId | None = None,
+    owner_id: OwnerId | None,
 ) -> None:
     """Email the operator about a failed notifier. Never raises.
 
     With *owner_id*, the owner of the notifier is told instead, as the trade
     queue tells them: the operator is not emailed about another user's failure.
+    It has no default, so that no caller leaves it out without deciding.
     """
     notifier_name = type(notifier).__name__
     instance = notifier.instance_label or "-"
@@ -739,6 +740,9 @@ def _dispatch(
         failed.append((notifier, last_exc, attempts_made))
         _alert_failure(
             notifier, last_exc, relay_id=relay_id, attempts=attempts_made,
+            # The host, for the webhook of any owner: what users are emailed about a
+            # webhook is built with registration.
+            owner_id=None,
         )
 
     if queued_notifiers:
@@ -789,7 +793,10 @@ def _dispatch(
         if _met_a_limit(exc):
             # Another notifier has these trades, so nobody sends them again:
             # the ones the limit stopped are lost for this notifier.
-            _alert_failure(notifier, exc, relay_id=relay_id, attempts=attempts_made)
+            _alert_failure(
+                notifier, exc, relay_id=relay_id, attempts=attempts_made,
+                owner_id=notifier.owner_id,
+            )
 
     names = ", ".join(name for name, _ in failures)
     if recorder is None:

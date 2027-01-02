@@ -41,6 +41,17 @@ class TestAuthMiddleware(AioHTTPTestCase):
         )
         self.assertEqual(resp.status, 401)
 
+    @patch.dict(os.environ, {"API_TOKEN": "test-token"})
+    async def test_token_with_a_character_outside_ascii_is_refused_like_any_wrong_one(
+        self,
+    ) -> None:
+        with self.assertNoLogs(level="ERROR"):
+            resp = await self.client.request(
+                "GET", f"{AUTH_PREFIX}/ibkr/poll/1", headers={"Authorization": "Bearer é"},
+            )
+        self.assertEqual(resp.status, 401)
+        self.assertEqual(await resp.json(), {"error": "Unauthorized"})
+
     @patch.dict(os.environ, {"API_TOKEN": "valid-token"})
     async def test_valid_token(self) -> None:
         resp = await self.client.request(

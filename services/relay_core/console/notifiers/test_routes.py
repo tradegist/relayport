@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import os
+import threading
 import time
 import unittest
 from datetime import UTC, datetime
@@ -12,7 +13,6 @@ from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
-import httpx
 from aiohttp import ClientResponse
 
 from relay_core import BrokerRelay
@@ -30,7 +30,9 @@ from relay_core.deliveries.store import DeliveryKey, OwnedDeliveries, SentDelive
 from relay_core.deliveries.store import connect as connect_deliveries_db
 from relay_core.notifier import notify
 from relay_core.notifier.models import WebhookPayloadTrades
+from relay_core.notifier.webhook.exchange import ReceiverAnswer
 from relay_core.notifier.webhook.notifier import WebhookNotifier
+from relay_core.notifier.webhook.test_support import POST_TO_RECEIVER, receiver_answer
 from relay_core.relay_id import RelayId
 
 _IBKR = RelayId("ibkr")
@@ -455,11 +457,11 @@ class TestLiveReload(ConsoleTestCase):
         )
 
     @patch("relay_core.notifier.log_payload")
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_create_update_disable_delete(
         self, mock_post: MagicMock, _audit: MagicMock,
     ) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         auth = await self._login()
         self.assertEqual(self.relays["ibkr"].notifiers, [])
 
@@ -544,11 +546,11 @@ class TestLiveReload(ConsoleTestCase):
         self.assertIs(self.relays["ibkr"].notifiers, before)
 
     @patch("relay_core.notifier.log_payload")
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_secret_rotation_changes_the_signature(
         self, mock_post: MagicMock, _audit: MagicMock,
     ) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         auth = await self._login()
         created = await self._create(auth)
 
@@ -558,7 +560,7 @@ class TestLiveReload(ConsoleTestCase):
             kwargs = mock_post.call_args.kwargs
             sent = kwargs["headers"]["X-Signature-256"]
             for key in (SIGNING_SECRET, "rotated-secret-value"):
-                digest = hmac.new(key.encode(), kwargs["content"].encode(), hashlib.sha256)
+                digest = hmac.new(key.encode(), kwargs["body"], hashlib.sha256)
                 if sent == f"sha256={digest.hexdigest()}":
                     return key
             return "unknown"
@@ -668,22 +670,22 @@ class TestScopeByRelayId(ConsoleTestCase):
         resp = await self.client.patch(path, json={"type": "webhook", "relays": ["not-running"]}, headers=auth)
         self.assertEqual(resp.status, 400)
 
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_test_delivery_is_sent_as_the_scoped_relay(self, mock_post: MagicMock) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         auth = await self._login()
         resp = await self.client.post(
             f"{NOTIFIERS_PATH}/test", json=create_body(relays=[self._SECOND]), headers=auth,
         )
         self.assertEqual(resp.status, 200)
-        body = json.loads(mock_post.call_args.kwargs["content"])
+        body = json.loads(mock_post.call_args.kwargs["body"])
         self.assertEqual((body["broker"], body["relayId"]), ("ibkr", self._SECOND))
 
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_saved_notifier_scoped_to_a_relay_that_no_longer_runs_can_be_tested(
         self, mock_post: MagicMock,
     ) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         auth = await self._login()
         created = await self._create(auth, relays=["ibkr"])
         with connect(self.db_path) as conn:
@@ -701,10 +703,10 @@ class TestScopeByRelayId(ConsoleTestCase):
         self.assertEqual(resp.status, 200, await resp.text())
         self.assertTrue((await resp.json())["ok"])
         # No scoped relay runs, so the payload is sent as a running relay.
-        body = json.loads(mock_post.call_args.kwargs["content"])
+        body = json.loads(mock_post.call_args.kwargs["body"])
         self.assertEqual((body["broker"], body["relayId"]), ("ibkr", "ibkr"))
 
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_test_delivery_to_an_unknown_relay_is_refused_before_sending(
         self, mock_post: MagicMock,
     ) -> None:
@@ -723,11 +725,11 @@ class TestScopeByRelayId(ConsoleTestCase):
 
 
 class TestSendTestRoutes(ConsoleTestCase):
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_unsaved_values_are_tested_without_being_stored(
         self, mock_post: MagicMock,
     ) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         auth = await self._login()
         resp = await self.client.post(
             f"{NOTIFIERS_PATH}/test", json=create_body(relays=["kraken"]), headers=auth,
@@ -739,18 +741,56 @@ class TestSendTestRoutes(ConsoleTestCase):
         self.assertIsInstance(result["durationMs"], int)
 
         self.assertEqual(mock_post.call_args.args[0], WEBHOOK_URL)
-        body = json.loads(mock_post.call_args.kwargs["content"])
+        body = json.loads(mock_post.call_args.kwargs["body"])
         self.assertEqual(body["data"], [])
         self.assertEqual((body["broker"], body["relayId"]), ("kraken", "kraken"))
         # Nothing saved, nothing applied.
         self.assertEqual(self._stored_count(), 0)
         self.assertEqual(self.relays["kraken"].notifiers, [])
 
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    async def test_webhook_test_has_threads_of_its_own_and_one_place_per_user(self) -> None:
+        """Its receiver decides how long it lasts, so it takes no thread that others need."""
+        may_answer = threading.Event()
+        self.addCleanup(may_answer.set)
+        has_started = threading.Semaphore(0)
+        thread_names: list[str] = []
+
+        def answer_when_told(url: str, **request: object) -> ReceiverAnswer:
+            thread_names.append(threading.current_thread().name)
+            has_started.release()
+            may_answer.wait(5)
+            return receiver_answer()
+
+        auth = await self._login()
+        with patch(POST_TO_RECEIVER, new=answer_when_told):
+            first = asyncio.get_running_loop().create_task(
+                self.client.post(f"{NOTIFIERS_PATH}/test", json=create_body(), headers=auth),
+            )
+            self.assertTrue(await asyncio.to_thread(has_started.acquire, True, 5))
+            second = await self.client.post(
+                f"{NOTIFIERS_PATH}/test", json=create_body(), headers=auth,
+            )
+            self.assertEqual(second.status, 429)
+            self.assertEqual(
+                (await second.json())["error"], "Your previous test delivery is still going on",
+            )
+            may_answer.set()
+            self.assertEqual((await first).status, 200)
+            # The place is free again.
+            third = await self.client.post(
+                f"{NOTIFIERS_PATH}/test", json=create_body(), headers=auth,
+            )
+            self.assertEqual(third.status, 200)
+        # The refused test sent nothing.
+        self.assertEqual(len(thread_names), 2)
+        for name in thread_names:
+            self.assertTrue(name.startswith("webhook-test"), name)
+
+    @patch(POST_TO_RECEIVER)
     async def test_failed_delivery_is_a_200_with_ok_false(self, mock_post: MagicMock) -> None:
-        request = httpx.Request("POST", WEBHOOK_URL)
-        mock_post.return_value = httpx.Response(
-            403, json={"error": "quota exceeded"}, request=request,
+        mock_post.return_value = receiver_answer(
+            403, reason_phrase="Forbidden", headers={"Content-Type": "application/json"},
+            body=b'{"error": "quota exceeded"}',
         )
         auth = await self._login()
         resp = await self.client.post(f"{NOTIFIERS_PATH}/test", json=create_body(), headers=auth)
@@ -760,7 +800,7 @@ class TestSendTestRoutes(ConsoleTestCase):
         self.assertIn("HTTP 403", result["detail"])
         self.assertIn("quota exceeded", result["detail"])
 
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_invalid_unsaved_values_are_rejected_before_sending(
         self, mock_post: MagicMock,
     ) -> None:
@@ -771,11 +811,11 @@ class TestSendTestRoutes(ConsoleTestCase):
         self.assertEqual(resp.status, 400)
         mock_post.assert_not_called()
 
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_saved_notifier_is_tested_with_its_stored_secret(
         self, mock_post: MagicMock,
     ) -> None:
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         auth = await self._login()
         created = await self._create(auth)
         resp = await self.client.post(f"{NOTIFIERS_PATH}/{created['id']}/test", headers=auth)
@@ -783,15 +823,15 @@ class TestSendTestRoutes(ConsoleTestCase):
         self.assertTrue((await resp.json())["ok"])
 
         kwargs = mock_post.call_args.kwargs
-        expected = hmac.new(SIGNING_SECRET.encode(), kwargs["content"].encode(), hashlib.sha256)
+        expected = hmac.new(SIGNING_SECRET.encode(), kwargs["body"], hashlib.sha256)
         self.assertEqual(kwargs["headers"]["X-Signature-256"], f"sha256={expected.hexdigest()}")
 
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_saved_notifier_can_be_tested_with_unsaved_edits(
         self, mock_post: MagicMock,
     ) -> None:
         """Editing the URL and testing must not require re-entering the secret."""
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         auth = await self._login()
         created = await self._create(auth)
         resp = await self.client.post(
@@ -817,16 +857,16 @@ class TestSendTestRoutes(ConsoleTestCase):
 class TestSendTestWithNoRelayRunning(ConsoleTestCase):
     relay_names = ()
 
-    @patch("relay_core.notifier.webhook.notifier.httpx.post")
+    @patch(POST_TO_RECEIVER)
     async def test_payload_is_sent_as_the_env_relay_of_the_first_adapter(
         self, mock_post: MagicMock,
     ) -> None:
         """The payload contract requires a broker and a relay id."""
-        mock_post.return_value = MagicMock(status_code=200)
+        mock_post.return_value = receiver_answer()
         auth = await self._login()
         resp = await self.client.post(f"{NOTIFIERS_PATH}/test", json=create_body(), headers=auth)
         self.assertEqual(resp.status, 200, await resp.text())
-        body = json.loads(mock_post.call_args.kwargs["content"])
+        body = json.loads(mock_post.call_args.kwargs["body"])
         self.assertEqual((body["broker"], body["relayId"]), ("ibkr", "ibkr"))
 
 

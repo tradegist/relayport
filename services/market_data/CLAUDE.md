@@ -10,7 +10,8 @@ Standalone aiohttp container serving market data lookups. Has its own `MD_API_TO
 
 ## Auth
 
-- **`MD_API_TOKEN`** is required at startup via `validate_api_token()`. Auth middleware rejects empty tokens with HTTP 500 (same pattern as the relay `API_TOKEN` guard — see root CLAUDE.md).
+- **`MD_API_TOKEN`** is required at startup via `validate_api_token()`. Auth middleware rejects empty tokens with HTTP 500 (same pattern as the relay `API_TOKEN` guard — see root CLAUDE.md), and compares the token as bytes: `compare_digest` raises for text outside ASCII. A deploy refuses a token under 32 characters.
+- **A log line holds a request's path through `_describe_path()`** (`routes/middlewares.py`): as it was sent and cut at 200 characters. A request without a token writes that line, so a decoded path could write lines of its own, and an uncut one as much as its sender likes.
 
 ## Adapter pattern
 
