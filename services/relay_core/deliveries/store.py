@@ -85,9 +85,12 @@ SentDeliveryState = Literal["delivered", "retrying", "failed"]
 _STATES: tuple[DeliveryState, ...] = get_args(DeliveryState)
 _SENT_STATES: tuple[SentDeliveryState, ...] = get_args(SentDeliveryState)
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 FILE_DESCRIPTION = "The deliveries db"
+
+# The waiting deliveries of each notifier, in the order in which they are due.
+WAITING_BY_NEXT_ATTEMPT_INDEX = "deliveries_waiting_by_next_attempt"
 
 # Tables whose rows belong to a user: each has an ``owner_id`` column and is
 # read and written through ``OwnedDeliveries``, ``OwnedLatestTrades`` or the
@@ -202,6 +205,14 @@ def create_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         "CREATE INDEX IF NOT EXISTS deliveries_waiting"
         " ON deliveries (owner_id, notifier_id, queued_at) WHERE state = 'waiting'"
+    )
+    # For the trade queue's worker, which asks again and again which notifiers
+    # have a delivery that is due: the first one of each notifier answers, so
+    # it is found without going through the others that wait.
+    conn.execute(
+        f"CREATE INDEX IF NOT EXISTS {WAITING_BY_NEXT_ATTEMPT_INDEX}"
+        " ON deliveries (owner_id, notifier_id, next_attempt_at, keep_until)"
+        " WHERE state = 'waiting'"
     )
     # For the last delivery of a notifier, which a paused one has behind a
     # skipped row per delivery since.

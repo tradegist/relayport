@@ -7,17 +7,22 @@ import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 
-import { createSupervisor, withWaitedMs } from "./supervisor.ts";
+import { createSupervisor, findNodeVersionProblem, withWaitedMs } from "./supervisor.ts";
 
 type Run = NonNullable<Parameters<typeof createSupervisor>[0]>;
 
-async function start(test: TestContext, run: Run, requestTimeLimitMs?: number): Promise<string> {
+async function start(
+  test: TestContext,
+  run: Run,
+  requestTimeLimitMs?: number,
+  onBroken?: () => void,
+): Promise<string> {
   for (const method of ["log", "warn", "error"] as const) {
     test.mock.method(console, method, () => undefined);
   }
   const directory = mkdtempSync(join(tmpdir(), "sandbox-"));
   const path = join(directory, "s");
-  const server = createSupervisor(run, requestTimeLimitMs);
+  const server = createSupervisor(run, requestTimeLimitMs, onBroken);
   server.listen(path);
   await once(server, "listening");
   test.after(() => {
@@ -116,6 +121,73 @@ describe("the supervisor", () => {
     for (const socket of sockets) socket.destroy();
   });
 
+  it("gives a check its turn before a preview that waits", async (test) => {
+    const started: string[] = [];
+    const path = await start(test, async (line) => {
+      started.push(line.toString("latin1", 0, 9).split(" ", 1)[0] ?? "");
+      await wait(40);
+      return '{"results":[]}\n';
+    });
+    const replies = [send(path, request("preview"))];
+    await wait(10);
+    replies.push(send(path, request("preview")));
+    await wait(10);
+    replies.push(send(path, request("check")));
+    await Promise.all(replies);
+    assert.deepEqual(started, ["preview", "check", "preview"]);
+  });
+
+  describe("after a run that was killed", () => {
+    const CRASHED = '{"error":{"code":"crashed","message":"killed","line":null}}\n';
+    const TIMED_OUT = '{"error":{"code":"timed_out","message":"too slow","line":null}}\n';
+    const isCheckOfTheContainer = (line: Buffer): boolean => line.toString().startsWith("check ");
+
+    for (const killed of [CRASHED, TIMED_OUT]) {
+      it(`says that the code did not start when code that does nothing is killed too: ${killed.slice(18, 27)}`, async (test) => {
+        let brokenCount = 0;
+        const path = await start(
+          test,
+          () => Promise.resolve(killed),
+          undefined,
+          () => (brokenCount += 1),
+        );
+        const reply = await send(path, request());
+        assert.match(reply, /^\d+ \{"error":\{"code":"not_started"/);
+        await wait(20);
+        assert.equal(brokenCount, 1);
+      });
+    }
+
+    it("answers with the failure of the run when the container still runs code", async (test) => {
+      let brokenCount = 0;
+      const checks: string[] = [];
+      const path = await start(
+        test,
+        (line) => {
+          if (!isCheckOfTheContainer(line)) return Promise.resolve(CRASHED);
+          checks.push(line.toString());
+          return Promise.resolve('{"results":[]}\n');
+        },
+        undefined,
+        () => (brokenCount += 1),
+      );
+      assertAnsweredAtOnce(await send(path, request()), CRASHED);
+      assert.deepEqual(checks, ['check {"code":"return [1]","contexts":[]}']);
+      assert.equal(brokenCount, 0);
+    });
+
+    it("asks nothing more after a run that ended by itself", async (test) => {
+      let runCount = 0;
+      const syntaxError = '{"error":{"code":"syntax_error","message":"x","line":1}}\n';
+      const path = await start(test, () => {
+        runCount += 1;
+        return Promise.resolve(syntaxError);
+      });
+      assertAnsweredAtOnce(await send(path, request()), syntaxError);
+      assert.equal(runCount, 1);
+    });
+  });
+
   it("cancels the run of a client that hangs up, and drops one that waits", async (test) => {
     const signals: AbortSignal[] = [];
     const path = await start(test, async (_line, signal) => {
@@ -136,4 +208,24 @@ describe("the supervisor", () => {
     assert.equal(signals.length, 1);
     assert.equal(signals[0]?.aborted, true);
   });
+});
+
+describe("findNodeVersionProblem", () => {
+  for (const version of ["v26.15.1", "v26.15.2", "v26.16.0", "v27.0.0", "v100.0.0"]) {
+    it(`finds none for ${version}`, () => {
+      assert.equal(findNodeVersionProblem(version, "26.15.1"), null);
+    });
+  }
+
+  for (const version of ["v26.15.0", "v26.14.9", "v26.9.30", "v24.22.2"]) {
+    it(`refuses ${version}`, () => {
+      assert.match(findNodeVersionProblem(version, "26.15.1") ?? "", /older than 26\.15\.1/);
+    });
+  }
+
+  for (const version of ["", "v26", "v26.x.1", "nonsense"]) {
+    it(`refuses a version it cannot read: ${JSON.stringify(version)}`, () => {
+      assert.match(findNodeVersionProblem(version, "26.15.1") ?? "", /cannot be read/);
+    });
+  }
 });

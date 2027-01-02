@@ -5,6 +5,7 @@
  */
 
 import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { setTimeout as wait } from "node:timers/promises";
 import { promisify } from "node:util";
@@ -46,6 +47,39 @@ export async function findSeparationProblems(socketDir: string): Promise<string[
   } finally {
     otherRun.kill("SIGKILL");
   }
+}
+
+/**
+ * The kernel's objects that no process holds and no file shows, so that nothing ends them when
+ * their run ends, with the setting that says how many there can be. The next run, of another
+ * user, could read what is left in one, and the memory it keeps counts against the container
+ * until every later run is killed for it. `ipc: none` only takes `/dev/shm` away.
+ */
+const LEFTOVER_OBJECT_LIMITS: Record<string, string> = {
+  "System V shared memory": "/proc/sys/kernel/shmmni",
+  "System V message queues": "/proc/sys/kernel/msgmni",
+  "System V semaphores": "/proc/sys/kernel/sem",
+  "POSIX message queues": "/proc/sys/fs/mqueue/queues_max",
+};
+
+/**
+ * What a run could leave behind for the next one. Empty when the kernel allows none of these
+ * objects: every number of each setting is 0 (docker-compose.yml, `sysctls`).
+ */
+export function findLeftoverObjectProblems(
+  readSetting: (file: string) => string = (file) => readFileSync(file, "utf8"),
+): string[] {
+  return Object.entries(LEFTOVER_OBJECT_LIMITS).flatMap(([name, file]) => {
+    let setting: string;
+    try {
+      setting = readSetting(file).trim();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "unknown";
+      return [`Whether a run can leave ${name} behind could not be read: ${code}`];
+    }
+    const allowsNone = setting !== "" && setting.split(/\s+/).every((number) => number === "0");
+    return allowsNone ? [] : [`A run can leave ${name} behind: ${file} is not 0`];
+  });
 }
 
 /** Only a refusal counts: any other error means that the attempt proves nothing. */

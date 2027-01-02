@@ -96,6 +96,19 @@ class TestRefusedReplies:
         with pytest.raises(InvalidReplyError):
             parse_reply(line, kind="preview", trade_count=1)
 
+    @pytest.mark.parametrize("line", [
+        # The supervisor lets through what starts like a run's own answer. The last of a
+        # repeated key would make it a refusal of the container, which holds back nothing.
+        b'{"results":[],"results":null,"error":{"code":"busy","message":"x","line":null}}',
+        b'{"error":{"code":"syntax_error","code":"busy","message":"x","line":null}}',
+        b'{"error":{"code":"syntax_error","message":"x","line":null},'
+        b'"error":{"code":"not_started","message":"x","line":null}}',
+        b'{"results":[{"cells":["a"],"cells":["b"]}]}',
+    ], ids=lambda line: repr(line[:50]))
+    def test_key_given_twice_is_refused(self, line: bytes) -> None:
+        with pytest.raises(InvalidReplyError, match="gives a key twice"):
+            parse_reply(line, kind="preview", trade_count=1)
+
     @pytest.mark.parametrize("cells", [
         [], ["x"] * 51, ["x" * 1001], ["x" * 1000] * 6, [["x"]], [{}], "x", None, {"0": "x"},
     ], ids=lambda cells: repr(cells)[:40])

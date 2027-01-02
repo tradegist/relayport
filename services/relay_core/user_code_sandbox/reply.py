@@ -5,6 +5,7 @@ written it: a strict model, a limited size, and no value that JSON or Python
 would let through and a later step would choke on.
 """
 
+import json
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -22,7 +23,9 @@ from relay_core.user_code_sandbox.limits import (
     MAX_TRADES,
 )
 
-RunKind = Literal["delivery", "preview"]
+# ``check`` only asks whether the code parses, and is sent without a trade. The
+# container gives it its turn before the previews.
+RunKind = Literal["delivery", "check", "preview"]
 
 _Text = Annotated[str, Field(max_length=MAX_CELL_CHARACTERS)]
 _Number = Annotated[float, Field(allow_inf_nan=False)]
@@ -185,6 +188,7 @@ def parse_reply(
         ) from None
     if (reply.error is None) == (reply.results is None):
         raise InvalidReplyError("The reply must have either results or an error")
+    _refuse_repeated_keys(line)
     if reply.error is not None:
         if reply.error.code in ("invalid_request", "not_started", "busy"):
             # Its code only, which this test narrows to a `RefusalCode`. The text
@@ -213,6 +217,31 @@ def parse_reply(
     if kind == "delivery" and any(isinstance(result, SheetRowError) for result in results[:-1]):
         raise InvalidReplyError("The reply of a delivery has a result after a failed trade")
     return results
+
+
+class _RepeatedKeyError(Exception):
+    pass
+
+
+def _refuse_pairs_with_a_repeated_key(pairs: list[tuple[str, object]]) -> None:
+    if len({key for key, _ in pairs}) != len(pairs):
+        raise _RepeatedKeyError
+
+
+def _refuse_repeated_keys(line: bytes) -> None:
+    """Raise ``InvalidReplyError`` when an object of *line* gives a key twice.
+
+    Pydantic keeps the last of them. The container's supervisor tells by how
+    the answer of a run starts whether a run may give it: a second ``error``
+    behind the first one would pass as a refusal of the container itself. For
+    a line that Pydantic accepted: nothing is built from it here.
+    """
+    try:
+        json.loads(line, object_pairs_hook=_refuse_pairs_with_a_repeated_key)
+    except _RepeatedKeyError:
+        raise InvalidReplyError("The reply gives a key twice") from None
+    except (ValueError, RecursionError):
+        raise InvalidReplyError("The reply cannot be read a second time") from None
 
 
 def _to_row_error(error: _CodeError) -> SheetRowError:

@@ -9,7 +9,11 @@
 
 import { MAX_CODE_BYTES, MAX_TRADES } from "./limits.ts";
 
-export type RunKind = "delivery" | "preview";
+/**
+ * `check` only asks whether the code parses: it has no contexts. It is a kind of its own so that
+ * a save does not wait behind the previews of other users.
+ */
+export type RunKind = "delivery" | "check" | "preview";
 
 export interface RunRequest {
   kind: RunKind;
@@ -44,7 +48,9 @@ export type TradeResult = { cells: Cell[] } | { error: CodeError };
 /**
  * `invalid_request`, `not_started` and `busy` say that the code did not run:
  * the relay reports those as a failure of the container, the others as a
- * failure of the user's code.
+ * failure of the user's code. The process of a run says `syntax_error` and
+ * `invalid_request` only: the supervisor gives the others, and replaces a
+ * run's answer that claims one of them (runProcess.ts).
  */
 export type RunErrorCode =
   "invalid_request" | "syntax_error" | "timed_out" | "crashed" | "not_started" | "busy";
@@ -70,8 +76,10 @@ export class InvalidRequestError extends Error {}
 
 /** Reads nothing after the kind. */
 export function readKind(line: Buffer): RunKind {
-  const kind = /^(delivery|preview) /.exec(line.toString("latin1", 0, 9))?.[1];
-  if (!kind) throw new InvalidRequestError("The request must start with delivery or preview");
+  const kind = /^(delivery|check|preview) /.exec(line.toString("latin1", 0, 9))?.[1];
+  if (!kind) {
+    throw new InvalidRequestError("The request must start with delivery, check or preview");
+  }
   return kind as RunKind;
 }
 
@@ -95,6 +103,10 @@ export function parseRequest(line: Buffer): RunRequest {
   if (code.includes("\0")) throw new InvalidRequestError("code contains a NUL character");
   if (!Array.isArray(contexts) || contexts.length > MAX_TRADES || !contexts.every(isPlainObject)) {
     throw new InvalidRequestError(`contexts must be a list of at most ${MAX_TRADES} objects`);
+  }
+  // A check has its turn before the previews because it runs nothing.
+  if (kind === "check" && contexts.length > 0) {
+    throw new InvalidRequestError("a check has no contexts");
   }
   return { kind, code, contexts };
 }

@@ -15,7 +15,7 @@ after(() => {
 /** What needs root and Linux is tested on the container (tests/e2e). */
 const AS_CURRENT_USER: RunProcessOptions = { startCommand: [], takeUser: () => null };
 
-/** Run a script in place of run.ts. */
+/** Run a script in place of run.ts. It answers as a run does: with `results`, or an error. */
 async function runScript(source: string, options: RunProcessOptions = {}, signal?: AbortSignal) {
   const file = join(scripts, `${crypto.randomUUID()}.mjs`);
   writeFileSync(file, source);
@@ -49,17 +49,17 @@ describe("runInOwnProcess", () => {
     const echo = `
       let text = "";
       for await (const chunk of process.stdin) text += chunk;
-      console.log(JSON.stringify({ text }));`;
-    assert.deepEqual(await runScript(echo), { text: "the request" });
+      console.log(JSON.stringify({ results: [text] }));`;
+    assert.deepEqual(await runScript(echo), { results: ["the request"] });
   });
 
   it("gives the process an empty environment", async () => {
     const reply = await runScript(
-      "console.log(JSON.stringify({ names: Object.keys(process.env) }))",
+      "console.log(JSON.stringify({ results: Object.keys(process.env) }))",
     );
     // macOS adds the second one to every process.
     assert.deepEqual(
-      (reply.names as string[]).filter((name) => name !== "__CF_USER_TEXT_ENCODING"),
+      (reply.results as string[]).filter((name) => name !== "__CF_USER_TEXT_ENCODING"),
       ["TZ"],
     );
   });
@@ -77,9 +77,13 @@ describe("runInOwnProcess", () => {
       for (const [name, attempt] of Object.entries(tries)) {
         codes[name] = await attempt().then(() => "allowed", (e) => e.cause?.code ?? e.code);
       }
-      console.log(JSON.stringify(codes));
+      console.log(JSON.stringify({ results: [codes] }));
     `);
-    for (const [name, code] of Object.entries(reply)) assert.equal(code, "ERR_ACCESS_DENIED", name);
+    const [codes] = reply.results as Record<string, string>[];
+    assert.ok(codes);
+    for (const [name, code] of Object.entries(codes)) {
+      assert.equal(code, "ERR_ACCESS_DENIED", name);
+    }
   });
 
   it("kills a process that is over its time, and resolves once it is gone", async () => {
@@ -126,16 +130,52 @@ describe("runInOwnProcess", () => {
     });
   }
 
+  const sayAsARun = (reply: object): string =>
+    `console.log(${JSON.stringify(JSON.stringify(reply))})`;
+
+  // Code that controls the output of its run escaped the engine and Node. The relay takes
+  // `busy` for "try again in a moment", without an end and without telling anybody.
+  for (const code of ["busy", "not_started", "timed_out", "crashed"]) {
+    it(`does not pass on "${code}" when the process of the run says it`, async (test) => {
+      test.mock.method(console, "error", () => undefined);
+      const reply = await runScript(
+        sayAsARun({ error: { code, message: "said by the run", line: null } }),
+      );
+      assert.equal(reply.error?.code, "crashed");
+      assert.doesNotMatch(reply.error.message, /said by the run/);
+    });
+  }
+
+  for (const code of ["syntax_error", "invalid_request"]) {
+    it(`passes on "${code}", which the process of a run says itself`, async () => {
+      const said = { error: { code, message: "said by the run", line: null } };
+      assert.deepEqual(await runScript(sayAsARun(said)), said);
+    });
+  }
+
+  for (const [name, reply] of [
+    ["an answer that is neither results nor an error", { busy: true }],
+    ["results that are not a list", { results: null, error: { code: "busy" } }],
+    ["an error after other fields", { message: "x", error: { code: "busy" } }],
+  ] as const) {
+    it(`reports ${name} as a crash`, async (test) => {
+      test.mock.method(console, "error", () => undefined);
+      assert.equal((await runScript(sayAsARun(reply))).error?.code, "crashed");
+    });
+  }
+
   it("ends what the process started itself", async () => {
     const reply = await runScript(
       `import { spawn } from "node:child_process";
        const { pid } = spawn("sleep", ["30"], { stdio: "ignore" });
-       console.log(JSON.stringify({ pid }));
+       console.log(JSON.stringify({ results: [pid] }));
        process.exit(0);`,
       { nodeOptions: [] },
     );
     await wait(50);
-    assert.throws(() => process.kill(reply.pid as number, 0), { code: "ESRCH" });
+    const [pid] = reply.results as number[];
+    assert.ok(pid);
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
   });
 
   it("gives up on a killed process that stays, and does not resolve before it is gone", async () => {

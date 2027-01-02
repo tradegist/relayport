@@ -7,6 +7,7 @@ import unittest
 from integrations.google.request_limits import (
     MAX_OTHER_READS,
     MAX_OTHER_READS_PER_ACCOUNT,
+    MAX_OTHER_READS_PER_OWNER,
     MAX_WRITES,
     MAX_WRITES_PER_ACCOUNT,
     CountedWritePlace,
@@ -113,15 +114,26 @@ class TestTotal(_LimitsTestCase):
         self.with_notifier = {first}
         self.assertEqual(self.write_with_many_accounts(first), MAX_WRITES - 3)
 
-    def test_user_without_an_enabled_notifier_gets_shared_writes_only(self) -> None:
+    def test_user_without_an_enabled_notifier_gets_the_shared_writes(self) -> None:
+        newcomer, *others = _owners(50)
+        self.with_notifier = set(others)
+        # 49 users have 5 each: 5 are shared.
+        self.assertEqual(self.write_until_refused(newcomer), 5)
+
+    def test_user_without_an_enabled_notifier_can_write_when_nothing_is_shared(self) -> None:
+        """A test row before the first save, or with the only notifier paused."""
         newcomer, *others = _owners(51)
         self.with_notifier = set(others)
-        with self.assertRaises(RequestLimitError):
-            # 50 users have 5 each: nothing is shared.
-            self.write(newcomer)
-        self.with_notifier = set(others[:49])
-        for _ in range(5):
-            self.write(newcomer)
+        # 50 users have 5 each. One more would leave 4 to each: the newcomer has those.
+        self.assertEqual(self.write_until_refused(newcomer), 4)
+        # The others still have their own.
+        self.assertEqual(self.write_until_refused(others[0]), 5)
+
+    def test_part_of_a_user_without_a_notifier_never_passes_the_total(self) -> None:
+        newcomer, *others = _owners(51)
+        self.with_notifier = set(others)
+        for owner_id in others:
+            self.assertEqual(self.write_until_refused(owner_id), 5)
         with self.assertRaises(RequestLimitError):
             self.write(newcomer)
 
@@ -208,6 +220,19 @@ class TestOtherReads(_LimitsTestCase):
         self.assertEqual(set(self.totals_reached), {"other_reads"})
         self.now += 60
         self.limits.take_other_read(owners[0], owners[0])
+
+    def test_accounts_of_one_user_together_get_no_more_than_one_account(self) -> None:
+        """A user with several Google accounts must not take the reads of everybody."""
+        hoarder, another, third = _owners(3)
+        counts = [self._read_until_refused(hoarder, f"account {number}") for number in range(3)]
+        self.assertEqual(counts, [MAX_OTHER_READS_PER_OWNER, 0, 0])
+        self.assertEqual(self.totals_reached, [])
+        self._read_until_refused(another, "accounts of another")
+        self.limits.take_other_read(third, "account of a third")
+        # The wait is for that user's own reads.
+        with self.assertRaises(RequestLimitError) as refused:
+            self.limits.take_other_read(hoarder, "account 4")
+        self.assertEqual(refused.exception.wait_s, 60)
 
     def test_reads_take_nothing_from_the_writes(self) -> None:
         (owner_id,) = _owners(1)

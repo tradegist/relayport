@@ -82,6 +82,33 @@ class TestDueNotifiers(_AllOwnersTestCase):
             ["held", "q1"],
         )
 
+    def test_each_notifier_of_each_owner_is_found_whatever_waits_next_to_it(self) -> None:
+        owners = (OWNER, OTHER_OWNER)
+        for owner in owners:
+            for notifier_id in ("a", "b", "c"):
+                notifier = RecordingQueuedNotifier(notifier_id, owner_id=owner)
+                # Several deliveries each, so that a notifier is passed over in one step.
+                for number in range(3):
+                    key = self.queue(notifier, [make_trade(number)], delivery_id=f"d{number}")
+                    if notifier_id == "b" or number == 0:
+                        # Nothing of "b" is due, and of the others not the oldest one.
+                        OwnedTradeQueue(self.conn, owner).postpone_delivery(
+                            key, until=NOW + 600, try_round=0,
+                        )
+        self.clock.advance(5)
+        self.queue(RecordingQueuedNotifier("b", owner_id=OTHER_OWNER), [make_trade(9)], delivery_id="late")
+        due = list_due_notifiers_of_all_owners(self.conn, NOW + 5)
+        self.assertEqual(
+            sorted((d.owner_id, d.notifier_id, d.oldest_due_at) for d in due),
+            sorted([
+                (OWNER, "a", NOW), (OWNER, "c", NOW),
+                (OTHER_OWNER, "a", NOW), (OTHER_OWNER, "b", NOW + 5), (OTHER_OWNER, "c", NOW),
+            ]),
+        )
+
+    def test_nothing_waits(self) -> None:
+        self.assertEqual(list_due_notifiers_of_all_owners(self.conn, NOW), [])
+
     def test_hold_of_another_owners_notifier_with_the_same_id_does_not_count(self) -> None:
         self.queue(self.notifier, make_trades(2))
         OwnedTradeQueue(self.conn, OTHER_OWNER).record_notifier_failure(

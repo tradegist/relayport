@@ -1057,7 +1057,7 @@ A webhook receives a payload while the relay polls or listens. A destination tha
 - **Storing counts as delivering.** Once the trades are committed to the deliveries db, encrypted, the fills are marked processed, also when that notifier is the only one. If they cannot be committed, nothing is marked, the relay sends the fills again and the host gets an alert email.
 - **A worker writes them**, in parts of at most 25 trades, one part at a time per user. Users take turns, so one user's backlog, slow code or slow destination does not hold up another's trades by more than one part.
 - **A trade is deleted as soon as it is written.**
-- **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once, and so does **Try again now**, next to the last problem in the notifier's form. It waits up to 10 seconds for the try and then says what became of it. When a trade's time is up it is deleted and recorded as not delivered.
+- **A failure is tried again** after 1, 5 and 15 minutes, 1 hour, then every 6 hours, for as long as the notifier keeps unsent trades: 0 to 30 days, 7 by default, counted from when the trade was stored. Saving the notifier tries at once, and so does **Try again now**, next to the last problem in the notifier's form. It waits up to 10 seconds for the try and then says what became of it. It can be asked 3 times a minute for one notifier, and it repairs nothing: a try that fails again is recorded like any other. When a trade's time is up it is deleted and recorded as not delivered.
 - **A paused notifier keeps the trades that already wait** until their time is up, and writes them if it is turned on again. Trades that arrive while it is paused are skipped. Deleting a notifier deletes its waiting trades.
 - **With 0 days no trade is stored** (in the console: **Save the trade and try again** turned off). [The last error of your code](#the-last-error-of-your-code) still is, unless you turn that off. The trades are sent directly, within 15 seconds, in the same parts of 25. If that fails and another notifier received them, this one never gets the rest; if it is the only notifier, the relay sends the fills again as it does for a webhook, without the trades that were written. A direct send does not wait for a limit either: over one it stops, and what follows is the same.
 - **At most 5,000 trades and 64 MB wait per user.** A payload is accepted whole while the user is below both; above, new trades are handled as with 0 days. The user gets an email from 4,000.
@@ -1098,7 +1098,7 @@ curl -s -X POST "$BASE/sandbox-code/preview" -b "$AUTH" \
 - `results` has one entry per trade, with its `cells` or an `error` (`message`, `line`). When the code fails as a whole, for instance because it does not parse, `results` is empty and the `error` is at the top.
 - At most 25 trades fit in one run. `leftOutTradeCount` says how many of the oldest did not.
 - **A trade can have several fills** (`fillCount`). `raw` is that of the first one, while the price, volume, cost and fee cover all of them.
-- A user can run one preview at a time and 20 per minute, and change the settings of their relays 20 times per minute.
+- A user can run one preview at a time and 20 per minute, and change the settings of their relays 20 times per minute. The previews of all users run one after the other, each user in turn: one that waits more than 12 seconds for its turn answers `503`, and can be sent again.
 
 ### Authentication
 
@@ -1219,8 +1219,9 @@ Google allows a project 300 writes and 300 reads a minute, and 60 of each per Go
 | Rows per user                                       | 1,000 an hour                                                                                                                             |
 | Writes, all users together                          | 250 a minute. Each comes with one read of the sheet's current name                                                                        |
 | Writes guaranteed to a user                         | 5 a minute, for each user with an enabled Google Sheet notifier (fewer when there are more than 50 such users). The rest is shared by all |
+| Test rows of a user without an enabled notifier     | From what is shared. When nothing is shared, as many as one more user would be guaranteed                                                 |
 | Writes per Google account                           | 50 a minute, whoever uses it. Users who connected the same account are guaranteed a part of it in the same way                            |
-| Other reads, such as the list of sheets in the form | 40 a minute, 8 per Google account                                                                                                         |
+| Other reads, such as the list of sheets in the form | 40 a minute, 8 per Google account, and 8 for the accounts of one user together                                                            |
 
 - **Over a limit, trades wait and are written later.** The list says **Waiting** and the form says which limit it is. **Try again now** checks the limit again: it does not go around it.
 - **A notifier with Save the trade and try again turned off cannot wait.** Over a limit, its trades are lost when another notifier received them, and are sent again by the relay when it is the only one.

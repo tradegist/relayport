@@ -84,6 +84,16 @@ services:
     # No /dev/shm: it stays writable in a read-only container, and what one run
     # leaves there the next one finds.
     ipc: none
+    # Nor any of the kernel's objects that belong to no process and no file:
+    # System V shared memory, message queues and semaphores, and POSIX message
+    # queues. `ipc: none` leaves them, nothing ends them with their run, and the
+    # memory one keeps counts against this container until every later run is
+    # killed for it. The supervisor refuses to start when one of these is not 0.
+    sysctls:
+      kernel.shmmni: 0
+      kernel.msgmni: 0
+      kernel.sem: "0 0 0 0"
+      fs.mqueue.queues_max: 0
     read_only: true
     # For the supervisor only, to start each run as a user of its own and to kill
     # what is left of it. The runs have none, and cannot get any.

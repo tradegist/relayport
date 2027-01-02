@@ -23,7 +23,7 @@ from relay_core.versioned_db import (
     write_transaction,
 )
 
-from ..store import DeliveryKey
+from ..store import WAITING_BY_NEXT_ATTEMPT_INDEX, DeliveryKey
 from .limits import MAX_CODE_RUNS_PER_OWNER, WriteLimit
 from .store import code_error_place, error_detail_place, part_place
 
@@ -44,23 +44,65 @@ class DueNotifier:
     oldest_due_at: int
 
 
+# The waiting deliveries, through the index that has each notifier's in the
+# order in which they are due. The condition on the state is the index's own,
+# word for word: SQLite ignores a partial index otherwise.
+_WAITING_DELIVERIES = f"deliveries INDEXED BY {WAITING_BY_NEXT_ATTEMPT_INDEX} WHERE state = 'waiting'"
+
+# Every notifier with a waiting delivery, one row each. Each step goes straight
+# to the first delivery of the next notifier: the owner's next notifier, or
+# else the first notifier of the next owner. A ``GROUP BY`` would read every
+# waiting delivery to name the same notifiers.
+_NOTIFIERS_WITH_WAITING_DELIVERIES = (
+    "waiting_notifier(owner_id, notifier_id) AS ("
+    "  SELECT owner_id, notifier_id FROM ("
+    f"   SELECT owner_id, notifier_id FROM {_WAITING_DELIVERIES}"
+    "    ORDER BY owner_id, notifier_id LIMIT 1)"
+    "  UNION ALL"
+    "  SELECT next.owner_id, next.notifier_id FROM waiting_notifier"
+    "   JOIN deliveries AS next ON next.rowid = COALESCE("
+    f"    (SELECT rowid FROM {_WAITING_DELIVERIES}"
+    "      AND owner_id = waiting_notifier.owner_id"
+    "      AND notifier_id > waiting_notifier.notifier_id"
+    "     ORDER BY notifier_id LIMIT 1),"
+    f"    (SELECT rowid FROM {_WAITING_DELIVERIES}"
+    "      AND owner_id > waiting_notifier.owner_id"
+    "     ORDER BY owner_id, notifier_id LIMIT 1))"
+    ")"
+)
+
+
 def list_due_notifiers_of_all_owners(conn: sqlite3.Connection, now: int) -> list[DueNotifier]:
     """Return every notifier that has a waiting delivery to try now.
 
     Without those that are held back, and without the deliveries whose time
     is up: expiry ends those.
+
+    Each turn of each thread of the worker asks, under the lock of the
+    claims. It reads the first due delivery of each notifier and no other,
+    so a full queue costs what a short one does. A delivery whose time is
+    up and that expiry has not ended yet is read on the way to it.
     """
     return [
         DueNotifier(OwnerId(owner_id), notifier_id, oldest_due_at)
         for owner_id, notifier_id, oldest_due_at in conn.execute(
-            "SELECT owner_id, notifier_id, MIN(next_attempt_at) FROM deliveries"
-            " WHERE state = 'waiting' AND next_attempt_at <= ? AND keep_until > ?"
+            f"WITH RECURSIVE {_NOTIFIERS_WITH_WAITING_DELIVERIES},"
+            " due_notifier(owner_id, notifier_id, oldest_due_at) AS ("
+            "  SELECT owner_id, notifier_id,"
+            f"   (SELECT next_attempt_at FROM {_WAITING_DELIVERIES}"
+            "     AND owner_id = waiting_notifier.owner_id"
+            "     AND notifier_id = waiting_notifier.notifier_id"
+            "     AND next_attempt_at <= :now AND keep_until > :now"
+            "    ORDER BY next_attempt_at LIMIT 1)"
+            "  FROM waiting_notifier"
+            " )"
+            " SELECT owner_id, notifier_id, oldest_due_at FROM due_notifier"
+            " WHERE oldest_due_at IS NOT NULL"
             "  AND NOT EXISTS (SELECT 1 FROM trade_queue_notifiers AS notifier"
-            "   WHERE notifier.owner_id = deliveries.owner_id"
-            "    AND notifier.notifier_id = deliveries.notifier_id"
-            "    AND notifier.held_until > ?)"
-            " GROUP BY owner_id, notifier_id",
-            (now, now, now),
+            "   WHERE notifier.owner_id = due_notifier.owner_id"
+            "    AND notifier.notifier_id = due_notifier.notifier_id"
+            "    AND notifier.held_until > :now)",
+            {"now": now},
         ).fetchall()
     ]
 

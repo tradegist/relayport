@@ -93,7 +93,11 @@ from .checks import (
 )
 from .conversion import apply_patch, record_from_create, to_view
 from .delivery_tester import send_test
-from .google_sheet_checks import enforce_change_limit, run_google_call
+from .google_sheet_checks import (
+    enforce_change_limit,
+    enforce_requested_try_limit,
+    run_google_call,
+)
 from .google_sheet_conversion import CheckedSheetPatch
 from .parsing import parse_create, parse_patch
 from .queue_status import (
@@ -538,6 +542,8 @@ async def handle_try_waiting_trades(request: web.Request) -> web.StreamResponse:
         raise ApiError(404, "Notifier not found")
     if record.trade_queue_settings is None:
         raise ApiError(400, "This type of notifier keeps no trades waiting")
+    # The notifier's own limit first: a try it refuses is not counted for the owner.
+    enforce_requested_try_limit(state, owner_id, notifier_id)
     enforce_change_limit(state, owner_id)
     before = await read_queue_status(record, includes_server_problem=False)
     outcome = await asyncio.to_thread(try_waiting_trades_on_request, owner_id, notifier_id)

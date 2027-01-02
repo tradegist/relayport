@@ -127,6 +127,13 @@ class TestMeasurement:
         assert measurement.total_ms >= 100
 
 
+def test_check_is_a_kind_of_its_own_and_has_no_trade(start_sandbox: StartSandbox) -> None:
+    """The container answers it before the previews that wait."""
+    sandbox = start_sandbox(reply_with({"results": []}))
+    assert run_user_code("return [1]", [], kind="check", socket_path=sandbox.path) == []
+    assert sandbox.requests == [b'check {"code": "return [1]", "contexts": []}\n']
+
+
 def test_error_of_the_code_is_not_an_error_of_the_container(start_sandbox: StartSandbox) -> None:
     sandbox = start_sandbox(reply_with({"error": {"code": "syntax_error", "message": "x", "line": 2}}))
     with pytest.raises(UserCodeError):

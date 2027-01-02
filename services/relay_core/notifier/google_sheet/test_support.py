@@ -67,6 +67,7 @@ class FakeCodeRuns:
         self.errors: list[Exception] = []
         # The code and the order ids of every run, and the time it was given.
         self.runs: list[tuple[str, list[str]]] = []
+        self.kinds: list[str | None] = []
         self.deadlines_s: list[float] = []
         self.before_run: Callable[[], None] | None = None
 
@@ -74,6 +75,7 @@ class FakeCodeRuns:
         self, code: str, inputs: Sequence[UserCodeInput], **options: Any,
     ) -> list[SheetRow | SheetRowError]:
         self.runs.append((code, [run.trade.orderId for run in inputs]))
+        self.kinds.append(options.get("kind"))
         self.deadlines_s.append(options.get("deadline_s") or 0.0)
         if self.before_run is not None:
             self.before_run()

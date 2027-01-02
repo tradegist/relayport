@@ -137,6 +137,7 @@ A frequent path is code that runs again and again without anybody asking: a requ
 - **New dep** → pin immediately. Runtime: exact (`==`) in service file. Dev: major-version (`>=X,<X+1`).
 - **All services pinning the same dep must use the same version.** Check: `grep -r 'aiohttp==' services/*/requirements.txt`.
 - **The relay image builds SQLite from its source** (`services/relay_core/Dockerfile`): Debian's package has the "WAL-reset bug" (fixed in 3.51.3). Version, address and SHA3-256 are pinned there; the build stops on another hash or if Python loads another version. Dependabot does not see it: update the three values by hand. Never go back to the base image's library or below 3.51.3. A new image that opens a SQLite file in write-ahead mode from several threads or processes needs the same stage.
+- **The user code sandbox image names Node by its full version and the digest of the image** (`services/user_code_sandbox/Dockerfile`): it runs hostile code, and a tag such as `26-slim` moves. Dependabot proposes each new version. The supervisor refuses to start below `MIN_NODE_VERSION` (`services/user_code_sandbox/src/limits.ts`): raise it when a Node release fixes something that a run uses. Never go back to a tag without a digest.
 
 ## Code Style
 

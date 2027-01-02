@@ -30,7 +30,7 @@ from integrations.google.user_messages import FILE_NOT_CHECKED
 from relay_core.console.google_calls import MAX_CALLS_PER_OWNER, MAX_FILE_CHECKS_PER_MINUTE
 from relay_core.console.notifiers import queue_status
 from relay_core.console.notifiers.google_sheet_checks import MAX_SHEET_CHANGES_PER_MINUTE
-from relay_core.console.sandbox_code.code_runs import MAX_CONCURRENT_CODE_RUNS
+from relay_core.console.sandbox_code.code_runs import MAX_CONCURRENT_CODE_CHECKS
 from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.console.test_support import (
     NOTIFIERS_PATH,
@@ -743,28 +743,41 @@ class TestLimits(_SheetRoutesTestCase):
             release.set()
             await asyncio.gather(*tasks)
 
-    async def _save_while_code_runs_of(self, owners: list[OwnerId]) -> ClientResponse:
-        """Save a notifier while each of *owners* has a run of code going on."""
+    async def _save_while_code_is_checked_for(self, owners: list[OwnerId]) -> ClientResponse:
+        """Save a notifier while the code of each of *owners* is being checked."""
         release = threading.Event()
-        code_runs = self.app[CONSOLE_STATE_KEY].code_runs
-        running = [code_runs.start(owner_id, release.wait, 5) for owner_id in owners]
+        code_checks = self.app[CONSOLE_STATE_KEY].code_checks
+        running = [code_checks.start(owner_id, release.wait, 5) for owner_id in owners]
         try:
             return await self.post(self.body())
         finally:
             release.set()
             await asyncio.gather(*running)
 
-    async def test_save_while_the_user_has_a_run_of_code_names_no_preview(self) -> None:
-        resp = await self._save_while_code_runs_of([self.admin_owner_id])
-        await self.assert_refused(resp, 429, "another run of your code is still going on")
+    async def test_save_is_not_held_up_by_the_previews_of_other_users(self) -> None:
+        """Previews have threads and turns of their own, and a check goes before them."""
+        release = threading.Event()
+        previews = self.app[CONSOLE_STATE_KEY].previews
+        running = previews.start(OwnerId("previewing-owner"), release.wait, 5)
+        try:
+            resp = await self.post(self.body())
+        finally:
+            release.set()
+            await running
+        self.assertEqual(resp.status, 201, await resp.text())
+        self.assertEqual(self.code_runs.kinds, ["check"])
+
+    async def test_save_while_the_users_code_is_checked_names_no_preview(self) -> None:
+        resp = await self._save_while_code_is_checked_for([self.admin_owner_id])
+        await self.assert_refused(resp, 429, "another check of your code is still going on")
         self.assertNotIn("preview", (await resp.json())["error"])
         self.assertEqual((self._stored_count(), self.code_runs.runs), (0, []))
 
-    async def test_save_while_every_place_for_code_is_taken_names_no_preview(self) -> None:
-        others = [OwnerId(f"other-owner-{number}") for number in range(MAX_CONCURRENT_CODE_RUNS)]
+    async def test_save_while_every_place_for_a_check_is_taken_names_no_preview(self) -> None:
+        others = [OwnerId(f"other-owner-{number}") for number in range(MAX_CONCURRENT_CODE_CHECKS)]
         with self.assertLogs("console.sandbox_code", level="WARNING"):
-            resp = await self._save_while_code_runs_of(others)
-        await self.assert_refused(resp, 503, "too many runs of code are going on")
+            resp = await self._save_while_code_is_checked_for(others)
+        await self.assert_refused(resp, 503, "too many checks of code are going on")
         self.assertEqual(resp.headers["Retry-After"], "10")
         self.assertNotIn("preview", (await resp.json())["error"])
         self.assertEqual((self._stored_count(), self.code_runs.runs), (0, []))
@@ -1031,7 +1044,7 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
         key = self.queue_trades(self.notifier_id)
         self._hold_for_a_server_failure(try_round=0)
         view = await self._try_now(
-            worker_does=lambda: self._hold_for_a_server_failure(try_round=1), at_look=4,
+            worker_does=lambda: self._hold_for_a_server_failure(try_round=0), at_look=4,
         )
         self.assertIn("administrator", view["lastProblem"]["message"])
         self.assertEqual(self.looks, 4)
@@ -1057,7 +1070,7 @@ class TestTryingWaitingTradesNow(_SheetRoutesTestCase):
             with connect_deliveries_db() as conn:
                 OwnedTradeQueue(conn, self.admin_owner_id).hold_for_wait(
                     self.notifier_id, cause="writes_per_minute", until=int(time.time()) + 40,
-                    try_round=1, now=int(time.time()),
+                    try_round=0, now=int(time.time()),
                 )
 
         view = await self._try_now(worker_does=hold, at_look=3)

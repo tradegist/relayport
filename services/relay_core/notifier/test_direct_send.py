@@ -11,6 +11,8 @@ from relay_core.deliveries.trade_queue.limits import MAX_ROWS_PER_HOUR, MAX_UNAN
 from relay_core.deliveries.trade_queue.queueing import TradesNotQueuedError
 from relay_core.deliveries.trade_queue.store import NO_ANSWER_ERROR, OwnedTradeQueue
 from relay_core.deliveries.trade_queue.test_support import (
+    OTHER_OWNER,
+    OTHER_RELAY,
     OWNER,
     RecordingQueuedNotifier,
     make_payload,
@@ -18,7 +20,7 @@ from relay_core.deliveries.trade_queue.test_support import (
     make_trades,
     send_failure,
 )
-from relay_core.notifier import NotificationError
+from relay_core.notifier import NotificationError, notify
 from relay_core.notifier.queued_notifier import (
     MIN_DIRECT_WRITE_S,
     OUT_OF_TIME_REASON,
@@ -169,6 +171,13 @@ class TestTime(_DirectSendTestCase):
             [], "The file was busy with other writes, so the trades were not written.",
         ))
 
+    def test_turn_of_the_code_that_does_not_come_says_so(self) -> None:
+        self.notifier.prepare_errors = [PartMustWaitError(5, waits_for_code_turn=True)]
+        self.assertFalse(self.send(make_trades(2)))
+        self.assertEqual((self.counts(), self._rows()["q0"]["last_error"]), (
+            [], "RelayPort was too busy to run the code in time, so the trades were not written.",
+        ))
+
 
 class TestLostAnswers(_DirectSendTestCase):
     def test_given_up_after_three_and_the_fills_are_marked(self) -> None:
@@ -286,6 +295,17 @@ class TestWhoIsTold(_DirectSendTestCase):
             )]
             self.assertFalse(self.send([make_trade(1)]))
             self.assertEqual(self.send_alert.call_count, email_count)
+
+    def test_host_is_not_emailed_about_the_notifier_of_another_user(self) -> None:
+        notifier = RecordingQueuedNotifier("q0", owner_id=OTHER_OWNER, keep_unsent_days=0)
+        notifier.direct_errors = [send_failure()]
+        with self.assertRaises(NotificationError):
+            notify(
+                [notifier], make_payload(make_trade(1), relay_id=OTHER_RELAY), retry_delay_ms=0,
+                relay_id=OTHER_RELAY, owner_id=OTHER_OWNER, record_deliveries=True,
+            )
+        self.send_alert.assert_not_called()
+        self.assertTrue(any("only the admin has an address" in line for line in self.log_lines))
 
 
 # The tests of the imported base class run in its own module.

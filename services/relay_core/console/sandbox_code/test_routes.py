@@ -5,6 +5,7 @@ import json
 import logging
 import tempfile
 import threading
+import time
 import unittest
 from collections.abc import Callable
 from pathlib import Path
@@ -14,7 +15,7 @@ from unittest.mock import patch
 from relay_core.console.api import CONSOLE_API_PREFIX
 from relay_core.console.models import SandboxCodeError, SandboxCodePreviewResult
 from relay_core.console.sandbox_code import preview
-from relay_core.console.sandbox_code.code_runs import MAX_CONCURRENT_CODE_RUNS
+from relay_core.console.sandbox_code import routes as sandbox_code_routes
 from relay_core.console.test_support import ConsoleTestCase
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import connect as connect_deliveries_db
@@ -329,30 +330,87 @@ class TestLimits(SandboxCodeTestCase):
         with patch("relay_core.console.api.time.monotonic", return_value=1060.0):
             self.assertEqual((await self._preview())[0], 200)
 
-    async def test_previews_of_many_users_leave_the_shared_threads_free(self) -> None:
-        may_answer, has_started = self._start_sandbox_that_waits()
+    async def _sign_in_users(self, count: int) -> list[dict[str, str]]:
         users = []
-        for number in range(MAX_CONCURRENT_CODE_RUNS + 1):
+        for number in range(count):
             name, password = f"user{number}@example.com", f"long-password-of-{number}"
             self.add_user(name, password)
             users.append(await self._login(password, name))
+        return users
+
+    async def test_previews_of_many_users_wait_for_their_turn_and_hold_one_thread(self) -> None:
+        """One at a time is sent to the container, which would take them in the order they came."""
+        may_answer, has_started = self._start_sandbox_that_waits()
+        users = await self._sign_in_users(8)
         running = [
-            asyncio.get_running_loop().create_task(self._preview(auth=user)) for user in users[:-1]
+            asyncio.get_running_loop().create_task(self._preview(auth=user)) for user in users
         ]
-        for _ in running:
-            self.assertTrue(await asyncio.to_thread(has_started.acquire, True, 5))
-        names = {thread.name for thread in threading.enumerate()}
-        self.assertEqual(
-            sum(name.startswith("preview") for name in names), MAX_CONCURRENT_CODE_RUNS,
-        )
-        # One user more: every place is taken, by others.
-        with self.assertLogs("console.sandbox_code", level="WARNING"):
-            status, body = await self._preview(auth=users[-1])
-        self.assertEqual((status, self.retry_after), (503, "10"))
-        self.assertIn("Too many previews are running", body["error"])
+        self.assertTrue(await asyncio.to_thread(has_started.acquire, True, 5))
+        turns = self.client.app[sandbox_code_routes.PREVIEW_TURNS_KEY]
+        await self._until(lambda: turns.waiting_count == len(users) - 1)
+        # The others wait in the relay, and not in a thread.
+        self.assertFalse(has_started.acquire(blocking=False))
+        names = [thread.name for thread in threading.enumerate()]
+        self.assertEqual(sum(name.startswith("preview") for name in names), 1)
         may_answer.set()
         self.assertEqual([(await preview)[0] for preview in running], [200] * len(running))
 
+    async def test_preview_whose_turn_does_not_come_in_time_says_so(self) -> None:
+        may_answer, has_started = self._start_sandbox_that_waits()
+        first, second = await self._sign_in_users(2)
+        running = asyncio.get_running_loop().create_task(self._preview(auth=first))
+        self.assertTrue(await asyncio.to_thread(has_started.acquire, True, 5))
+        with patch.object(sandbox_code_routes, "PREVIEW_TURN_WAIT_S", 0.05):
+            status, body = await self._preview(auth=second)
+        self.assertEqual((status, self.retry_after), (503, "10"))
+        self.assertEqual(
+            body["error"],
+            "Too many previews are running at the moment. Try again in a few seconds",
+        )
+        may_answer.set()
+        self.assertEqual((await running)[0], 200)
+        # Nothing of the wait that ended is left: the next preview has its turn.
+        self.assertEqual((await self._preview(auth=second))[0], 200)
+
+    async def _until(self, is_so: Callable[[], bool]) -> None:
+        ends_at = time.monotonic() + 5
+        while not is_so():
+            self.assertLess(time.monotonic(), ends_at, "It did not happen in time")
+            await asyncio.sleep(0.005)
+
+    async def test_user_who_previews_again_and_again_takes_one_turn_in_each_round(self) -> None:
+        """Slow code of one user, previewed without a pause, must not keep the others out."""
+        answer = reply_with({"results": [{"cells": [1]}] * 4})
+        may_answer = threading.Semaphore(0)
+
+        def answer_when_told(connection: Any) -> None:
+            may_answer.acquire(timeout=10)
+            answer(connection)
+
+        sandbox = self._start_sandbox(answer_when_told)
+        turns = self.client.app[sandbox_code_routes.PREVIEW_TURNS_KEY]
+        hasty, *others = await self._sign_in_users(4)
+        loop = asyncio.get_running_loop()
+
+        first = loop.create_task(self._preview("return ['hasty 1']", auth=hasty))
+        await self._until(lambda: len(sandbox.requests) == 1)
+        waiting = []
+        for number, user in enumerate(others):
+            waiting.append(loop.create_task(self._preview(f"return ['other {number}']", auth=user)))
+            await self._until(lambda: turns.waiting_count == len(waiting))
+        may_answer.release()
+        self.assertEqual((await first)[0], 200)
+        # Back at once, before two of the others were served.
+        again = loop.create_task(self._preview("return ['hasty 2']", auth=hasty))
+        await self._until(lambda: len(sandbox.requests) == 2 and turns.waiting_count == 3)
+        for _ in range(4):
+            may_answer.release()
+        self.assertEqual([(await task)[0] for task in (*waiting, again)], [200] * 4)
+        codes = [json.loads(line.partition(b" ")[2])["code"] for line in sandbox.requests]
+        self.assertEqual(codes, [
+            "return ['hasty 1']", "return ['other 0']", "return ['other 1']",
+            "return ['other 2']", "return ['hasty 2']",
+        ])
 
 class TestLogs(SandboxCodeTestCase):
     """No trade value, code, cell or error text in any log."""

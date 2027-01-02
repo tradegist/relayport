@@ -3,6 +3,7 @@
 import os
 import sqlite3
 import threading
+import unittest
 from collections.abc import Sequence
 from unittest.mock import patch
 
@@ -15,6 +16,7 @@ from relay_core.deliveries.trade_queue.limits import (
     SERVER_FAILURE_RETRY_DELAY_S,
     UNANSWERED_SEND_DELAYS_S,
 )
+from relay_core.deliveries.trade_queue.notifier_changes import try_waiting_trades_on_request
 from relay_core.deliveries.trade_queue.notifier_lookup import StoredNotifier
 from relay_core.deliveries.trade_queue.store import NO_ANSWER_ERROR, OwnedTradeQueue, SendEnd
 from relay_core.deliveries.trade_queue.test_support import (
@@ -35,6 +37,7 @@ from relay_core.deliveries.trade_queue.test_support import (
 from relay_core.deliveries.trade_queue.worker import (
     DEBUG_INBOX_OFF_ERROR,
     NOT_QUEUED_NOTIFIER_ERROR,
+    ThreadWakes,
 )
 from relay_core.notifier.queued_notifier import (
     FailureCause,
@@ -781,6 +784,85 @@ class TestTurns(_WorkerTestCase):
             self.assertEqual([len(n.written) for n in notifiers], [round_number] * 4)
 
 
+class TestWakingOtherThreads(_WorkerTestCase):
+    """A thread that is woken reads every due delivery: it is woken when that can find work."""
+
+    def _wakes_during_each_turn(self) -> list[int]:
+        wakes: list[int] = []
+        with patch.object(self.worker, "wake") as wake:
+            while self.worker.work_once():
+                wakes.append(wake.call_count)
+                wake.reset_mock()
+        return wakes
+
+    def test_new_delivery_wakes_one_thread(self) -> None:
+        self.worker.wake()
+        self.assertEqual([self.worker._wakes.wait(0), self.worker._wakes.wait(0)], [True, False])
+
+    def test_none_when_the_owner_who_has_the_turn_is_the_only_one_due(self) -> None:
+        second = self.stored.save(RecordingQueuedNotifier("q2"))
+        self.queue(self.notifier, make_trades(30))
+        self.queue(second, [make_trade(40)], delivery_id="d2")
+        # Two parts of one notifier and one of another, all of one owner.
+        self.assertEqual(self._wakes_during_each_turn(), [0, 0, 0])
+
+    def test_one_when_another_owner_is_due_too(self) -> None:
+        others = self.stored.save(RecordingQueuedNotifier("q1", owner_id=OTHER_OWNER))
+        self.queue(self.notifier, make_trades(30))
+        self.queue(others, [make_trade(40)], delivery_id="d2")
+        wakes = self._wakes_during_each_turn()
+        self.assertEqual(len(wakes), 3)
+        # Once the other owner has nothing left, nobody is woken for them.
+        self.assertEqual((wakes[0], wakes[-1]), (1, 0))
+
+    def test_none_for_an_owner_whom_another_thread_works_for(self) -> None:
+        others = self.stored.save(RecordingQueuedNotifier("q1", owner_id=OTHER_OWNER))
+        self.queue(self.notifier, [make_trade(1)])
+        self.queue(others, [make_trade(2)], delivery_id="d2")
+        self.worker._busy_owner_ids.add(OTHER_OWNER)
+        self.assertEqual(self._wakes_during_each_turn(), [0])
+
+
+class TestThreadWakes(unittest.TestCase):
+    def test_wake_that_nobody_waited_for_is_kept_for_one_thread(self) -> None:
+        wakes = ThreadWakes(4)
+        wakes.wake_one()
+        self.assertEqual([wakes.wait(0), wakes.wait(0)], [True, False])
+
+    def test_no_more_wakes_are_kept_than_there_are_threads(self) -> None:
+        wakes = ThreadWakes(2)
+        for _ in range(10):
+            wakes.wake_one()
+        self.assertEqual([wakes.wait(0) for _ in range(3)], [True, True, False])
+
+    def test_stop_wakes_every_thread(self) -> None:
+        wakes = ThreadWakes(3)
+        wakes.wake_all()
+        self.assertEqual([wakes.wait(0) for _ in range(4)], [True, True, True, False])
+
+    def test_new_delivery_wakes_one_of_the_threads_that_wait(self) -> None:
+        """Each thread that is woken reads every due delivery."""
+        wakes = ThreadWakes(3)
+        woken = threading.Semaphore(0)
+
+        def wait_then_say() -> None:
+            if wakes.wait(10):
+                woken.release()
+
+        threads = [threading.Thread(target=wait_then_say, daemon=True) for _ in range(3)]
+        for thread in threads:
+            thread.start()
+        wakes.wake_one()
+        self.assertTrue(woken.acquire(timeout=5))
+        # Nothing is kept that another thread could take.
+        self.assertFalse(wakes.wait(0))
+        self.assertEqual(sum(thread.is_alive() for thread in threads), 2)
+        wakes.wake_all()
+        for thread in threads:
+            thread.join(5)
+        self.assertFalse(any(thread.is_alive() for thread in threads))
+
+
 class TestThreads(_WorkerTestCase):
     def test_slow_destination_of_one_owner_does_not_stop_another_owners_writes(self) -> None:
         release = threading.Event()
@@ -1217,6 +1299,26 @@ class TestWhatCountsTowardsAPause(_WorkerTestCase):
                         self.assertEqual(
                             self._failing_since(notifier.instance_label), NOW if counts else None,
                         )
+
+    def test_failure_of_an_attempt_during_which_a_try_was_requested_is_recorded(self) -> None:
+        """Requests that are repeated while the code runs must not keep it from ever counting."""
+
+        class _AsksForATryWhileItsCodeRuns(RecordingQueuedNotifier):
+            def prepare_part(
+                self, trades: Sequence[QueuedTrade], *, place: WritePlace,
+                limit_s: float | None = None,
+            ) -> list[QueuedTrade]:
+                try_waiting_trades_on_request(OWNER, self.instance_label)
+                raise send_failure("not_sent", "code", counts_towards_pause=True)
+
+        self._work_once_with(_AsksForATryWhileItsCodeRuns("q1"))
+        with connect() as conn:
+            state = OwnedTradeQueue(conn, OWNER).get_notifier_state("q1")
+        self.assertEqual(
+            (state.failing_since, state.last_counted_failure_at, state.hold_cause),
+            (NOW, NOW, "code"),
+        )
+        self.assertEqual(state.held_until, NOW + 60)
 
     def test_a_limit_a_turn_and_a_server_failure_do_not(self) -> None:
         errors: list[Exception] = [

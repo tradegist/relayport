@@ -1451,7 +1451,11 @@ class OwnedTradeQueue:
         while a part of the notifier was sent without an answer: each further
         send without one brings it closer to being given up, so its next try
         keeps its time. This is for a request, which repairs nothing: the last
-        failure still counts towards a pause.
+        failure still counts towards a pause, and no new ``try_round`` begins.
+        An attempt that is under way is then the try that was asked for, and
+        its failure is recorded like any other: a request that is repeated
+        while the attempts last would otherwise keep every one of them from
+        being recorded, and the notifier from being held back or paused.
         """
         with write_transaction(self._conn):
             if unless_send_unanswered and self._conn.execute(
@@ -1462,14 +1466,15 @@ class OwnedTradeQueue:
                 return None
             self._create_notifier_state_if_missing(notifier_id)
             self._conn.execute(
-                "UPDATE trade_queue_notifiers SET try_round = try_round + 1,"
+                "UPDATE trade_queue_notifiers SET"
                 "  held_until = NULL, hold_cause = NULL, hold_failure_count = 0"
                 " WHERE owner_id = ? AND notifier_id = ?",
                 (self._owner_id, notifier_id),
             )
             if not unless_send_unanswered:
                 self._conn.execute(
-                    "UPDATE trade_queue_notifiers SET last_counted_failure_at = NULL"
+                    "UPDATE trade_queue_notifiers SET try_round = try_round + 1,"
+                    "  last_counted_failure_at = NULL"
                     " WHERE owner_id = ? AND notifier_id = ?",
                     (self._owner_id, notifier_id),
                 )

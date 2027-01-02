@@ -11,35 +11,64 @@
 import { rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { dirname } from "node:path";
+import { finished } from "node:stream/promises";
 
 import {
   MAX_REQUEST_BYTES,
+  MAX_WAITING_CHECKS,
   MAX_WAITING_DELIVERIES,
   MAX_WAITING_PREVIEWS,
+  MIN_NODE_VERSION,
   REQUEST_TIME_LIMIT_MS,
 } from "./limits.ts";
 import { InvalidRequestError, readKind, runError, type RunKind } from "./protocol.ts";
 import { runInOwnProcess, toLine } from "./runProcess.ts";
 import { RunQueue } from "./runQueue.ts";
-import { findSeparationProblems } from "./separationCheck.ts";
+import { findLeftoverObjectProblems, findSeparationProblems } from "./separationCheck.ts";
 
 const SOCKET_PATH = "/run/relayport-user-code-sandbox/sandbox.sock";
 /** The runs that can wait, the one that runs, and a few that are being answered. */
-const MAX_CONNECTIONS = MAX_WAITING_DELIVERIES + MAX_WAITING_PREVIEWS + 8;
+const MAX_CONNECTIONS = MAX_WAITING_DELIVERIES + MAX_WAITING_CHECKS + MAX_WAITING_PREVIEWS + 8;
 
 /** More than any request can wait: the relay refuses a longer number. */
 const MAX_WAITED_MS = 9_999_999;
 
 type Run = (requestLine: Buffer, signal: AbortSignal) => Promise<string>;
 
+/**
+ * Asked after a run that was killed: code that only has to be parsed, and the answer of a
+ * container that can still run code.
+ */
+const CONTAINER_CHECK_REQUEST = Buffer.from('check {"code":"return [1]","contexts":[]}');
+const CONTAINER_CHECK_REPLY = '{"results":[]}\n';
+/** How the supervisor's answers for a run that it killed, or that was killed, start. */
+const KILLED_RUN_REPLY = /^\{"error":\{"code":"(?:crashed|timed_out)"/;
+
+function exitBrokenSupervisor(): void {
+  console.error(
+    "A run was killed, and so was code that does nothing: exiting, so that the container is " +
+      "started again",
+  );
+  process.exit(1);
+}
+
+/**
+ * `onBroken` is called when the container can no longer run any code: the kernel kills the
+ * process of a run first when memory runs out, whoever used that memory. The run that showed it
+ * is then answered `not_started`, which is not a failure of its owner's code.
+ */
 export function createSupervisor(
   run: Run = runInOwnProcess,
   requestTimeLimitMs = REQUEST_TIME_LIMIT_MS,
+  onBroken: () => void = exitBrokenSupervisor,
 ): Server {
   const queue = new RunQueue({
     delivery: MAX_WAITING_DELIVERIES,
+    check: MAX_WAITING_CHECKS,
     preview: MAX_WAITING_PREVIEWS,
   });
+  const canStillRunCode = async (): Promise<boolean> =>
+    (await run(CONTAINER_CHECK_REQUEST, new AbortController().signal)) === CONTAINER_CHECK_REPLY;
 
   const server = createServer((socket) => {
     // The relay hangs up when it no longer waits: its run is then dropped or killed.
@@ -61,6 +90,14 @@ export function createSupervisor(
           const startedAt = performance.now();
           const reply = await run(line, hangUp.signal);
           logRun(kind, line.length, reply, performance.now() - startedAt);
+          if (KILLED_RUN_REPLY.test(reply) && !(await canStillRunCode())) {
+            const notStarted = runError("not_started", "The sandbox can no longer run code");
+            socket.end(withWaitedMs(startedAt - addedAt, toLine(notStarted)));
+            // The answer first: the relay then knows that the code is not the cause.
+            await finished(socket).catch(() => undefined);
+            onBroken();
+            return;
+          }
           socket.end(withWaitedMs(startedAt - addedAt, reply));
         });
         if (!takeOutOfQueue) {
@@ -128,7 +165,34 @@ function logRun(kind: RunKind, byteCount: number, reply: string, durationMs: num
   );
 }
 
+/** Why this Node must not run users' code, or null. */
+export function findNodeVersionProblem(
+  version: string,
+  minVersion = MIN_NODE_VERSION,
+): string | null {
+  const numbers = (text: string): number[] | null =>
+    /^v?(\d+)\.(\d+)\.(\d+)/.exec(text)?.slice(1).map(Number) ?? null;
+  const [running, needed] = [numbers(version), numbers(minVersion)];
+  if (running === null || needed === null) {
+    return `The version of Node cannot be read: ${version.slice(0, 20)}`;
+  }
+  for (const [position, neededNumber] of needed.entries()) {
+    const runningNumber = running[position] ?? 0;
+    if (runningNumber > neededNumber) return null;
+    if (runningNumber < neededNumber) {
+      return `Node ${version} is older than ${minVersion}, which fixes a fault that users' code can use`;
+    }
+  }
+  return null;
+}
+
 if (import.meta.main) {
+  const versionProblem = findNodeVersionProblem(process.version);
+  if (versionProblem !== null) {
+    console.error(versionProblem);
+    console.error("Refusing to start: build the image again from a newer base image");
+    process.exit(1);
+  }
   // Left by a previous start of this container: the volume outlives it.
   rmSync(SOCKET_PATH, { recursive: true, force: true });
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
@@ -138,7 +202,10 @@ if (import.meta.main) {
     });
   }
   // Without the separation, no user's code may run: there is no socket yet.
-  const problems = await findSeparationProblems(dirname(SOCKET_PATH));
+  const problems = [
+    ...(await findSeparationProblems(dirname(SOCKET_PATH))),
+    ...findLeftoverObjectProblems(),
+  ];
   if (problems.length > 0) {
     for (const problem of problems) console.error(problem);
     console.error("Refusing to start: one user's code could reach the trades of another user");
