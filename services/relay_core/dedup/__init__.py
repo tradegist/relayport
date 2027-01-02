@@ -26,6 +26,7 @@ from typing import Literal
 
 from relay_core.env import get_env_int
 from relay_core.relay_id import RelayId
+from relay_core.write_ahead_mode import switch_to_write_ahead_mode
 
 log = logging.getLogger(__name__)
 
@@ -157,11 +158,24 @@ _MIGRATED_COLUMNS: tuple[tuple[str, str], ...] = (
 
 
 def init_db(db_path: Path | str | None = None) -> sqlite3.Connection:
-    """Open (or create) the dedup database and return a connection."""
+    """Open (or create) the dedup database and return a connection.
+
+    An open that fails closes its connection before it raises.
+    """
     path = Path(db_path) if db_path else Path(DEDUP_DB_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), check_same_thread=False, timeout=5.0)
-    conn.execute("PRAGMA journal_mode=WAL")
+    try:
+        _prepare_schema(conn)
+    except BaseException:
+        conn.close()
+        raise
+    return conn
+
+
+def _prepare_schema(conn: sqlite3.Connection) -> None:
+    """Put the file in write-ahead mode and bring its table to the current columns."""
+    switch_to_write_ahead_mode(conn)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS processed_fills ("
         "  exec_id TEXT PRIMARY KEY,"
@@ -192,7 +206,6 @@ def init_db(db_path: Path | str | None = None) -> sqlite3.Connection:
                     f"ALTER TABLE processed_fills ADD COLUMN {column} {sql_type}"
                 )
     conn.commit()
-    return conn
 
 
 def is_processed(conn: sqlite3.Connection, exec_id: str) -> bool:
