@@ -3,7 +3,7 @@
 # Dependabot proposes each new version, for the three Python images of the
 # project in one pull request: they must name the same one
 # (cli/test_container_images.py).
-FROM python:3.11.18-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
+FROM python:3.15.3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 WORKDIR /app
 
