@@ -17,7 +17,7 @@ ARG SQLITE_VERSION=3.55.0
 # under it. Dependabot proposes each new version, for the three Python images
 # of the project in one pull request: they must name the same one
 # (cli/test_container_images.py).
-FROM python:3.11.18-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d AS sqlite
+FROM python:3.15.3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS sqlite
 
 ARG SQLITE_VERSION
 ARG SQLITE_SOURCE_URL=https://sqlite.org/2026/sqlite-autoconf-3550000.tar.gz
@@ -58,7 +58,7 @@ RUN CFLAGS="-O2 -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
     && test -f "/opt/sqlite/lib/libsqlite3.so.$SQLITE_VERSION"
 
 
-FROM python:3.11.18-slim@sha256:460ebf263e489b10d56154d7e3f4380623a3dbbb28c1c71d49a0a9766864801d
+FROM python:3.15.3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 
 ARG SQLITE_VERSION
 
