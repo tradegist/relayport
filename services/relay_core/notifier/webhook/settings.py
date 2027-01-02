@@ -53,10 +53,11 @@ class WebhookSettings(BaseModel):
             valid_port = False
         if not valid_port:
             raise ValueError("URL port must be a number from 1 to 65535")
-        # Webhooks are sent with httpx. A URL it cannot build a request for
-        # (a host name that is not valid IDNA, e.g. one holding a pasted
-        # zero-width space, or a dotted address that is not IPv4) would fail
-        # every delivery with an error that is not an httpx.HTTPError.
+        # The sender reads the address with httpx (``to_request_url``). A URL
+        # httpx cannot build a request for (a host name that is not valid IDNA,
+        # e.g. one holding a pasted zero-width space, or a dotted address that
+        # is not IPv4) would fail every delivery with an error that is not a
+        # ``ReceiverError``.
         # httpx only IDNA-encodes non-ASCII hosts, so also run the step the
         # socket layer runs at connect time: it encodes the host with the
         # stdlib "idna" codec, which rejects an empty label ("a..b") or one
@@ -93,7 +94,7 @@ def check_header_value(value: str | None) -> str | None:
         )
     if _CONTROL_CHARS_RE.search(stripped):
         raise ValueError("Header value must not contain control characters")
-    # httpx encodes header values as ASCII; anything else fails every send.
+    # Receivers do not agree on how to read a byte outside ASCII in a header.
     if not stripped.isascii():
         raise ValueError("Header value must contain only ASCII characters")
     return stripped

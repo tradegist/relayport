@@ -21,6 +21,7 @@ whose event loop is running.
 """
 
 import asyncio
+import base64
 import socket
 import ssl
 from collections.abc import Mapping
@@ -117,9 +118,32 @@ def to_request_url(url: str) -> yarl.URL:
 
     The settings of a webhook check an address with ``httpx``, so its reading
     of the address is the one that counts: a receiver that signs its address
-    must get the path and the query byte for byte.
+    must get the path and the query byte for byte. Without the user and the
+    password: a request holds them in a header (``_basic_authorization``).
     """
-    return yarl.URL(str(httpx.URL(url)), encoded=True)
+    return yarl.URL(str(httpx.URL(url)), encoded=True).with_user(None)
+
+
+def _basic_authorization(url: str) -> str | None:
+    """Return the ``Authorization`` header for the user and the password in *url*.
+
+    ``None`` when it holds neither. Written here and not by ``aiohttp``, which
+    encodes them as Latin-1 and raises for what that cannot hold.
+    """
+    address = httpx.URL(url)
+    if not (address.username or address.password):
+        return None
+    credentials = f"{address.username}:{address.password}".encode()
+    return f"Basic {base64.b64encode(credentials).decode('ascii')}"
+
+
+def _replace_invalid_utf8(text: str) -> str:
+    """Return *text* of an answer's head with U+FFFD for each byte that is not UTF-8.
+
+    ``aiohttp`` decodes such a byte to a character that no codec writes, and
+    the text goes into errors, logs and alert emails.
+    """
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 async def _post(
@@ -131,6 +155,13 @@ async def _post(
     connect_limit_s: float,
 ) -> ReceiverAnswer:
     request_headers = dict(headers)
+    authorization = _basic_authorization(url)
+    if authorization is not None:
+        # The address wins over a header of that name: a request has one of them.
+        request_headers = {
+            name: value for name, value in headers.items() if name.lower() != "authorization"
+        }
+        request_headers["Authorization"] = authorization
     # The body is read as it comes, so ask for one that needs no decompression.
     if not any(name.lower() == "accept-encoding" for name in request_headers):
         request_headers["Accept-Encoding"] = "identity"
@@ -156,8 +187,11 @@ async def _post(
                     error_body, is_body_cut = await _read_start_of_body(response)
                 return ReceiverAnswer(
                     status=response.status,
-                    reason_phrase=response.reason or "",
-                    headers={name.lower(): value for name, value in response.headers.items()},
+                    reason_phrase=_replace_invalid_utf8(response.reason or ""),
+                    headers={
+                        name.lower(): _replace_invalid_utf8(value)
+                        for name, value in response.headers.items()
+                    },
                     body=error_body,
                     is_body_cut=is_body_cut,
                 )

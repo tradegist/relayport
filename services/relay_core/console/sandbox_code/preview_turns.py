@@ -77,7 +77,10 @@ class PreviewTurns:
         turn: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         self._waiting[owner_id] = turn
         try:
-            await asyncio.wait_for(turn, wait_limit_s)
+            # Not ``asyncio.wait_for``: on Python 3.11 it drops a cancellation that
+            # comes after the turn was given, and the request would go on.
+            async with asyncio.timeout(wait_limit_s):
+                await turn
         except BaseException as exc:
             if self._waiting.get(owner_id) is turn:
                 del self._waiting[owner_id]

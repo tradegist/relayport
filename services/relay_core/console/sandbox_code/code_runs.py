@@ -35,8 +35,11 @@ BUSY_RETRY_AFTER_S = 10
 
 
 def build_preview_queue() -> CallQueue:
+    # ``PreviewTurns`` lets one preview run at a time, and one per owner. Its run
+    # gives the turn back a moment before its place here is free, so the next
+    # preview, of another owner or of the same one, needs a second place.
     return CallQueue(
-        max_concurrent=MAX_CONCURRENT_PREVIEWS, max_waiting=0, max_per_owner=1,
+        max_concurrent=MAX_CONCURRENT_PREVIEWS, max_waiting=1, max_per_owner=2,
         thread_name_prefix="preview",
     )
 

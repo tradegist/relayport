@@ -238,7 +238,7 @@ class TestPreSyncHookRefusesSecretsThatCouldBeGuessed(unittest.TestCase):
     def test_value_that_is_not_set_is_not_looked_at(self) -> None:
         self._run(API_TOKEN=self._LONG, DEBUG_WEBHOOK_PATH=" ").assert_not_called()
 
-    def test_short_value_stops_the_sync_and_is_not_repeated(self) -> None:
+    def test_short_value_stops_the_sync_without_giving_it_or_its_length(self) -> None:
         for name in ("API_TOKEN", "MD_API_TOKEN", "DEBUG_WEBHOOK_PATH"):
             with self.subTest(name=name):
                 env = {
@@ -248,8 +248,8 @@ class TestPreSyncHookRefusesSecretsThatCouldBeGuessed(unittest.TestCase):
                 die = self._run(**env)
                 die.assert_called_once()
                 message = die.call_args.args[0]
-                self.assertIn(f"{name} has 31 characters", message)
-                self.assertIn("at least 32", message)
+                self.assertIn(f"{name} is shorter than 32 characters", message)
+                self.assertNotIn("31", message)
                 self.assertNotIn("short-and-easy", message)
 
     def test_checked_with_the_web_console_on_too(self) -> None:
@@ -258,7 +258,9 @@ class TestPreSyncHookRefusesSecretsThatCouldBeGuessed(unittest.TestCase):
             DEBUG_WEBHOOK_PATH="abcdef",
         )
         die.assert_called_once()
-        self.assertIn("DEBUG_WEBHOOK_PATH has 6 characters", die.call_args.args[0])
+        message = die.call_args.args[0]
+        self.assertIn("DEBUG_WEBHOOK_PATH is shorter than 32 characters", message)
+        self.assertNotIn("6", message)
 
 
 class TestGetCliEnv(unittest.TestCase):

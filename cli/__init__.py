@@ -205,7 +205,8 @@ def check_droplet_secrets_are_long_enough() -> None:
     """Refuse a token or a debug inbox path of the droplet that could be guessed.
 
     One that is not set is not looked at: whether it is required is checked
-    elsewhere. The message never repeats a value.
+    elsewhere. The message gives neither the value nor its length, only the
+    minimum.
 
     Raises:
         SystemExit: When one is set and shorter than ``MIN_DROPLET_SECRET_LENGTH``.
@@ -214,9 +215,9 @@ def check_droplet_secrets_are_long_enough() -> None:
         length = len(os.environ.get(name, "").strip())
         if 0 < length < MIN_DROPLET_SECRET_LENGTH:
             raise SystemExit(
-                f"{name} has {length} characters, and anyone can try values against the "
-                f"droplet: use at least {MIN_DROPLET_SECRET_LENGTH} random ones, such as "
-                "the output of `openssl rand -hex 32`"
+                f"{name} is shorter than {MIN_DROPLET_SECRET_LENGTH} characters, and anyone "
+                "can try values against the droplet: use a random one, such as the output "
+                "of `openssl rand -hex 32`"
             )
 
 
@@ -372,8 +373,8 @@ _CONFIG = CoreConfig(
     # Webhook credentials (`TARGET_WEBHOOK_URL`, `WEBHOOK_SECRET`, and
     # per-relay prefixed variants like `IBKR_TARGET_WEBHOOK_URL`) are NOT
     # listed here. Today every webhook unit test in `notifier/webhook/`
-    # patches `notifier.webhook.notifier.httpx.post`, so a real POST is not
-    # reachable. If that ever stops being true, either enumerate the
+    # patches `notifier.webhook.notifier.post_to_receiver` or names its own
+    # address on this machine, so no configured one is reached. If that ever stops being true, either enumerate the
     # prefixed names or extend `CoreConfig.test_env_strip` to support
     # suffix/prefix matching — a flat list of exact names can't cover
     # arbitrary per-relay prefixes generically.

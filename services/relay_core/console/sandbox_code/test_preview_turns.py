@@ -1,6 +1,8 @@
 """Unit tests for the turns of the previews: who is next, and what a wait that ends leaves."""
 
 import asyncio
+import itertools
+import time
 import unittest
 
 from relay_core.console.sandbox_code.preview_turns import (
@@ -124,6 +126,58 @@ class TestPreviewTurns(unittest.IsolatedAsyncioTestCase):
             await gone
         await next_one
         self.assertEqual(self.served, [_A, _C])
+
+    async def test_turn_timeout_and_cancellation_that_meet_in_any_order(self) -> None:
+        """Each order, all before the one who waits runs again: the turn has one holder."""
+        events = ("turn", "timeout", "cancellation")
+        for count in range(1, len(events) + 1):
+            for order in itertools.permutations(events, count):
+                with self.subTest(order=order):
+                    self.turns, self.served = PreviewTurns(max_waiting=2), []
+                    await self._assert_turn_has_one_holder_after(order)
+
+    async def _assert_turn_has_one_holder_after(self, order: tuple[str, ...]) -> None:
+        # Long enough that a busy machine does not reach it before the events below
+        # are set up.
+        loop, wait_limit_s = asyncio.get_running_loop(), 0.2
+        await self._wait_for_turn(_A)
+        before_timeout = loop.time()
+        waiting = self._start(_B, wait_limit_s if "timeout" in order else 5)
+        await self._let_tasks_run()
+        next_one = self._start(_C)
+        await self._let_tasks_run()
+        # The loop runs what is due in the order of its times, and B after all of it.
+        after_timeout = loop.time() + wait_limit_s
+        timeout_position = order.index("timeout") if "timeout" in order else len(order)
+        for position, event in enumerate(order):
+            due_at = (
+                before_timeout if position < timeout_position else after_timeout
+            ) + position / 1000
+            if event == "turn":
+                loop.call_at(due_at, self.turns.give_back, _A)
+            elif event == "cancellation":
+                loop.call_at(due_at, waiting.cancel)
+        time.sleep(wait_limit_s + 0.01)
+        [outcome] = await asyncio.gather(waiting, return_exceptions=True)
+        if "cancellation" in order:
+            self.assertIsInstance(outcome, asyncio.CancelledError)
+        elif "timeout" in order:
+            self.assertIsInstance(outcome, PreviewTurnNotTakenError)
+        else:
+            self.assertIsNone(outcome)
+        if "turn" not in order:
+            self.turns.give_back(_A)
+        await self._let_tasks_run()
+        if order == ("turn",):
+            self.assertEqual(self.served, [_A, _B])
+            self.turns.give_back(_B)
+        await asyncio.wait_for(next_one, 1)
+        self.assertEqual(self.served, [_A, _C] if order != ("turn",) else [_A, _B, _C])
+        # C holds it, and nobody else does.
+        with self.assertRaises(PreviewTurnNotTakenError):
+            await self.turns.take_turn(_D, wait_limit_s=0)
+        self.turns.give_back(_C)
+        await self.turns.take_turn(_D, wait_limit_s=0)
 
     async def test_giving_back_a_turn_that_is_not_held_changes_nothing(self) -> None:
         await self._wait_for_turn(_A)

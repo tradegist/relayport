@@ -5,6 +5,8 @@ what no HTTP library would: send an answer byte by byte, or never.
 """
 
 import asyncio
+import base64
+import contextlib
 import gzip
 import socket
 import threading
@@ -39,7 +41,7 @@ class _Receiver:
         self.port: int = self._server.getsockname()[1]
         self.requests: list[bytes] = []
         self.is_closing = threading.Event()
-        self._threads = [threading.Thread(target=self._accept)]
+        self._threads = [threading.Thread(target=self._accept, daemon=True)]
         self._threads[0].start()
 
     def url(self, path: str = "/hook") -> str:
@@ -51,7 +53,7 @@ class _Receiver:
                 connection, _ = self._server.accept()
             except OSError:
                 return
-            thread = threading.Thread(target=self._handle, args=(connection,))
+            thread = threading.Thread(target=self._handle, args=(connection,), daemon=True)
             self._threads.append(thread)
             thread.start()
 
@@ -69,6 +71,9 @@ class _Receiver:
 
     def close(self) -> None:
         self.is_closing.set()
+        # On Linux ``close`` alone does not wake a thread that waits in ``accept``.
+        with contextlib.suppress(OSError):
+            self._server.shutdown(socket.SHUT_RDWR)
         self._server.close()
         for thread in self._threads:
             thread.join(timeout=5)
@@ -183,6 +188,16 @@ class TestAnswers(_ExchangeTestCase):
         self.assertEqual(answer.body, compressed[:MAX_ERROR_BODY_BYTES])
         self.assertEqual(answer.headers["content-encoding"], "gzip")
 
+    def test_bytes_that_are_not_utf8_leave_text_that_can_be_written(self) -> None:
+        """The reason and the headers go into errors and alert emails, which are sent as UTF-8."""
+        receiver = self.answering(
+            b"HTTP/1.1 500 b\xff \xc3\xa9\r\nX-Request-Id: req\xff \xc3\xa9\r\nContent-Length: 0\r\n\r\n",
+        )
+        answer = post_to_receiver(receiver.url(), body=b"{}", headers=_HEADERS)
+        self.assertEqual(
+            (answer.reason_phrase, answer.headers["x-request-id"]), ("b\ufffd é", "req\ufffd é"),
+        )
+
     def test_redirect_is_not_followed(self) -> None:
         elsewhere = self.answering(_answer("200 OK", {"Content-Length": "0"}))
         receiver = self.answering(
@@ -191,6 +206,58 @@ class TestAnswers(_ExchangeTestCase):
         answer = post_to_receiver(receiver.url(), body=b"{}", headers=_HEADERS)
         self.assertEqual((answer.status, answer.is_success), (302, False))
         self.assertEqual(elsewhere.requests, [])
+
+
+class TestCredentialsInTheAddress(_ExchangeTestCase):
+    """A user and a password in the address are sent as Basic credentials, in UTF-8."""
+
+    def _sent_authorization(self, user_and_password: str, headers: dict[str, str]) -> list[str]:
+        receiver = self.answering(_answer("204 No Content", {}))
+        post_to_receiver(
+            f"http://{user_and_password}127.0.0.1:{receiver.port}/hook", body=b"{}", headers=headers,
+        )
+        head = receiver.requests[0].partition(b"\r\n\r\n")[0].decode()
+        request_line, *lines = head.split("\r\n")
+        self.assertEqual(request_line, "POST /hook HTTP/1.1")
+        self.assertIn(f"Host: 127.0.0.1:{receiver.port}", lines)
+        return [
+            line.partition(": ")[2] for line in lines if line.lower().startswith("authorization:")
+        ]
+
+    def test_header_holds_the_user_and_the_password_in_utf8(self) -> None:
+        for user_and_password, credentials in (
+            ("user:password@", "user:password"),
+            ("user:p%C3%A9@", "user:pé"),
+            ("user:p%E2%82%AC@", "user:p€"),
+            ("a%3Ab:password@", "a:b:password"),
+            ("token@", "token:"),
+            (":password@", ":password"),
+        ):
+            with self.subTest(user_and_password):
+                [authorization] = self._sent_authorization(user_and_password, _HEADERS)
+                scheme, _, encoded = authorization.partition(" ")
+                self.assertEqual(
+                    (scheme, base64.b64decode(encoded).decode()), ("Basic", credentials),
+                )
+
+    def test_address_wins_over_an_authorization_header(self) -> None:
+        for name in ("Authorization", "authorization"):
+            with self.subTest(name):
+                [authorization] = self._sent_authorization(
+                    "user:password@", {**_HEADERS, name: "Bearer abc"},
+                )
+                self.assertEqual(authorization, "Basic dXNlcjpwYXNzd29yZA==")
+
+    def test_address_without_them_leaves_the_header_as_given(self) -> None:
+        for no_credentials in ("", "@", ":@"):
+            with self.subTest(no_credentials):
+                self.assertEqual(self._sent_authorization(no_credentials, _HEADERS), [])
+                self.assertEqual(
+                    self._sent_authorization(
+                        no_credentials, {**_HEADERS, "Authorization": "Bearer abc"},
+                    ),
+                    ["Bearer abc"],
+                )
 
 
 class TestDeadline(_ExchangeTestCase):

@@ -181,7 +181,9 @@ def _start_preview_and_give_the_turn_back(
                 loop.call_soon_threadsafe(turns.give_back, owner_id)
 
     try:
-        return state.previews.start(owner_id, run_then_give_the_turn_back)
+        # Shielded: a run that is cancelled before its thread takes it never
+        # starts, and would never give the turn back.
+        return asyncio.shield(state.previews.start(owner_id, run_then_give_the_turn_back))
     except CallQueueFullError:
         # The thread of the previews is still busy with a run that nobody holds a turn for.
         turns.give_back(owner_id)

@@ -155,10 +155,9 @@ def hide_request_urls_in_logs() -> None:
     """Stop httpx from logging the URL of every request it sends.
 
     httpx logs them at INFO, and httpcore, below it, logs headers at DEBUG.
-    With the web console on, a webhook URL is a value that is stored
-    encrypted, the address of a request to an external service can hold a file
-    id, and a header can hold a token: none may be readable in the logs,
-    whatever LOG_LEVEL is.
+    With the web console on, the address of a request to an external service
+    can hold a file id, and a header can hold a token: neither may be readable
+    in the logs, whatever LOG_LEVEL is.
     """
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)

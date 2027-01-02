@@ -66,12 +66,13 @@ class TestGetConsolePassword(unittest.TestCase):
              self.assertRaises(SystemExit):
             get_console_password()
 
-    def test_too_short_fails_fast_without_echoing_it(self) -> None:
+    def test_too_short_fails_fast_without_giving_it_or_its_length(self) -> None:
         with patch.dict(os.environ, {"CONSOLE_PASSWORD": "short-pw"}, clear=True), \
              self.assertRaises(SystemExit) as ctx:
             get_console_password()
         self.assertIn("too short", str(ctx.exception))
         self.assertNotIn("short-pw", str(ctx.exception))
+        self.assertNotIn("8", str(ctx.exception))
 
     def test_minimum_is_15_characters(self) -> None:
         """NIST SP 800-63B-4 for a password used alone — a change must be a decision."""
@@ -82,8 +83,9 @@ class TestGetConsolePassword(unittest.TestCase):
              self.assertRaises(SystemExit) as ctx:
             get_console_password()
         self.assertIn("at least 15", str(ctx.exception))
+        self.assertNotIn("14", str(ctx.exception))
 
-    def test_too_long_fails_fast(self) -> None:
+    def test_too_long_fails_fast_without_giving_its_length(self) -> None:
         """Sign-in refuses a longer password, so the admin could never use it."""
         longest = "a" * MAX_PASSWORD_LENGTH
         with patch.dict(os.environ, {"CONSOLE_PASSWORD": longest}, clear=True):
@@ -91,7 +93,8 @@ class TestGetConsolePassword(unittest.TestCase):
         with patch.dict(os.environ, {"CONSOLE_PASSWORD": longest + "a"}, clear=True), \
              self.assertRaises(SystemExit) as ctx:
             get_console_password()
-        self.assertIn("too long", str(ctx.exception))
+        self.assertIn(f"too long — must be at most {MAX_PASSWORD_LENGTH}", str(ctx.exception))
+        self.assertNotIn(str(MAX_PASSWORD_LENGTH + 1), str(ctx.exception))
 
 
 class TestGetSessionTtl(unittest.TestCase):

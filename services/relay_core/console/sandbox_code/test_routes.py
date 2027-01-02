@@ -16,6 +16,8 @@ from relay_core.console.api import CONSOLE_API_PREFIX
 from relay_core.console.models import SandboxCodeError, SandboxCodePreviewResult
 from relay_core.console.sandbox_code import preview
 from relay_core.console.sandbox_code import routes as sandbox_code_routes
+from relay_core.console.sandbox_code.preview_turns import PreviewTurns
+from relay_core.console.state import CONSOLE_STATE_KEY
 from relay_core.console.test_support import ConsoleTestCase
 from relay_core.deliveries.latest_trades import OwnedLatestTrades
 from relay_core.deliveries.store import connect as connect_deliveries_db
@@ -354,6 +356,65 @@ class TestLimits(SandboxCodeTestCase):
         self.assertEqual(sum(name.startswith("preview") for name in names), 1)
         may_answer.set()
         self.assertEqual([(await preview)[0] for preview in running], [200] * len(running))
+
+    async def _preview_while_the_last_place_is_still_taken(
+        self, first_user: dict[str, str], next_user: dict[str, str],
+    ) -> list[int]:
+        """The statuses of two previews, the second sent once the first gave its turn back.
+
+        The thread of the first frees its place only when the second was started.
+        """
+        previews = self.client.app[CONSOLE_STATE_KEY].previews
+        free_place, start = previews._give_back, previews.start
+        is_turn_free, was_next_started = threading.Event(), threading.Event()
+
+        def free_place_late(owner_id: OwnerId) -> None:
+            is_turn_free.set()
+            was_next_started.wait(5)
+            free_place(owner_id)
+
+        def start_and_tell(*args: Any) -> Any:
+            try:
+                return start(*args)
+            finally:
+                if is_turn_free.is_set():
+                    was_next_started.set()
+
+        with patch.object(previews, "_give_back", free_place_late), \
+             patch.object(previews, "start", start_and_tell):
+            first = asyncio.get_running_loop().create_task(self._preview(auth=first_user))
+            self.assertTrue(await asyncio.to_thread(is_turn_free.wait, 5))
+            next_status, _ = await self._preview(auth=next_user)
+            return [(await first)[0], next_status]
+
+    async def test_next_preview_starts_before_the_place_of_the_last_one_is_free(self) -> None:
+        """A run gives the turn back from its own thread, which frees the place just after."""
+        self._start_sandbox_with_rows()
+        user, other_user = await self._sign_in_users(2)
+        for name, next_user in (("another user", other_user), ("the same user", user)):
+            with self.subTest(name):
+                self.assertEqual(
+                    await self._preview_while_the_last_place_is_still_taken(user, next_user),
+                    [200, 200],
+                )
+
+    async def test_request_cancelled_before_its_run_has_started_loses_no_turn(self) -> None:
+        """Its run waits for the thread: it must still run, because it gives the turn back."""
+        state, turns = self.client.app[CONSOLE_STATE_KEY], PreviewTurns(max_waiting=1)
+        owner_id, may_run = OwnerId("owner"), threading.Event()
+        self.addCleanup(may_run.set)
+        self._start_sandbox_with_rows()
+        other_run = state.previews.start(OwnerId("other"), may_run.wait, 5)
+        await turns.take_turn(owner_id, wait_limit_s=0)
+        request = sandbox_code_routes._start_preview_and_give_the_turn_back(
+            state, turns, owner_id, _CODE, None,
+        )
+        request.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await request
+        may_run.set()
+        await other_run
+        await turns.take_turn(OwnerId("next"), wait_limit_s=5)
 
     async def test_preview_whose_turn_does_not_come_in_time_says_so(self) -> None:
         may_answer, has_started = self._start_sandbox_that_waits()
