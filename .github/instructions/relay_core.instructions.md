@@ -12,7 +12,7 @@ Mark-after-notify, atomic mark+notify boundaries, and SQLite commit discipline a
 
 ## Auth Pattern
 
-- API endpoints under `/relays/*` require `Authorization: Bearer <API_TOKEN>` (HMAC-safe via `hmac.compare_digest`). Compare bytes (`auth.encode()`): `compare_digest` raises for text with a character outside ASCII, which a header can hold, and the request then ends as a 500 with a traceback in the log.
+- API endpoints under `/relays/*` require `Authorization: Bearer <API_TOKEN>` (HMAC-safe via `hmac.compare_digest`). Compare bytes made with `encode_request_text()` (`relay_core/request_text.py`): `compare_digest` raises for text with a character outside ASCII, and a plain `encode()` raises for a header with a byte that is not UTF-8. Either way the request ends as a 500 with a traceback in the log. The session token of a cookie is hashed through the same function (`auth/sessions.py`): a cookie is a header too.
 - **All authenticated routes must use the `AUTH_PREFIX` constant** (from `relay_core.routes.middlewares`) when registering with the router. The auth middleware uses the same constant to decide which requests require a token — hardcoding the path in either place causes them to drift.
 - Webhook payloads are signed with HMAC-SHA256 (`X-Signature-256` header) via the notifier package.
 - The web console API under `/console/api/*` has its own session auth — see "Web Console" below. `API_TOKEN` is never accepted there.

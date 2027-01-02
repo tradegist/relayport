@@ -22,6 +22,7 @@ import secrets
 from dataclasses import dataclass, field
 
 from relay_core.owner_id import OwnerId
+from relay_core.request_text import encode_request_text
 
 SIGN_IN_LIFETIME_S = 10 * 60
 
@@ -51,7 +52,8 @@ class PendingSignIn:
 
 
 def hash_session_token(token: str) -> str:
-    return hashlib.sha256(token.encode()).hexdigest()
+    # A token comes from a cookie: see ``encode_request_text``.
+    return hashlib.sha256(encode_request_text(token)).hexdigest()
 
 
 class PendingSignIns:

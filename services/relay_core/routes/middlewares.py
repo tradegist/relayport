@@ -7,6 +7,8 @@ from collections.abc import Awaitable, Callable
 
 from aiohttp import web
 
+from relay_core.request_text import encode_request_text
+
 log = logging.getLogger("routes.auth")
 
 _Handler = Callable[[web.Request], Awaitable[web.StreamResponse]]
@@ -31,7 +33,7 @@ async def auth_middleware(
             return web.json_response({"error": "Server misconfigured"}, status=500)
         auth = request.headers.get("Authorization", "")
         # As bytes: ``compare_digest`` refuses text with a character outside ASCII,
-        # and a header can hold one.
-        if not hmac.compare_digest(auth.encode(), f"Bearer {api_token}".encode()):
+        # and a header can hold one, or a byte that is not text at all.
+        if not hmac.compare_digest(encode_request_text(auth), f"Bearer {api_token}".encode()):
             return web.json_response({"error": "Unauthorized"}, status=401)
     return await handler(request)

@@ -33,7 +33,7 @@ These are the **always-on rules**. Path-scoped rules live in `.github/instructio
 - **Raw Flex XML dumps must never be committed.** Sanitize via `make ibkr-flex-refresh` (or `services/relays/ibkr/fixtures/sanitize.py`). Intermediate `services/relays/ibkr/fixtures/raw.xml` is gitignored. Only `activity_flex_sample.xml` and `trade_confirm_sample.xml` are committed.
 - **Terraform state is gitignored** — `terraform.tfstate` contains SSH keys and IPs.
 - **Log a request's path only through `describe_request_path()`** (`relay_core/request_path.py`): as it was sent, and cut. Never log `request.path`: decoded it can hold a line break, and its length is the sender's choice.
-- **Auth middleware must reject empty tokens.** `hmac.compare_digest("", "")` returns `True`, so empty `API_TOKEN` / `MD_API_TOKEN` silently disables auth. Check `if not _TOKEN: return HTTP 500` **before** `compare_digest`. `API_TOKEN` is in `required_env` for deploy/sync, which refuse a token under 32 characters. Compare bytes (`auth.encode()`): `compare_digest` raises for text outside ASCII.
+- **Auth middleware must reject empty tokens.** `hmac.compare_digest("", "")` returns `True`, so empty `API_TOKEN` / `MD_API_TOKEN` silently disables auth. Check `if not _TOKEN: return HTTP 500` **before** `compare_digest`. `API_TOKEN` is in `required_env` for deploy/sync, which refuse a token under 32 characters. Compare bytes made with `encode_request_text()` (`relay_core/request_text.py`), never a plain `encode()`: it raises for a header with a byte that is not UTF-8, as `compare_digest` does for text outside ASCII. Same for a session cookie that is hashed. Test with a request written as raw bytes.
 
 ## Type Safety (MANDATORY)
 

@@ -1,5 +1,6 @@
 """Unit tests for the token check and for what a refused request writes in the log."""
 
+import asyncio
 import logging
 import unittest
 import unittest.mock
@@ -11,6 +12,19 @@ from market_data.routes.app import create_app
 
 _ENV = {"MD_API_TOKEN": "test-token"}
 _LOGGER = "market_data.routes.middlewares"
+
+
+async def _send_raw(port: int | None, request: bytes) -> bytes:
+    """Send *request* as it is and return the status line of the answer.
+
+    No HTTP client sends a header with a byte that is not UTF-8.
+    """
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(request)
+    await writer.drain()
+    answer = await asyncio.wait_for(reader.read(4096), 5)
+    writer.close()
+    return answer.split(b"\r\n", 1)[0]
 
 
 class TestAuthMiddleware(unittest.IsolatedAsyncioTestCase):
@@ -37,6 +51,15 @@ class TestAuthMiddleware(unittest.IsolatedAsyncioTestCase):
                 )
         self.assertEqual(resp.status, 401)
 
+    async def test_token_with_a_byte_that_is_not_utf8_is_refused_like_any_wrong_one(self) -> None:
+        request = (
+            b"GET /v1/market-data/dividends/upcoming HTTP/1.1\r\nHost: market-data\r\n"
+            b"Authorization: Bearer \xe9\r\nConnection: close\r\n\r\n"
+        )
+        async with TestServer(create_app()) as server:
+            with self.assertNoLogs(_LOGGER, level="ERROR"):
+                status_line = await _send_raw(server.port, request)
+        self.assertEqual(status_line, b"HTTP/1.1 401 Unauthorized")
 
 class TestLoggedPath(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:

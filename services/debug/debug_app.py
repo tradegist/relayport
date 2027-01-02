@@ -82,7 +82,9 @@ def _path_matches(request: web.Request) -> bool:
     debug_path: str = request.app[_debug_path_key]
     # The path is the only secret of the inbox: compared in constant time, as
     # bytes, because ``compare_digest`` refuses text outside ASCII.
-    if not debug_path or not hmac.compare_digest(path.encode(), debug_path.encode()):
+    # ``surrogatepass`` encodes any text, also what a plain ``encode()`` refuses.
+    sent = path.encode("utf-8", "surrogatepass")
+    if not debug_path or not hmac.compare_digest(sent, debug_path.encode()):
         raise web.HTTPNotFound()
     return True
 

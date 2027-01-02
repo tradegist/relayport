@@ -78,7 +78,10 @@ async def auth_middleware(
             raise AppError("MD_API_TOKEN not configured", ErrorCode.INTERNAL_ERROR)
         auth = request.headers.get("Authorization", "")
         # As bytes: ``compare_digest`` refuses text with a character outside ASCII,
-        # and a header can hold one.
-        if not hmac.compare_digest(auth.encode(), f"Bearer {api_token}".encode()):
+        # and a header can hold one, or a byte that is not text at all. aiohttp
+        # then gives a character that a plain ``encode()`` refuses:
+        # ``surrogatepass`` encodes any text.
+        sent = auth.encode("utf-8", "surrogatepass")
+        if not hmac.compare_digest(sent, f"Bearer {api_token}".encode()):
             raise UserError("Unauthorized", ErrorCode.UNAUTHORIZED)
     return await handler(request)

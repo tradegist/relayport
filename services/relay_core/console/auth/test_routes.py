@@ -1,5 +1,6 @@
 """Unit tests for the console API's session endpoints and its auth middleware."""
 
+import asyncio
 import json
 import os
 import time
@@ -33,6 +34,21 @@ class TestAuth(ConsoleTestCase):
         resp = await self.client.get(NOTIFIERS_PATH)
         self.assertEqual(resp.status, 401)
         self.assertEqual(await resp.json(), {"error": "Not signed in"})
+
+    async def test_session_cookie_with_a_byte_that_is_not_utf8_is_no_session(self) -> None:
+        """No HTTP client sends such a cookie, so the request is written as it is."""
+        request = (
+            f"GET {NOTIFIERS_PATH} HTTP/1.1\r\nHost: console\r\n".encode()
+            + f"Cookie: {SESSION_COOKIE}=".encode() + b"ab\xe9cd\r\nConnection: close\r\n\r\n"
+        )
+        with self.assertNoLogs(level="ERROR"):
+            reader, writer = await asyncio.open_connection("127.0.0.1", self.client.server.port)
+            writer.write(request)
+            await writer.drain()
+            answer = await asyncio.wait_for(reader.read(4096), 5)
+            writer.close()
+        self.assertEqual(answer.split(b"\r\n", 1)[0], b"HTTP/1.1 401 Unauthorized")
+        self.assertIn(b"Not signed in", answer)
 
     async def test_every_console_route_requires_a_session(self) -> None:
         routes = (
