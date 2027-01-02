@@ -10,6 +10,7 @@ import unittest.mock
 from pathlib import Path
 from typing import Any
 
+from relay_core import versioned_db
 from relay_core.versioned_db import (
     DeletedContentError,
     SchemaVersionError,
@@ -88,6 +89,23 @@ class TestOpenVersionedDb(_TempDirTestCase):
         with self.assertRaises(SchemaVersionError) as ctx:
             self._open()
         self.assertIn("no schema version", str(ctx.exception))
+
+    def test_file_that_another_connection_creates_after_its_version_was_read(self) -> None:
+        read_version = versioned_db._read_schema_version
+        others: list[sqlite3.Connection] = []
+
+        def read_then_let_another_create(conn: sqlite3.Connection) -> int:
+            version = read_version(conn)
+            if not others:
+                others.append(conn)
+                self._open()
+            return version
+
+        with unittest.mock.patch.object(
+            versioned_db, "_read_schema_version", read_then_let_another_create,
+        ):
+            conn = self._open()
+        self.assertEqual(conn.execute("SELECT * FROM things").fetchall(), [])
 
     def test_refusal_does_not_name_the_path(self) -> None:
         self._open(schema_version=3).close()

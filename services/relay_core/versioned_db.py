@@ -20,6 +20,8 @@ import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from relay_core.write_ahead_mode import switch_to_write_ahead_mode
+
 log = logging.getLogger("versioned_db")
 
 
@@ -55,7 +57,8 @@ def _create_schema_if_empty(
 
     One transaction, taken with ``BEGIN IMMEDIATE``: of two connections
     that open the same new file, the second waits for the first and then
-    finds the schema in place.
+    finds the schema in place. Both reads are inside it: between two reads
+    outside, the other connection can create the tables and the version.
     """
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -118,9 +121,9 @@ def open_versioned_db(
     path.touch(mode=0o600, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=5.0)
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
+        switch_to_write_ahead_mode(conn)
         found = _read_schema_version(conn)
-        if found == 0 and not _has_tables(conn):
+        if found == 0:
             _create_schema_if_empty(conn, schema_version, create_schema)
             found = _read_schema_version(conn)
         if found == 0:

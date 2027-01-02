@@ -26,6 +26,7 @@ from typing import Literal
 
 from relay_core.env import get_env_int
 from relay_core.relay_id import RelayId
+from relay_core.write_ahead_mode import switch_to_write_ahead_mode
 
 log = logging.getLogger(__name__)
 
@@ -161,7 +162,7 @@ def init_db(db_path: Path | str | None = None) -> sqlite3.Connection:
     path = Path(db_path) if db_path else Path(DEDUP_DB_PATH)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), check_same_thread=False, timeout=5.0)
-    conn.execute("PRAGMA journal_mode=WAL")
+    switch_to_write_ahead_mode(conn)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS processed_fills ("
         "  exec_id TEXT PRIMARY KEY,"

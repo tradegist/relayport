@@ -68,6 +68,7 @@ services/                  # Business-logic services
     relay_id.py            # RelayId — what every key of a relay is built from
     owner_id.py            # OwnerId — the user a relay, a notifier or a delivery belongs to
     versioned_db.py        # SQLite files with a schema version (console db, deliveries db)
+    write_ahead_mode.py    # Puts a SQLite file in write-ahead mode
     console_dbs.py         # First step of a start with the web console on: key, upgrades, encryption
     stored_keys.py         # Which encryption keys the stored values name
     previous_key_check.py  # Entry point: is the previous encryption key still needed?
